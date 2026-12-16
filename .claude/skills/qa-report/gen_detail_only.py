@@ -3,7 +3,8 @@
 # 用法：python3 gen_detail_only.py <report_dir> [--out path.html] [--title 標題]
 import argparse, html, json, os, sys
 
-from report_common import load_games, num
+from report_common import (CLEAN_PASS, CONDITIONAL_PASS, FAIL, UNKNOWN, classify_status, idx_sort_key,
+                           load_games_ex, num, status_warnings_html, summarize_statuses)
 
 def esc(x):
     return html.escape("" if x is None else str(x))
@@ -32,7 +33,9 @@ a = ap.parse_args()
 
 rd = a.report_dir.rstrip("/")
 # load_games：壞行容錯 + 欄位別名正規化（兩套 jsonl schema 都吃得下）
-games = sorted(load_games(os.path.join(rd, "games.jsonl")), key=lambda g: g.get("idx", 0))
+games, bad_lines = load_games_ex(os.path.join(rd, "games.jsonl"))
+games = sorted(games, key=idx_sort_key)   # idx 為 null/缺欄的列排最後
+summ = summarize_statuses(games, bad_lines)          # 狀態分級唯一定義處：report_common
 out = a.out or os.path.join(rd, "detail-only.html")
 
 # 站點/品牌/帳號一律「從資料帶入」，腳本本身不寫死任何具體值（站點無預設、帳號無預設）。
@@ -68,7 +71,7 @@ def disp_name(g):
 rows = []
 for g in games:
     st = g.get("status") or "?"
-    st_cls = "pass" if st == "PASS" else ("fail" if st in ("LOAD_FAIL", "FAIL") else "skip")
+    st_cls = {CLEAN_PASS: "pass", CONDITIONAL_PASS: "cond", FAIL: "fail", UNKNOWN: "unk"}[classify_status(st)]
     d = g.get("delta")
     d_cls = "pos" if (num(d) and d > 0) else ("neg" if (num(d) and d < 0) else "")
     wl = g.get("bo_winlose")
@@ -89,7 +92,7 @@ for g in games:
         f'<td class="note">{esc(g.get("note") or "")}</td>'
         "</tr>")
 
-n_pass = sum(1 for g in games if g.get("status") == "PASS")
+n_pass = summ[CLEAN_PASS]
 n_bet = sum(g["bet"] for g in games if num(g.get("bet")))
 n_wl = sum(g["bo_winlose"] for g in games if num(g.get("bo_winlose")))
 
@@ -120,15 +123,21 @@ tbody tr:nth-child(even){{background:#f7f9fb}}
 .st.pass{{background:#e2f5ec;color:var(--pos)}}
 .st.fail{{background:#fbe5e2;color:var(--neg)}}
 .st.skip{{background:#eef0f2;color:var(--mut)}}
+.st.cond{{background:#FBF0DC;color:#A8650A}}
+.st.unk{{background:#BC392C;color:#fff}}
 </style></head><body>
 <h1>{esc(a.title)}{('　·　' + esc(subtitle)) if subtitle else ''}</h1>
 <div class="sub">逐款下注前後餘額、後台輸贏、SPIN 時間與後台注單號，順序同 idx；可對照後台投注報表逐筆核對。多注單以換行分隔。</div>
 <div class="kpi">
   <span>總款數 <b>{len(games)}</b></span>
-  <span>PASS <b>{n_pass}</b></span>
+  <span>乾淨通過 <b>{n_pass}</b></span>
+  <span>附條件通過 <b>{summ[CONDITIONAL_PASS]}</b></span>
+  <span>非通過 <b>{summ[FAIL]}</b></span>
+  <span>未知狀態 <b class="{ 'neg' if summ[UNKNOWN] else '' }">{summ[UNKNOWN]}</b></span>
   <span>投注額合計 <b>{n_bet:,.2f}</b></span>
   <span>後台輸贏合計 <b class="{ 'pos' if n_wl>0 else 'neg' }">{signed(round(n_wl,2))}</b></span>
 </div>
+{status_warnings_html(summ, bad_lines)}
 <table><thead><tr>
 <th class="n">編號</th><th class="n">代碼</th><th>遊戲名</th><th class="n">投注</th>
 <th class="n">進入前</th><th class="n">進入後</th><th class="n">delta</th><th class="n">後台輸贏</th>
@@ -141,4 +150,6 @@ tbody tr:nth-child(even){{background:#f7f9fb}}
 with open(out, "w", encoding="utf-8") as f:
     f.write(doc)
 print(json.dumps({"out": out, "rows": len(games), "pass": n_pass,
+                  "conditional_pass": summ[CONDITIONAL_PASS], "fail": summ[FAIL],
+                  "unknown": summ[UNKNOWN], "all_green": summ["all_green"], "bad_lines": bad_lines,
                   "bet_total": round(n_bet, 2), "wl_total": round(n_wl, 2)}, ensure_ascii=False))

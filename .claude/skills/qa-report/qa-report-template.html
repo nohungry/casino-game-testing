@@ -102,6 +102,8 @@
   .st{font-family:var(--mono); font-size:11px; font-weight:600; padding:2px 8px; border-radius:999px; white-space:nowrap}
   .st.pass{background:var(--green-soft); color:var(--green); border:1px solid var(--green-line)}
   .st.other{background:var(--red-soft); color:var(--red); border:1px solid var(--red-line)}
+  .st.cond{background:var(--amber-soft); color:var(--amber); border:1px solid var(--amber-line)}
+  .st.unk{background:var(--red); color:#fff; border:1px solid var(--red)}
 
   .flow{counter-reset:step; margin-top:4px}
   .step{display:grid; grid-template-columns:34px 1fr; gap:14px; padding:11px 0; border-bottom:1px dotted var(--line)}
@@ -199,7 +201,7 @@
   </section>
 
   <section>
-    <div class="sec-head"><span class="sec-no">03</span><h2>餘額鏈 — 逐筆真實下注的驗證曲線</h2><span class="en">Balance Chain</span></div>
+    <div class="sec-head"><span class="sec-no">03</span><h2>餘額鏈 — 金額連續性曲線</h2><span class="en">Balance Chain</span></div>
     {{CURVE_INNER}}
   </section>
 

@@ -25,9 +25,10 @@ description: 把一次 run 的測試結果產成「QA Manager 視角」的單檔
    - 它讀資料 → 草擬裁決/建議寫 `qa-report-input.json` → 跑 `.claude/skills/qa-report/gen_qa_report.py`（帶 `--variant`）→ 產 `report_dir/qa-report.html`（simple 時為 `qa-report-simple.html`）。
 3. **回報**：
    - 🔴 **明確向測試人員宣告「報告已產生完畢」**：逐份列出產出的**絕對路徑**，並註明「單檔、可離線用瀏覽器直接開」。產兩版就兩份路徑都列。**不自動複製到 repo 外**（如 Windows Downloads）——使用者開口要求時才複製。
-   - 關鍵數字（總款數 / PASS / 異常款 / 餘額鏈斷點 / 截圖數 / 淨 delta）—— 以腳本輸出為準。
+   - 關鍵數字（總款數 / 乾淨通過 / 附條件通過 / 異常款 / 餘額鏈斷點 / 截圖數 / 淨 delta）—— 以腳本輸出為準。
    - 資料品質提醒（例：此 run 無 `spin_time`/`win` → 明細表該兩欄空白屬正常）。
-   - 若有非 PASS 款或餘額鏈斷點，**特別點出**，並說明已在報告 verdict／建議中標示。
+   - 🔴 腳本輸出 JSON 的 `pass` **只算乾淨通過**；另有 `conditional_pass`、`fail`、`unknown`、`all_green`、`bad_lines`。`all_green` 為 false（附條件通過／非通過／未知／壞行任一不為 0）時不得回報成全綠；未知狀態與壞行報告內會亮紅。
+   - 若有非乾淨通過款或餘額鏈斷點，**特別點出**，並說明已在報告 verdict／建議中標示。
 
 ## 產出內容
 **官方完整版 `qa-report.html`**：標題列(meta) → 測試結論裁決 → 01 關鍵指標 → 02 餘額鏈 SVG 曲線 → 03 方法與覆蓋 → 04 輸贏摘要 → **05 逐款明細表（編號/代碼/遊戲名/進入前/進入後/delta/中獎/SPIN時間/注單號/狀態，順序同遊戲序列表，供人工逐筆核對）** → 06 證據完整性 → 07 建議 → footer 來源檔。

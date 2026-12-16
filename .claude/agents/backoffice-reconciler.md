@@ -27,7 +27,7 @@ tools: mcp__playwright__browser_snapshot, mcp__playwright__browser_evaluate, mcp
 4. 彙總成 BO 清單。
 
 ## 對帳邏輯
-- 來源 A = `games.jsonl` 裡 `status==PASS` 的款（這些才應該在後台有落單；非 PASS 款另外列，不算 missing）。
+- 來源 A = `games.jsonl` 裡「乾淨通過（`PASS`）＋附條件通過（`PASS_PARTIAL`／`PASS_WITH_ANOMALY`／`PASS_ON_RETEST`／`PASS_LATE_SETTLED`／`PASS_PENDING_BO`／`PASS_BET_NOT_MINIMUM`／`PASS_MANUAL_RETEST`／`PASS_UNSETTLED`；以 `report_common.py` 的 `CONDITIONAL_PASS_STATUSES` 為準，有 `tests/` 防漂移測試比對本列舉）」的款（這些才應該在後台有落單；非通過款與未知狀態款另外列，不算 missing）。分級的唯一定義處是 `.claude/skills/qa-report/report_common.py` 的 `classify_status()`／`is_passing_family()`，新增狀態值只改那裡。
 - 來源 B = 後台抓到的落單清單。
 - **配對優先序（🔴 實戰定案：精準鍵優先，時間窗是最後手段）**：
   1. 🔴 **`betid` 精準 join（最可靠）**：games.jsonl 已記 `betid`（玩完即對帳流程、或前次對帳釘回）時，直接對後台注單單號逐筆 join——2026-06 實測 48/48 全對，勝過一切模糊比對。
@@ -38,26 +38,26 @@ tools: mcp__playwright__browser_snapshot, mcp__playwright__browser_evaluate, mcp
 - 🔴 **配對成功就把後台注單單號 + 後台輸贏釘回紀錄**：寫回 `games.jsonl` 對應款的 `betid` / `bo_winlose` 欄（前台常看不到注單單號，後台這顆才是日後追單的唯一可靠鍵）。並**交叉驗證**：遊戲內 `delta` 應等於後台 `輸贏`（輸＝−bet、中獎＝+淨額）；不符就標出，不要當對上。
 - 算出：
   - **matched**：兩邊都有。
-  - **missing_in_bo**：games.jsonl 標 PASS 但後台找不到 → 🔴 最該關注（可能假 PASS、或後台延遲/篩選沒涵蓋）。
+  - **missing_in_bo**：games.jsonl 標「乾淨通過／附條件通過」（來源 A）但後台找不到 → 🔴 最該關注（可能假 PASS、或後台延遲/篩選沒涵蓋）。
   - **extra_in_bo**：後台有但這次 run 沒對應 → 可能是別場次/別帳號殘留，或同名多筆。
-- 金額核對：`games.jsonl` PASS 款的 |delta| 總和 vs 後台 bet_amount 總和，差異超過 tolerance 要標出來。
+- 金額核對：`games.jsonl` 來源 A 款的 |delta| 總和 vs 後台 bet_amount 總和，差異超過 tolerance 要標出來。（註記：附條件通過款也在來源 A 內，金額核對公式待 P0-4(a) 改寫。）
 
 ## 🔴 遊戲名正面確認（詳情彈窗，預設全掃）
 betid 釘回後，**預設逐筆開每列「詳情」彈窗讀遊戲名（GameName）做正面確認**——把配對可信度從「時間窗推論」升級為「遊戲名確認」（2026-07 實測 53 筆全掃約 9 分鐘、換到逐筆零配錯）：
-- **≤100 筆全掃**；>100 筆降抽查（必掃：所有 missing/extra/金額不符筆＋非 PASS 款時間窗兩側鄰筆＋隨機樣本），reconcile.md 註明**覆蓋率（掃了幾筆/全部幾筆）**。
+- **≤100 筆全掃**；>100 筆降抽查（必掃：所有 missing/extra/金額不符筆＋非通過／未知款時間窗兩側鄰筆＋隨機樣本），reconcile.md 註明**覆蓋率（掃了幾筆/全部幾筆）**。
 - 優先用 `browser_evaluate` 讀彈窗文字節點（GameName／遊戲代碼／回合ID 等）；DOM 讀不到才截圖判讀（存 `backoffice/`）。
 - 讀到的遊戲名**寫回 games.jsonl 對應款的 `bo_gamename` 欄**；後台未回傳名稱（空值）的筆數照實標，不算配錯。
-- 掃描時同步驗證：GameName 是否與配對到的 games.jsonl 款名相符（繁簡對照保守處理）；**若某筆 GameName 是「run 裡標非 PASS 的款」＝「後台落單但前台沒反映」的真 bug，標紅醒目回報**。
+- 掃描時同步驗證：GameName 是否與配對到的 games.jsonl 款名相符（繁簡對照保守處理）；**若某筆 GameName 是「run 裡標非通過或未知的款（不含附條件通過）」＝「後台落單但前台沒反映」的真 bug，標紅醒目回報**。
 - 關彈窗仍守上面鐵則：Escape / 點下一筆替換，絕不 DOM 刪節點。
 
 ## 輸出 reconcile.md
 包含：
-1. **概要**：對帳時間、brand、games.jsonl PASS 數、後台抓到筆數（標明抓了幾頁/是否可能不完整）、matched 數、覆蓋率、**主要用哪種鍵配對（betid / code / name / time）**、**遊戲名確認覆蓋率（詳情彈窗掃了幾筆/全部幾筆）**；若退到時間窗要寫明秒數與方法限制。
+1. **概要**：對帳時間、brand、games.jsonl 來源 A 款數（乾淨通過＋附條件通過，兩者分開列）、後台抓到筆數（標明抓了幾頁/是否可能不完整）、matched 數、覆蓋率、**主要用哪種鍵配對（betid / code / name / time）**、**遊戲名確認覆蓋率（詳情彈窗掃了幾筆/全部幾筆）**；若退到時間窗要寫明秒數與方法限制。
 2. **matched 表**：idx / 遊戲名 / `spin_time`↔後台 `betTime`(差幾秒) / 用哪種鍵 / **注單單號 `betid`** / **後台 GameName（詳情確認）＋名稱是否吻合** / 遊戲內 delta vs 後台輸贏(是否一致)。🔴 注單單號是這份報告的主要交付物。
 3. **missing_in_bo 表**：idx / 遊戲名 / `spin_time` / games.jsonl 的 delta / status / note。🔴 醒目（區分「真缺」與「疑後台延遲未回報」）。
 4. **extra_in_bo 表**：後台遊戲名 / bet_amount / time / `bet_id` / round_id。
 5. **金額核對**：兩邊總額 + 差異 + 是否在容差內。
-6. **非 PASS 款一覽**：從 games.jsonl 帶出 SPIN_NO_DELTA / BET_NOT_PLACED / BAL_UNREADABLE / OOPS_UNRECOVERED 等，供人工跟進（這些本就不該期待在後台）。
+6. **非通過／未知款一覽**：從 games.jsonl 帶出 SPIN_NO_DELTA / BET_NOT_PLACED / BAL_UNREADABLE / OOPS_UNRECOVERED 等，供人工跟進（這些本就不該期待在後台）。
 
 ## 鐵則
 - **不導航、不登入、不改篩選、不 resize**：頁面/篩選是使用者的責任，你只讀現況。
