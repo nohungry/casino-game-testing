@@ -68,7 +68,7 @@ description: 批次測試第三方電子遊戲平台的某個品牌。三個 mod
 ### 7. 彙整報告（腳本產出，不手刻）
 - 🕒 先用 Bash `date '+%Y-%m-%d %H:%M:%S'` 把 **`ended_at`** 寫回 `run-meta.json`（qa-report 執行耗時的 fallback 來源）。
 - 跑 **`uv run .claude/skills/test-game-brand/gen_run_artifacts.py <report_dir>`**（無 uv 退 `python3`）：從 `games.jsonl` 確定性產出 `run-summary.md` + `games.csv`（含注單號/後台遊戲名欄；run 完 betid 空白屬正常，post 釘回後重跑即帶入）。**不要手刻這兩份**——數字要可被人工核對。
-- 腳本輸出的 JSON（各 status 計數、PASS 總 delta）拿來回報使用者；🔴 明確標示 PASS 數 = 有確認餘額變化的款數，**不是只 click 成功的款數**。既有 `run-meta.json` 其他欄不動。
+- 腳本輸出的 JSON（各 status 計數、PASS 總 delta）拿來回報使用者；🔴 明確標示「乾淨通過」數（腳本 JSON `clean_pass`；附條件通過 `conditional_pass`、非通過 `fail`、未知 `unknown` 另列，`all_green` 為 false 不得說全綠）= 有確認餘額變化的款數，**不是只 click 成功的款數**。既有 `run-meta.json` 其他欄不動。
 
 ### run mode 驗收（Test 2）
 歷史驗收基準（含具體品牌/數值）見 `docs/acceptance-fixtures.md`——具體值屬歷史紀錄、非預設，勿當校準參數用。

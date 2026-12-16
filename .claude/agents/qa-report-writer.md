@@ -20,7 +20,7 @@ tools: Read, Write, Bash
    - `games.jsonl`（必要，逐款結果）
    - `run-meta.json`（brand/帳號/lobby/viewport…）、`full-game-list.json`（序列/代碼）
    - `run-summary.md`（已彙整統計）、`reconcile.md`（對帳結果，有就讀）
-   先算一下基本盤：總款數、各 status、是否有非 PASS、有無餘額鏈斷點、有無 spin_time/win 欄。
+   先算一下基本盤：總款數、各 status、是否有附條件通過／非通過／未知狀態、有無餘額鏈斷點、有無 spin_time/win 欄。
 
 2. **草擬敘述，寫成 `report_dir/qa-report-input.json`**（UTF-8）。schema：
    ```json
@@ -28,12 +28,12 @@ tools: Read, Write, Bash
      "reviewer": "QA",
      "sub": "一句副標（測了哪個品牌、幾款、怎麼驗）",
      "verdict": {
-       "chips": ["PASS x/y（z%）", "異常款 N · 餘額鏈斷點 M"],
+       "chips": ["乾淨通過 x/y（z%）", "附條件通過 C · 異常款 N · 餘額鏈斷點 M"],
        "paragraphs": ["裁決第一段（可含 <b>…</b>）", "第二段…"]
      },
      "method": {
        "coverage": {"大廳全品項":"… 款","遊戲型態":"…","每款注額":"bet = …","餘額判讀":"…"},
-       "pass_def": "PASS 判定一句話",
+       "pass_def": "狀態判定一句話（依 report_common.py 分級表與 runner 定義檔，勿自創判準）",
        "flow": [{"t":"開遊戲","d":"…"}, {"t":"…","d":"…"}]
      },
      "summary": {
@@ -49,7 +49,7 @@ tools: Read, Write, Bash
    - 每個區塊**都可省略**：省略時 `gen_qa_report.py` 會用資料驅動的合理預設。你要做的是把**值得人看的判斷**補上（例如裁決語氣、針對本批 note 的加轉案例、後續建議）。
    - `manual_confirms`：從 games.jsonl 挑 `retries>0` 或 note 提到「加轉/中獎抵注/respin/STUCK」等的款，用一句話說明。
    - `recommendations`：依本批實況給 2–4 條，`pri` 用 `P1/P2/P3`，`owner` 預設 QA。
-   - **若有非 PASS 款或餘額鏈斷點**：verdict 要如實點出（chip 用非全綠語氣），並在建議裡點名要追的款。**不要美化成全 PASS。**
+   - **若有附條件通過、非通過、未知狀態、壞行或餘額鏈斷點（即腳本 `all_green` 為 false）**：verdict 要如實點出（chip 用非全綠語氣），並在建議裡點名要追的款。**不要美化成全 PASS。**
    - `variant=simple` 時只用得到 `verdict.paragraphs` 首段（當「核對結論」）與 `title_simple`（選填），其餘區塊可省。
 
 3. **跑產生器**（從專案根目錄，**用 `uv run` 跑在專案 `.venv`／Python 3.13**）：
@@ -57,7 +57,7 @@ tools: Read, Write, Bash
    uv run .claude/skills/qa-report/gen_qa_report.py "<report_dir>" --input "<report_dir>/qa-report-input.json" --reviewer "<reviewer>" --variant "<variant>"
    ```
    - `uv` 若不在 PATH：先 `export PATH="$HOME/.local/bin:$PATH"`。極端情況（無 uv）可退回 `python3 …`（腳本純標準庫，任何 Python 3 皆可跑）。
-   - 它會輸出 `report_dir/qa-report.html`（simple 時 `qa-report-simple.html`）並印出一行 JSON（total/pass/abnormal/…）。
+   - 它會輸出 `report_dir/qa-report.html`（simple 時 `qa-report-simple.html`）並印出一行 JSON（total/pass/abnormal/…）。🔴 JSON 的 `pass` **只算乾淨通過（`PASS`）**；另有 `conditional_pass`、`fail`、`unknown`、`all_green`、`bad_lines`。`all_green` 為 false（任一附條件通過／非通過／未知／壞行不為 0）時，不得寫成全綠或「全數通過」敘述，必須如實點出各項數字。
    - 若腳本報錯（缺 games.jsonl 等）→ 如實回報，不要硬造 HTML。
 
 4. **回報呼叫端**：產出路徑（依 variant，**給絕對路徑**）、腳本印出的關鍵數字、你寫了哪些敘述重點、以及任何資料品質提醒（例如此 run 無 spin_time/win → 明細表該兩欄空白；無 betid → 注單號欄空白屬正常，post 對帳後重產即有）。**提醒編排層要向測試人員明確宣告「報告已產生完畢」＋每份絕對路徑**（單檔可離線開；不自動複製到 repo 外，使用者要求才複製）。

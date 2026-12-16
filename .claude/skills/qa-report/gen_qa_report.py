@@ -12,18 +12,24 @@ gen_qa_report.py — QA Manager HTML 報告產生器（確定性、site-agnostic
 輸出單檔 HTML（CSS inline，可離線開），供 QA Manager 檢視與人工逐筆核對。
 """
 import argparse, json, os, re, sys
-from collections import Counter
 
-from report_common import (MINUS, betid_origin, betid_str, bo_wl_of, esc, load_games,
-                           money, num, signed)
+from report_common import (CLEAN_PASS, CONDITIONAL_PASS, CONDITIONAL_PASS_STATUSES, FAIL, MINUS, UNKNOWN, betid_origin,
+                           betid_str, bo_wl_of, classify_status, esc, idx_sort_key,
+                           is_passing_family, load_games_ex, money, num, signed,
+                           status_warnings_html, summarize_statuses)
 
 
 # ---------- 工具 ----------
-def load_json(path, default=None):
+def load_json(path, default=None, strict=False):
+    """讀 JSON。strict=False（內部可選檔：run-meta 等）：失敗回 default。
+    strict=True（使用者明確給的 --input）：失敗＝非零碼退出並印錯誤，不退回空 narrative
+    （否則會產出「看起來正常、其實沒套到使用者敘述」的報告）。"""
     try:
         with open(path, encoding="utf-8") as f:
             return json.load(f)
-    except Exception:
+    except Exception as e:
+        if strict:
+            sys.exit(f"ERROR: 無法讀取/解析 {path}：{e}")
         return default
 
 
@@ -72,6 +78,12 @@ def code_of(g, glist_by_idx):
         return str(e["code"])
     m = re.match(r"g(\d+)$", str(g.get("id", "")))
     return m.group(1) if m else ""
+
+
+def _st_cls(st, fail_cls):
+    """明細表狀態 chip 樣式：由唯一分級表決定（乾淨→pass；附條件→cond；非通過→fail_cls；未知→unk）。"""
+    k = classify_status(st)
+    return {CLEAN_PASS: "pass", CONDITIONAL_PASS: "cond", FAIL: fail_cls, UNKNOWN: "unk"}[k]
 
 
 # ---------- 餘額鏈 SVG ----------
@@ -128,9 +140,24 @@ def build_curve_svg(games):
 _SEV_ORDER = {"P1": 0, "P2": 1, "P3": 2}
 
 
+def _sev_valid(v):
+    return str(v or "").strip().upper() in _SEV_ORDER
+
+
 def _sev_cls(v):
-    v = str(v or "P3").upper()
-    return v if v in _SEV_ORDER else "P3"
+    """有效嚴重度 → 大寫 P1/P2/P3；無效（含缺填）**原值回傳**，不再靜默改成 P3。"""
+    if _sev_valid(v):
+        return str(v).strip().upper()
+    return str(v).strip() if str(v or "").strip() else "（未填）"
+
+
+def _sev_chip(v):
+    """嚴重度 chip：有效 → 既有 p1/p2/p3 樣式；無效 → 顯示原值並加紅標。"""
+    c = _sev_cls(v)
+    if _sev_valid(v):
+        return f'<span class="chip {c.lower()}">{esc(c)}</span>'
+    return ('<span class="chip sev-bad" style="background:#BC392C;color:#fff">'
+            f'⚠ 無效嚴重度：{esc(c)}</span>')
 
 
 def build_defects(nar):
@@ -138,13 +165,14 @@ def build_defects(nar):
     ds = nar.get("defects") or []
     if not ds:
         return "", ""
-    ds = sorted(ds, key=lambda d: (_SEV_ORDER.get(_sev_cls(d.get("sev")), 3), str(d.get("id", ""))))
+    # 無效嚴重度排最前（rank -1），讓它先被看到而不是沉在 P3 裡
+    ds = sorted(ds, key=lambda d: (_SEV_ORDER.get(_sev_cls(d.get("sev")), -1), str(d.get("id", ""))))
 
     # --- 彙總表（兩個版本共用）---
     sum_rows = "".join(
         "<tr>"
         f'<td><span class="chip id">{esc(d.get("id", ""))}</span></td>'
-        f'<td><span class="chip {_sev_cls(d.get("sev")).lower()}">{esc(_sev_cls(d.get("sev")))}</span></td>'
+        f'<td>{_sev_chip(d.get("sev"))}</td>'
         f'<td>{esc(d.get("side", ""))}</td>'
         f'<td>{esc(d.get("title", ""))}</td>'
         f'<td class="n">{esc(d.get("scope", ""))}</td>'
@@ -163,10 +191,10 @@ def build_defects(nar):
         sev = _sev_cls(d.get("sev"))
         dl = "".join(f"<dt>{lab}</dt><dd>{d[k]}</dd>" for k, lab in fields if d.get(k))
         cards.append(
-            f'<div class="dfx s-{sev.lower()}"><div class="dfx-h">'
+            f'<div class="dfx s-{sev.lower() if _sev_valid(sev) else "bad"}"><div class="dfx-h">'
             f'<span class="chip id">{esc(d.get("id", ""))}</span>'
             f'<h4>{esc(d.get("title", ""))}</h4>'
-            f'<span class="chip {sev.lower()}">{esc(sev)}</span>'
+            f'{_sev_chip(d.get("sev"))}'
             f'<span class="chip side">{esc(d.get("side", "未分類"))}</span>'
             + (f'<span class="chip st">{esc(d["status"])}</span>' if d.get("status") else "")
             + f"</div><dl>{dl}</dl></div>")
@@ -207,12 +235,19 @@ def main():
     if not os.path.exists(games_path):
         sys.exit(f"ERROR: 找不到 {games_path}（請先跑 run）")
     # 載入 + 欄位正規化（report_common：壞行容錯、別名補 canonical 欄）
-    games = sorted(load_games(games_path), key=lambda g: g.get("idx", 0))
+    games, bad_lines = load_games_ex(games_path)
+    games = sorted(games, key=idx_sort_key)   # idx 為 null/缺欄的列排最後，不崩潰
     meta = load_json(os.path.join(rd, "run-meta.json"), {}) or {}
     glist_raw = load_json(os.path.join(rd, "full-game-list.json"), {}) or {}
     glist = (glist_raw.get("games") if isinstance(glist_raw, dict) else glist_raw) or []
     glist_by_idx = {g.get("idx"): g for g in glist}
-    nar = load_json(a.input, {}) or {}
+    if a.input is None:
+        nar = {}
+    else:
+        # 有給 --input（含空字串）就必須讀到 JSON object；null／[]／0／"" 都不准靜默當成 {}
+        nar = load_json(a.input, strict=True)
+        if not isinstance(nar, dict):
+            sys.exit(f"ERROR: --input {a.input!r} 頂層必須是 JSON object，實際是 {type(nar).__name__}")
     tpl_path = a.template or os.path.join(os.path.dirname(os.path.abspath(__file__)), "qa-report-template.html")
     template = open(tpl_path, encoding="utf-8").read()
     reviewer = a.reviewer or nar.get("reviewer") or "QA"
@@ -254,16 +289,21 @@ def main():
     if _codes:
         games_distinct = len(_codes)                         # 曾被執行過的款數
         games_covered = len({g.get("code") for g in games
-                             if g.get("code") and str(g.get("status", "")).startswith("PASS")})
+                             if g.get("code") and is_passing_family(g.get("status"))})
         n_retry_rows = total - games_distinct                # 重試造成的多餘列數
     else:
         games_distinct = games_covered = n_retry_rows = None
-    sc = Counter(g.get("status", "?") for g in games)
-    # 通過的變體（如 PASS_ON_RETEST／PASS_BET_NOT_MINIMUM）一律算通過：它們是「有成立下注」的
-    # 附條件通過，不是異常款。原本只認字串 "PASS"，會把這些款計進「異常款／假 PASS」而誤導。
-    # 明細表仍逐列顯示原始狀態字串，粒度不損失。
-    npass = sum(v for k, v in sc.items() if str(k).startswith("PASS"))
-    abnormal = total - npass
+    # 🔴 狀態分級只准用 report_common 的唯一分級表（不要再寫 startswith("PASS")）：
+    #    乾淨通過（npass）／附條件通過（ncond，分開顯示、不算全綠）／非通過（nfail）／未知（nunk，亮紅）。
+    #    明細表仍逐列顯示原始狀態字串，粒度不損失。
+    summ = summarize_statuses(games, bad_lines)
+    npass = summ[CLEAN_PASS]
+    ncond = summ[CONDITIONAL_PASS]
+    nfail = summ[FAIL]
+    nunk = summ[UNKNOWN]
+    abnormal = nfail + nunk            # 異常＝非通過＋未知；附條件通過另列、不算異常
+    all_green = summ["all_green"]
+    warn_html = status_warnings_html(summ, bad_lines)
     deltas = [g["delta"] for g in games if num(g.get("delta"))]
     net = round(sum(deltas), 2) if deltas else None
 
@@ -358,7 +398,7 @@ def main():
     # ---- 精簡核對版（--variant simple）：摘要卡 + 核對結論 + 含注單號明細表 ----
     if a.variant == "simple":
         stitle = nar.get("title_simple") or f"{brand_disp} 功能測試 — 精簡核對版"
-        sok = abnormal == 0 and total > 0
+        sok = all_green
         n_betid = sum(1 for g in games if betid_str(g))
         has_bo_gn = any(g.get("bo_gamename") for g in games)  # 對帳釘回的後台遊戲名（舊 run 無此欄→整欄隱藏）
         wls = [v for v in (bo_wl_of(g) for g in games) if num(v)]
@@ -366,13 +406,15 @@ def main():
         concl = (nar.get("verdict", {}).get("paragraphs") or [
             f"共 <b>{total} 列</b>"
             + (f"（{games_distinct} 款）" if games_distinct is not None else "")
-            + f"，<b>{npass} 列 PASS</b>、異常 {abnormal} 列；"
-            f"每款以遊戲內餘額 before/after 變動驗證真實下注"
+            + f"，<b>{npass} 列乾淨通過</b>"
+            + (f"、附條件通過 {ncond} 列" if ncond else "")
+            + f"、異常 {abnormal} 列；"
+            f"各列判定依據見 runner 定義檔與下方明細表"
             + (f"，其中 {n_betid} 列已記後台注單號可逐筆對單" if n_betid else "") + "。"])[0]
         srows = []
         for g in games:
             st = g.get("status", "?")
-            st_cls = "pass" if str(st).startswith("PASS") else ("fail" if st in ("LOAD_FAIL", "FAIL", "OOPS_UNRECOVERED") else "skip")
+            st_cls = _st_cls(st, fail_cls="fail")
             d = g.get("delta")
             d_cls = "pos" if (num(d) and d > 0) else ("neg" if (num(d) and d < 0) else "")
             wl = bo_wl_of(g)
@@ -394,12 +436,13 @@ def main():
                 f'<td class="note">{esc(g.get("note") or "")}</td>'
                 "</tr>")
         sub_bits = " · ".join(esc(b) for b in (host, account, date_s, time_range, reviewer) if b)
-        kpis = ([(("已覆蓋款數" if lib_total else "已 PASS 款數"),
+        kpis = ([(("已覆蓋款數" if lib_total else "已通過款數（含附條件）"),
                    (f"{games_covered}/{lib_total}" if lib_total else str(games_covered)), "")]
                 if games_covered is not None else []) + [
             ("執行列", (f"{total}（含 {n_retry_rows} 列重試）" if n_retry_rows else str(total)), ""),
-            ("PASS 列", f"{npass}/{total}", "pos" if sok else ""),
-            ("異常", str(abnormal), "neg" if abnormal else "pos"),
+            ("乾淨通過", f"{npass}/{total}", "pos" if sok else ""),
+            ("附條件通過", str(ncond), "neg" if ncond else "pos"),
+            ("異常（非通過＋未知）", str(abnormal), "neg" if abnormal else "pos"),
             ("投注合計", money(total_bet), ""),
             ("淨輸贏 delta", signed(net) if num(net) else "—",
              "neg" if (num(net) and net < 0) else "pos"),
@@ -433,6 +476,7 @@ def main():
             ".st{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;font-weight:600;white-space:nowrap}"
             ".st.pass{background:#e2f5ec;color:var(--pos)}.st.fail{background:#fbe5e2;color:var(--neg)}"
             ".st.skip{background:#eef0f2;color:var(--mut)}"
+            ".st.cond{background:#FBF0DC;color:#A8650A}.st.unk{background:#BC392C;color:#fff}"
             "footer{margin-top:12px;color:var(--mut);font-size:12px}"
             # 缺陷彙總表（精簡版自帶樣式，與 full 版模板 CSS 各自獨立）
             "h2.dfx-t{font-size:15px;margin:18px 0 8px}"
@@ -451,6 +495,7 @@ def main():
             f'<div class="sub">{sub_bits}</div>'
             f'<div class="kpi">{kpi_html}</div>'
             f'<div class="concl">{concl}</div>'
+            + warn_html
             + (f'<div class="alerts"><ul>{alerts_html}</ul></div>' if alerts_html else "")
             + (f'<h2 class="dfx-t">缺陷清單 — 可直接回報</h2>{defects_tbl}' if defects_tbl else "")
             + "<table><thead><tr>"
@@ -467,7 +512,8 @@ def main():
             f.write(doc)
         print(json.dumps({
             "out": out_path, "variant": "simple", "total": total, "pass": npass,
-            "abnormal": abnormal, "net_delta": net, "total_bet": total_bet,
+            "conditional_pass": ncond, "fail": nfail, "unknown": nunk, "all_green": all_green,
+            "bad_lines": bad_lines, "abnormal": abnormal, "net_delta": net, "total_bet": total_bet,
             "library_total": lib_total, "games_distinct": games_distinct,
             "games_covered": games_covered, "retry_rows": n_retry_rows,
             "betid_rows": n_betid, "bo_id_rows": n_bo_id, "ingame_id_rows": n_ingame_id,
@@ -485,11 +531,11 @@ def main():
     meta_rows = "".join(f'<div><div class="l">{esc(k)}</div><div class="v">{esc(v)}</div></div>' for k, v in meta_pairs)
 
     # ---- 區塊：verdict ----
-    all_pass = abnormal == 0 and total > 0
+    all_pass = all_green
     chips = nar.get("verdict", {}).get("chips")
     if not chips:
-        chips = [f"PASS {npass}/{total}" + (f"（{npass/total*100:.0f}%）" if total else ""),
-                 f"異常款 {abnormal} · 餘額鏈斷點 {nbreak}"]
+        chips = [f"乾淨通過 {npass}/{total}" + (f"（{npass/total*100:.0f}%）" if total else ""),
+                 f"附條件通過 {ncond} · 異常款 {abnormal} · 餘額鏈斷點 {nbreak}"]
     chip_cls = "pass" if all_pass else "warn"
     chips_html = (f'<span class="chip {chip_cls}">{esc(chips[0])}</span>' +
                   "".join(f'<span class="chip clean">{esc(c)}</span>' for c in chips[1:]))
@@ -501,14 +547,15 @@ def main():
                + (f"，全庫 {lib_total} 款" if lib_total else "") + "）"
                if games_distinct is not None and games_distinct != total else "")
             + "，結果 "
-            f"<b>{npass} 列 PASS</b>" + (f"（{npass/total*100:.0f}%）" if total else "") +
-            "。每款皆以遊戲內餘額 before/after 實際變動（delta≠0）確認真實下注，非單純點擊 SPIN。",
-            f"餘額鏈<b>斷點 {nbreak}</b>" + ("（每款下注前餘額精確等於前一款下注後餘額，連中獎小數位都完整接續，構成逐筆真實下注的完整證據鏈）。"
+            f"<b>{npass} 列乾淨通過</b>" + (f"（{npass/total*100:.0f}%）" if total else "") +
+            (f"、<b>{ncond} 列附條件通過</b>" if ncond else "") +
+            "。各列判定依據見 runner 定義檔（.claude/agents/game-batch-runner.md）與下方明細表。",
+            f"餘額鏈<b>斷點 {nbreak}</b>" + ("（相鄰兩列的下注前／後餘額金額相接）。"
              if nbreak == 0 else "（有斷點，需人工查驗下列明細表）。"),
         ]
     verdict_inner = (f'<div class="verdict-head"><h2>測試結論 — Test Verdict</h2>{chips_html}</div>' +
                      f'<p class="lead">{paras[0]}</p>' +
-                     "".join(f"<p>{p}</p>" for p in paras[1:]) +
+                     "".join(f"<p>{p}</p>" for p in paras[1:]) + warn_html +
                      (f'<ul style="background:#fff8e6;border:1px solid #e3c766;border-left:4px solid #c8860a;'
                       f'padding:10px 14px 10px 32px;margin:14px 0 0;border-radius:4px">{alerts_html}</ul>'
                       if alerts_html else ""))
@@ -516,14 +563,15 @@ def main():
     # ---- 區塊：metrics ----
     pct = f"<small>/{total}</small>"
     metrics = [
-        ("ok" if all_pass else "warn", f"{npass}{pct}", f"PASS 列 · 共 {total} 列"),
-        ("ok" if nbreak == 0 else "neg", str(nbreak), "餘額鏈斷點 · 逐筆相接"),
+        ("ok" if all_pass else "warn", f"{npass}{pct}", f"乾淨通過列 · 共 {total} 列"),
+        ("ok" if ncond == 0 else "warn", str(ncond), "附條件通過列（不算全綠）"),
+        ("ok" if nbreak == 0 else "neg", str(nbreak), "餘額鏈斷點 · 相鄰列金額相接"),
         ("", str(nshots), "證據截圖張數"),
         ("", str(wins), "觀察到中獎的執行列"),
         ("neg" if num(net) and net < 0 else "ok", (signed(net) if num(net) else "—"), f"全部 {total} 列淨 delta"),
-        ("ok" if abnormal == 0 else "neg", str(abnormal), "異常列 / 假 PASS"),
+        ("ok" if abnormal == 0 else "neg", str(abnormal), "異常列（非通過＋未知狀態）"),
     ] + ([("", (f"{games_covered}<small>/{lib_total}</small>" if lib_total else str(games_covered)),
-           ("已覆蓋款數 · 全庫" if lib_total else "已 PASS 款數"))]
+           ("已覆蓋款數 · 全庫" if lib_total else "已通過款數（含附條件）"))]
          if games_covered is not None else [])
     metrics_inner = "".join(
         f'<div class="metric {c}"><div class="num">{v}</div><div class="lab">{esc(l)}</div></div>'
@@ -609,10 +657,11 @@ def main():
         co = (f'<div class="curve-card"><div class="ctitle">'
               f'<h3>{money(curve["start"])} → {money(curve["end"])}　·　{curve["n"]} 筆連續餘額（idx 序）</h3>'
               '<span class="note">曲線點為每列 after_bal，故首點是第一列<b>下注後</b>的餘額，不是帳戶起始餘額</span>'
-              f'<span class="note">每款 before＝前款 after，' + ("零斷點" if nbreak == 0 else f"{nbreak} 處斷點") + '</span></div>'
+              f'<span class="note">斷點定義：before≠前款 after；' + ("0 處" if nbreak == 0 else f"{nbreak} 處") + '</span></div>'
               f'{curve["svg"]}<div class="curve-legend">{legend}</div></div>'
-              f'<div class="callout"><b>為何這條線是證據：</b>每一款的「下注前餘額」都精確等於前一款的「下注後餘額」，連中獎小數位都完整接續。'
-              + ("這條無斷點的鏈證明每一筆都是真實扣款／派彩的下注，而非僅點擊 SPIN —— 是本次「無假 PASS」最直接的佐證。"
+              f'<div class="callout"><b>餘額鏈說明：</b>'
+              + ("零斷點：相鄰兩列的下注前／後餘額金額相接。餘額鏈只能佐證金額相接，不能證明筆數（同一淨額可對應多種局數）；"
+                 "截圖與餘額鏈只是佐證，不能單獨證明下注筆數。"
                  if nbreak == 0 else "目前有斷點，請對照下方逐款明細表查驗。") + "</div>")
     else:
         co = '<div class="callout warn">資料不足以繪製餘額鏈曲線（after_bal 點數不足）。</div>'
@@ -623,21 +672,22 @@ def main():
     cov_html = "".join(f'<div class="kv"><span class="k">{esc(k)}</span><span class="vv">{esc(v)}</span></div>'
                        for k, v in cov.items())
     pass_def = nar.get("method", {}).get("pass_def") or (
-        "PASS ＝ 已驗證遊戲內餘額 before/after 確實變動（delta≠0），並確認 SPIN 後盤面重排，"
-        "非單純點擊。delta==0（含中獎剛好抵注）一律加轉確認或不予 PASS。")
+        "狀態分級：乾淨通過（PASS）／附條件通過（" + "、".join(sorted(CONDITIONAL_PASS_STATUSES)) +
+        "）／非通過／未知（見 report_common.py）。"
+        "各款通過的具體判準以 runner 定義檔（.claude/agents/game-batch-runner.md）為準，本報告不另行宣稱。")
     flow = nar.get("method", {}).get("flow") or [
         {"t": "開遊戲", "d": "於 lobby 以遊戲名定位 tile 啟動該款，依站點型態（新分頁／iframe）切入。"},
         {"t": "過 intro", "d": "進可玩畫面；若仍在介紹頁則補點，截圖確認已進場。"},
         {"t": "截 bal-before", "d": "SPIN 前餘額區截圖，目視判讀讀兩次一致，記 before_read_time。"},
         {"t": "SPIN", "d": "點 SPIN 並記 spin_time（貼近點擊瞬間）。"},
-        {"t": "截 bal-after & 驗 delta", "d": "再截餘額，delta = after − before；delta≠0 才 PASS，delta==0 加轉確認。"},
+        {"t": "截 bal-after & 驗 delta", "d": "再截餘額，delta = after − before，並依 runner 定義檔的判準判定狀態。"},
         {"t": "退出", "d": "回 lobby 開下一款，全程 viewport 未 resize。"},
     ]
     steps = "".join(f'<div class="step"><div><div class="s-t">{esc(s["t"])}</div><div class="s-d">{s["d"]}</div></div></div>' for s in flow)
     method_inner = (
         '<div class="grid2" style="margin-bottom:16px">'
         f'<div class="panel"><h3>覆蓋範圍 <span class="tag">全品項</span></h3>{cov_html}</div>'
-        f'<div class="panel"><h3>PASS 判定 <span class="tag">無假 PASS</span></h3><p>{pass_def}</p></div></div>'
+        f'<div class="panel"><h3>狀態判定 <span class="tag">分級表</span></h3><p>{pass_def}</p></div></div>'
         f'<div class="panel"><h3>每款執行流程</h3><div class="flow">{steps}</div></div>')
 
     # ---- 區塊：summary ----
@@ -653,7 +703,7 @@ def main():
     mc_html = "".join(f'<li><b>{esc(x.get("id",""))} {esc(x.get("name",""))}</b>：{x.get("text","")}</li>' for x in mc) or \
         '<li style="color:var(--muted)">本批無加轉／重試案例</li>'
     win_note = nar.get("summary", {}).get("win_note") or \
-        f"{total} 列中 <b>{wins} 列觀察到中獎</b>（派彩抵注或淨增）；其餘為標準扣注。最大幾筆："
+        f"{total} 列中 <b>{wins} 列觀察到中獎</b>（派彩抵注或淨增）；其餘列未觀察到中獎。最大幾筆："
     summary_inner = (
         '<div class="grid2" style="margin-bottom:16px">'
         '<div class="panel"><h3>帳戶層級</h3><table style="border:none"><tbody>'
@@ -665,14 +715,14 @@ def main():
         f'<div class="panel"><h3>中獎觀察</h3><p style="margin-bottom:10px">{win_note}</p>'
         '<table style="border:none"><thead><tr><th>款</th><th>遊戲名</th><th class="num">淨 delta</th></tr></thead>'
         f'<tbody>{top_rows}</tbody></table></div></div>'
-        f'<div class="panel"><h3>加轉／重試確認 <span class="tag">SOP 落實 · 無假 PASS</span></h3><ul>{mc_html}</ul></div>')
+        f'<div class="panel"><h3>加轉／重試確認</h3><ul>{mc_html}</ul></div>')
 
     # ---- 區塊：逐款明細表 ----
     full_has_bo_gn = any(g.get("bo_gamename") for g in games)  # 對帳釘回的後台遊戲名（舊 run 無此欄→整欄隱藏）
     drows = []
     for g in games:
         st = g.get("status", "?")
-        st_cls = "pass" if str(st).startswith("PASS") else "other"
+        st_cls = _st_cls(st, fail_cls="other")
         d = g.get("delta")
         d_cls = "delta-pos" if (num(d) and d > 0) else "delta-neg"
         drows.append(
@@ -711,13 +761,13 @@ def main():
         ("g{idx}-loaded", "進場過 intro 後的可玩畫面（整頁）"),
         ("g{idx}-bal-before", "SPIN 前餘額區特寫，讀兩次一致"),
         ("g{idx}-spin", "SPIN 後整頁，確認盤面符號重排"),
-        ("g{idx}-bal-after", "SPIN 後餘額區特寫，驗 delta≠0"),
+        ("g{idx}-bal-after", "SPIN 後餘額區特寫，供核對 delta"),
     ]
     shots_html = "".join(f'<div class="shot"><div class="n">{esc(n)}</div><div class="d">{esc(d)}</div></div>' for n, d in shot_types)
     ev_note = nar.get("evidence_note") or (
-        f"每款 4 張截圖（loaded／bal-before／spin／bal-after），共 <b>{nshots} 張</b>；"
+        f"證據截圖共 <b>{nshots} 張</b>（命名慣例見上方）；"
         f"餘額鏈 {total} 筆" + ("連續、零斷點" if nbreak == 0 else f"，{nbreak} 處斷點") +
-        "，每款 SPIN 後皆確認盤面符號重排（非只看餘額）。")
+        "。截圖與餘額鏈只是佐證，不能單獨證明下注筆數。")
     evidence_inner = (f'<div class="evid">{shots_html}</div>'
                       f'<div class="callout"><b>完整性檢核：</b>{ev_note}</div>')
 
@@ -750,7 +800,7 @@ def main():
         "{{TITLE}}": esc(title),
         "{{KICKER}}": '<span class="dot"></span>QA MANAGER REVIEW · 功能測試 <span class="dot"></span> REGRESSION REPORT',
         "{{H1}}": esc(title),
-        "{{SUB}}": esc(nar.get("sub") or f"針對 {brand_disp} 共 {total} 列逐列功能驗證，每列保留證據截圖，並以遊戲內餘額變動逐筆確認真實下注。"),
+        "{{SUB}}": esc(nar.get("sub") or f"針對 {brand_disp} 共 {total} 列逐列功能驗證，每列保留證據截圖，逐列記錄遊戲內餘額 before/after 與狀態。"),
         "{{META_ROWS}}": meta_rows,
         "{{VERDICT_INNER}}": verdict_inner,
         "{{METRICS_INNER}}": metrics_inner,
@@ -774,7 +824,9 @@ def main():
         f.write(out_html)
 
     print(json.dumps({
-        "out": out_path, "total": total, "pass": npass, "abnormal": abnormal,
+        "out": out_path, "total": total, "pass": npass, "conditional_pass": ncond,
+        "fail": nfail, "unknown": nunk, "all_green": all_green, "bad_lines": bad_lines,
+        "abnormal": abnormal,
         "chain_breaks": nbreak, "screenshots": nshots, "wins": wins,
         "net_delta": net, "start_bal": start_bal, "end_bal": end_bal,
         "library_total": lib_total, "games_distinct": games_distinct,

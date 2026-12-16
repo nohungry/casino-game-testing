@@ -15,13 +15,17 @@ import sys
 
 # 復用 qa-report 的共用模組（容錯載入 + 欄位正規化 + 格式化）
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "qa-report"))
-from report_common import betid_str, load_games, num  # noqa: E402
+from report_common import (CLEAN_PASS, CONDITIONAL_PASS, FAIL, UNKNOWN, betid_str,  # noqa: E402
+                           classify_status,
+                           idx_sort_key, load_games_ex, num, status_warnings_md,
+                           summarize_statuses)
 
 CSV_COLS = ["idx", "code", "name", "before_bal", "after_bal", "delta", "bet", "win",
             "before_read_time", "spin_time", "after_read_time", "betid", "bo_gamename", "status"]
 
-NON_PASS_HINT = ("> 非 PASS 款是最該人工跟進的：區分「下注不成立/載入失敗（環境問題）」與"
-                 "「讀不到餘額/卡住（測試面問題）」；後台查無非 PASS 款注單屬預期。")
+NON_PASS_HINT = ("> 非乾淨通過款是最該人工跟進的：區分「下注不成立/載入失敗（環境問題）」與"
+                 "「讀不到餘額/卡住（測試面問題）」；附條件通過款有成立下注、後台應有落單；"
+                 "非通過款後台查無注單屬預期；未知狀態須先登記分級再判讀。")
 
 
 def load_json(path, default=None):
@@ -45,7 +49,8 @@ def main():
     games_path = os.path.join(rd, "games.jsonl")
     if not os.path.exists(games_path):
         sys.exit(f"ERROR: 找不到 {games_path}，請先跑 run。")
-    games = sorted(load_games(games_path), key=lambda g: (g.get("idx") is None, g.get("idx")))
+    games, bad_lines = load_games_ex(games_path)
+    games = sorted(games, key=idx_sort_key)
     meta = load_json(os.path.join(rd, "run-meta.json"), {}) or {}
     glist = ((load_json(os.path.join(rd, "full-game-list.json"), {}) or {}).get("games")) or []
     total_listed = len(glist) or len(games)
@@ -54,8 +59,10 @@ def main():
     by_status = {}
     for g in games:
         by_status[g.get("status") or "?"] = by_status.get(g.get("status") or "?", 0) + 1
-    passed = [g for g in games if g.get("status") == "PASS"]
-    non_pass = [g for g in games if g.get("status") != "PASS"]
+    # 狀態分級唯一定義處：report_common（乾淨通過／附條件通過／非通過／未知）
+    summ = summarize_statuses(games, bad_lines)
+    passed = [g for g in games if classify_status(g.get("status")) == CLEAN_PASS]
+    non_pass = [g for g in games if classify_status(g.get("status")) != CLEAN_PASS]
     pass_delta = round(sum(g["delta"] for g in passed if num(g.get("delta"))), 2)
     n_betid = sum(1 for g in games if betid_str(g))
     has_bo_gn = any(g.get("bo_gamename") for g in games)
@@ -81,13 +88,16 @@ def main():
         L.append(f"- 帳號/時間：{'　'.join(str(b) for b in bits)}")
     L.append(f"- 總款數：**{total_listed}**　跑完：{len(games)}　覆蓋率：{len(games)}/{total_listed}\n")
     L.append("## 裁決摘要")
-    L.append(f"- **PASS（有確認餘額變化）：{by_status.get('PASS', 0)} 款** ← 驗收看這個，不是只 click 成功的款數")
+    L.append(f"- **乾淨通過（PASS）：{summ[CLEAN_PASS]} 款** ← 驗收看這個，不是只 click 成功的款數")
+    L.append(f"- 附條件通過：{summ[CONDITIONAL_PASS]}　非通過：{summ[FAIL]}　未知狀態：{summ[UNKNOWN]}"
+             f"　全綠：{'是' if summ['all_green'] else '否'}（附條件通過／非通過／未知／壞行任一不為 0 即非全綠）")
+    L.extend(status_warnings_md(summ, bad_lines))
     L.append("- 各狀態：" + "、".join(f"{k} {v}" for k, v in sorted(by_status.items(), key=lambda kv: -kv[1])))
-    L.append(f"- **PASS 款總 delta：{pass_delta}**")
+    L.append(f"- **乾淨通過款總 delta：{pass_delta}**")
     L.append(f"- 已記後台注單號（betid）：{n_betid} 款" + ("" if n_betid else "（run 完為 0 屬正常，post 對帳後重跑本腳本帶入）"))
     L.append("")
     if non_pass:
-        L.append("## 非 PASS 款")
+        L.append("## 非乾淨通過款（附條件通過／非通過／未知）")
         L.append("| idx | 代碼 | 遊戲名 | 狀態 | note |")
         L.append("|---|---|---|---|---|")
         for g in non_pass:
@@ -111,6 +121,9 @@ def main():
 
     print(json.dumps({"out_md": md_path, "out_csv": csv_path, "rows": len(games),
                       "by_status": by_status, "pass_delta": pass_delta,
+                      "clean_pass": summ[CLEAN_PASS], "conditional_pass": summ[CONDITIONAL_PASS],
+                      "fail": summ[FAIL], "unknown": summ[UNKNOWN], "all_green": summ["all_green"],
+                      "bad_lines": bad_lines,
                       "betid_rows": n_betid, "bo_gamename": has_bo_gn}, ensure_ascii=False))
 
 
