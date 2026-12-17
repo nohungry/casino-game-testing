@@ -144,6 +144,15 @@ class GeneratorsStatus(unittest.TestCase):
         self.assertEqual(last_json(p)["unknown"], 1)
         self.assertIn("未知狀態 1 列", md)
 
+    def test_betid_label_mentions_game_side_fallback(self):
+        r = Run([row(1)])
+        try:
+            p, md = r.art()
+            self.assertIn("注單號（bo_betid，無則遊戲端 betid）：", md)
+            self.assertNotIn("已記後台注單號", md)
+        finally:
+            r.close()
+
     def test_conditional_pass_not_green_and_counts_agree(self):
         r = self.mk([row(1), row(2), row(3, "PASS_WITH_ANOMALY")])
         cleans = []

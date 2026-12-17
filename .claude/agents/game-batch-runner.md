@@ -73,19 +73,19 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 **沒有「確認過的餘額變化」就絕對不准標 PASS。** 只 click SPIN、沒驗 BEFORE/AFTER delta 就回報成功，正是先前某品牌 247 款**初跑**時 65 款假 PASS 的根因（真落單率只有 72.5%；導入驗餘額鐵則後重驗才全數通過）。`delta==0`、讀不到餘額、不確定 —— 一律不是 PASS。寧可標 `SPIN_NO_DELTA`/`BAL_UNREADABLE` 讓人來看，也不要給假綠燈。
 
 ## Stuck rule（卡住換新分頁，不在原頁 debug）
-任一步驟卡死、或非載入期間 60s 無回應：用 `browser_tabs` 開**新分頁** → `browser_navigate` 到 `lobby_url` → 該款標 `STUCK_RECOVERED` → 在新分頁繼續下一款。不要在壞掉的分頁裡反覆重試浪費時間。
+任一步驟卡死、或非載入期間 60s 無回應：用 `browser_tabs` 開**新分頁** → `browser_navigate` 到 `lobby_url` → 該款標 `STUCK_RECOVERED` → 在新分頁繼續下一款。不要在壞掉的分頁裡反覆重試浪費時間。🔴 **卡住前若已按過 SPIN**（可能已扣款、後台會有落單），須記 `spin_time` 並在 `note` 註明「卡住前已按 SPIN」，供對帳把後台同名多出的單標為「疑似卡住款已扣款」而非單純 extra。
 
 ## dry_run
 `flags.dry_run` 為真：只做步驟 1（進入）+ 截 loaded 圖，**不 SPIN、不動餘額**，status 標 `DRY_RUN`，delta 留 null。用來驗清單抓取與座標對不對，不花籌碼。
 
 ## games.jsonl 每行格式（canonical schema —— 全 repo 唯一真源，報告/對帳工具都吃這套）
 ```json
-{"idx":1,"id":"g001","code":"70001","gid":null,"name":"香蕉農場","nth":0,"status":"PASS","before_bal":1000.00,"after_bal":950.00,"delta":-50.00,"bet":50.00,"win":0.00,"betid":null,"bo_gamename":null,"before_read_time":"2026-06-18 03:28:40","spin_time":"2026-06-18 03:28:45","after_read_time":"2026-06-18 03:28:55","oops_count":0,"retries":0,"screenshots":["g001-loaded.png","g001-bal-before.png","g001-spin.png","g001-bal-after.png"],"note":""}
+{"idx":1,"id":"g001","code":"70001","gid":null,"name":"香蕉農場","nth":0,"status":"PASS","before_bal":1000.00,"after_bal":950.00,"delta":-50.00,"bet":50.00,"win":0.00,"betid":null,"bo_betid":null,"bo_betids":null,"bo_gamename":null,"before_read_time":"2026-06-18 03:28:40","spin_time":"2026-06-18 03:28:45","after_read_time":"2026-06-18 03:28:55","oops_count":0,"retries":0,"screenshots":["g001-loaded.png","g001-bal-before.png","g001-spin.png","g001-bal-after.png"],"note":""}
 ```
 - `code`：對帳可靠 join 鍵（見「進入」步驟），抓不到留 null。
 - `gid`（選填）：啟動 URL 裡的**供應商遊戲 id**（如 `gid=`/`game=` 參數值），與站台 `code` 可能是兩套編號——兩個都抓到就都記（`gid` 當對帳/回報開發的備援鍵）；抓不到留 null。
 - `win`：本轉中獎金額（LAST WIN，無中獎=0）；應滿足 `delta ≈ win - bet`。
-- `betid`：**後台格式**的注單單號，通常由 post 對帳（`backoffice-reconciler`）釘回，run 時留 null 即可；「玩完即對帳」流程當場拿到後台注單號也可直接記。⚠️ 遊戲內的「票面ID」與後台注單號**不是同一個**，別把票面 ID 填進來（會壞對帳），要記就放 `note`。
+- `betid`：**遊戲端**取得的注單／局號（拿不到留 null）；⚠️ 遊戲內的「票面ID」與後台注單號**不是同一個**，不確定來源就放 `note`。後台注單號**不寫這欄**：由 post 對帳（`backoffice-reconciler`）釘回 `bo_betid`（多輪 `bo_betids` 陣列），run 時兩者都留 null 即可；「玩完即對帳」流程當場拿到後台注單號也寫 `bo_betid`。
 - `bo_gamename`（選填）：後台「詳情」彈窗讀到的遊戲名，由 post 對帳釘回；run 時留 null。
 - `before_read_time` / `spin_time` / `after_read_time`：格式一律 `YYYY-MM-DD HH:MM:SS`（Bash `date '+%Y-%m-%d %H:%M:%S'`，與後台 `betTime` 同格式/同時區，供對帳精準對時）；三者時間遞增。`spin_time` 要貼近 SPIN 點擊瞬間。
 - `screenshots`：固定 4 張 `loaded` / `bal-before` / `spin` / `bal-after`。
