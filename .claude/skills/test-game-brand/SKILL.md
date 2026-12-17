@@ -36,14 +36,14 @@ description: 批次測試第三方電子遊戲平台的某個品牌。三個 mod
 
 ### 3. 抓遊戲清單
 - 用 `browser_snapshot` 或 `browser_evaluate`，依 `launch.selector_pattern` 抓出當前頁所有遊戲（名稱 + 出現順序）。
-- 建立清單：`idx`(從 1 起的全域序號)、`name`、`nth`(同名第幾個)、`code`(遊戲代碼，能從卡片圖檔路徑/啟動參數抓到就記——它是對帳與報告的可靠 join 鍵；抓不到留 null)。
-- 套用 `--range a-b`（只留序號 a..b）與 `--resume-from gNNN`（從該序號起）。
+- 建立清單：`idx`(從 1 起的**清單序**；寫進 games.jsonl 時存成 `list_idx`，games.jsonl 自己的 `idx` 是**執行序**，見 `docs/games-jsonl-schema.md`)、`name`、`nth`(同名第幾個)、`code`(遊戲代碼，能從卡片圖檔路徑/啟動參數抓到就記——它是對帳與報告的可靠 join 鍵；抓不到留 null)。
+- 套用 `--range a-b`（只留清單序 `list_idx` 為 a..b 的款）與 `--resume-from gNNN`（NNN 指清單序 `list_idx`，從該款起續跑；與截圖檔名的 `g{idx}` 執行序不同）。
 - 把抓到的清單與總數回報給使用者確認數量合理。
 
 ### 4. 建報告資料夾
 - `reports/<brand>-<YYYYMMDD-HHMM>/`，內含 `screenshots/`。
 - 時間戳用 `date +%Y%m%d-%H%M`（Bash 取，不要自己編）。
-- 寫一個 `run-meta.json`：brand、lobby_url、range、總款數、batch size、起始時間。
+- 寫一個 `run-meta.json`：brand、lobby_url、range、總款數、batch size、起始時間，以及 **`"schema_version": 2`**（驗證器據此用新規則檢查 games.jsonl；缺欄＝舊版規則、只提醒）。
 - 🔴 **把 step 3 抓到的完整清單（含 range 外的全部）寫成 `report_dir/full-game-list.json`**：`{"games":[{"idx":1,"name":"…","nth":0,"code":"…"},…]}`。qa-report 的「代碼」欄與對帳的 join 都靠它；不寫這檔，代碼欄會退化成純序號。
 - 🕒 **嵌校準時間（供 qa-report 呈現「校準 vs 執行」）**：找該品牌最近一個 `reports/<brand>-calib-*/calib-meta.json`，把它整包塞進 run-meta 的 `calibration` 欄（保留 `source`）。找不到就略過此欄（報告會顯示「—」，不阻擋）。範例：
   `run-meta.json` 內 `"calibration": {"started_at":...,"ended_at":...,"seconds":...,"viewport":[W,H],"source":"measured"}`。
@@ -62,12 +62,13 @@ description: 批次測試第三方電子遊戲平台的某個品牌。三個 mod
 
 ### 6.5 收尾重試一輪（LOAD_FAIL / STUCK）
 - 全批跑完後，收集 status 為 `LOAD_FAIL` / `STUCK_RECOVERED`（未完成驗證）的款，**重試一次**（款數少編排層自跑、多就再派一小批）。
-- 重試成功 → 該款在 games.jsonl **補一行新紀錄**（note 記「重試後成功」，彙整時以新行為準）；仍失敗 → 維持原狀態，summary 註明「已重試 1 次」。
+- 重試成功 → 該款在 games.jsonl **補一行新紀錄**：新 `idx`（執行序＝檔內最大值＋1）、同 `list_idx`、status 用重測類（`PASS_ON_RETEST`）、**必填 `retest_of`＝原列 idx**，note 記「重試後成功」；不得用巢狀 `retest` 物件。統計與覆蓋率「同款取最後一次」（由 `retest_of` 決定；沒有 `retest_of` 的同款重複執行取 `idx` 最大那一行，一輪一行則逐輪取最後一行再取最差），餘額鏈全部列都算。仍失敗 → 維持原狀態，summary 註明「已重試 1 次」。欄位規格見 `docs/games-jsonl-schema.md`。
 - `BET_NOT_PLACED` **不自動重試**（多半是環境未開放下注、重試昂貴），summary 建議人工/開發確認即可。
 
 ### 7. 彙整報告（腳本產出，不手刻）
 - 🕒 先用 Bash `date '+%Y-%m-%d %H:%M:%S'` 把 **`ended_at`** 寫回 `run-meta.json`（qa-report 執行耗時的 fallback 來源）。
 - 跑 **`uv run .claude/skills/test-game-brand/gen_run_artifacts.py <report_dir>`**（無 uv 退 `python3`）：從 `games.jsonl` 確定性產出 `run-summary.md` + `games.csv`（含注單號/後台遊戲名欄；run 完注單號（bo_betid）空白屬正常，post 釘回後重跑即帶入）。**不要手刻這兩份**——數字要可被人工核對。
+- 🔴 腳本開頭會跑 games.jsonl 格式驗證（`scripts/validate_games_jsonl.py`，可單獨執行）：new 規則有錯 → run-summary 頂端亮紅、JSON `all_green` 為 false、`schema_errors` 為錯誤數；舊資料（run-meta 無 `schema_version`）只列灰色提醒並註明「以舊版規則檢查」。看到紅字要先修 games.jsonl 再重產，不得略過。
 - 腳本輸出的 JSON（各 status 計數、PASS 總 delta）拿來回報使用者；🔴 明確標示「乾淨通過」數（腳本 JSON `clean_pass`；附條件通過 `conditional_pass`、非通過 `fail`、未知 `unknown` 另列，`all_green` 為 false 不得說全綠）= 有確認餘額變化的款數，**不是只 click 成功的款數**。既有 `run-meta.json` 其他欄不動。
 
 ### run mode 驗收（Test 2）

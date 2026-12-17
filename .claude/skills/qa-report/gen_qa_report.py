@@ -15,8 +15,11 @@ import argparse, json, os, re, sys
 
 from report_common import (CLEAN_PASS, CONDITIONAL_PASS, CONDITIONAL_PASS_STATUSES, FAIL, MINUS, UNKNOWN, betid_origin,
                            betid_str, bo_wl_of, classify_status, esc, idx_sort_key,
-                           is_passing_family, load_games_ex, money, num, signed,
-                           status_warnings_html, summarize_statuses)
+                           is_int, is_passing_family, load_games_ex, money, norm_name, num, signed,
+                           status_warnings_html, summarize_games, ambiguity_note, nonclean_note)
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts"))
+import validate_games_jsonl as vg  # noqa: E402
 
 
 # ---------- 工具 ----------
@@ -70,14 +73,35 @@ def fmt_dur(sec):
     return f"{s}s"
 
 
-def code_of(g, glist_by_idx):
+def _lkey(v):
+    """清單 idx／list_idx 的查表鍵：整數或純數字字串 → int；其餘 None（型別不一致不致查不到）。"""
+    if is_int(v):
+        return v
+    if isinstance(v, str) and v.strip().isdigit():
+        return int(v.strip())
+    return None
+
+
+def code_of(g, glist_by_idx, rejects=None):
+    """代碼欄：該列自己的 code 優先；否則查 full-game-list（list_idx 優先，無 list_idx 才用 idx）。
+
+    名稱守門：查到的清單名與該列 name 經正規化（NFKC 全半形、去空白、不分大小寫）後不符 →
+    **不採用**（代碼留空，不退回 id）並記進 rejects（{idx: (清單名, 列名)}），報告頂端會標出。
+    任一邊沒有名稱＝無從比對 → 照用（沒有矛盾證據；與「名稱不符」不同）。
+    lobby_idx 不當別名（舊資料有重複）。
+    """
     if g.get("code") not in (None, ""):
         return str(g["code"])
-    e = glist_by_idx.get(g.get("idx"))
+    key = _lkey(g["list_idx"]) if g.get("list_idx") is not None else _lkey(g.get("idx"))
+    e = glist_by_idx.get(key) if key is not None else None
     if e and e.get("code"):
-        return str(e["code"])
-    m = re.match(r"g(\d+)$", str(g.get("id", "")))
-    return m.group(1) if m else ""
+        ln, gn = norm_name(e.get("name")), norm_name(g.get("name"))
+        if ln and gn and ln != gn:
+            if rejects is not None:
+                rejects[g.get("idx")] = (e.get("name"), g.get("name"))
+        else:
+            return str(e["code"])
+    return ""     # 不從 id 推：id 是執行序識別，不是代碼來源（被拒或查無一律留空）
 
 
 def _st_cls(st, fail_cls):
@@ -235,12 +259,16 @@ def main():
     if not os.path.exists(games_path):
         sys.exit(f"ERROR: 找不到 {games_path}（請先跑 run）")
     # 載入 + 欄位正規化（report_common：壞行容錯、別名補 canonical 欄）
+    vres = vg.safe_validate(rd)               # 格式驗證（profile 由 run-meta 的 schema_version 決定）；例外＝紅燈
     games, bad_lines = load_games_ex(games_path)
     games = sorted(games, key=idx_sort_key)   # idx 為 null/缺欄的列排最後，不崩潰
+    summ = summarize_games(games, bad_lines)  # 統計／覆蓋率：同款取最後一次（retest_of 鏈）、逐款取最差分級；餘額鏈與明細用全部列
+    eff = summ["eff"]
+    rt_info = {"superseded": summ["superseded"]}
     meta = load_json(os.path.join(rd, "run-meta.json"), {}) or {}
     glist_raw = load_json(os.path.join(rd, "full-game-list.json"), {}) or {}
     glist = (glist_raw.get("games") if isinstance(glist_raw, dict) else glist_raw) or []
-    glist_by_idx = {g.get("idx"): g for g in glist}
+    glist_by_idx = {_lkey(g.get("idx")): g for g in glist if isinstance(g, dict) and _lkey(g.get("idx")) is not None}
     if a.input is None:
         nar = {}
     else:
@@ -266,9 +294,9 @@ def main():
         betid_caption = "注單號＝後台「注單」欄，多注單以逗號分隔"
     elif n_bo_id and n_ingame_id:
         betid_caption = (f"注單號：{n_bo_id} 筆為後台「注單」欄（多注單以逗號分隔）；"
-                         f"另 {n_ingame_id} 筆為遊戲端局號／回合 ID，非後台注單欄")
+                         f"另 {n_ingame_id} 筆為遊戲端注單號，非後台注單欄")
     elif n_ingame_id:
-        betid_caption = "此欄為遊戲端局號／回合 ID，非後台「注單」欄（本 run 未做後台對帳釘回）"
+        betid_caption = "此欄為遊戲端注單號，非後台「注單」欄（本 run 未做後台對帳釘回）"
     else:
         # 一列 id 都沒有 ⇒ 該欄全空，原句只是空話而非假陳述。
         # 保留原文，讓「沒有 id 的 run」在回歸中維持逐位元相同（不為了整齊去動無關的 run）。
@@ -282,28 +310,37 @@ def main():
     #   而報告顯示「1,307」⇒ 讀者會以為那就是遊戲總數。三個分母必須分開命名。
     total = len(games)
     lib_total = len(glist)                                   # 全庫款數（full-game-list.json）；缺則 0
-    # 🔴 三態：不是每個 run 都有 `code`（例：rc-slots-20260915-0211 用 game/game_id）。
-    #   欄位缺席時款數是**未知**不是 0 —— 回 None，呼叫端據此隱藏款數指標而不是印出 0。
-    #   （第一版我直接 len(set)，對那個 run 得到 games_distinct=0 / retry=11，是憑空捏造的數字。）
-    _codes = {g.get("code") for g in games if g.get("code")}
-    if _codes:
-        games_distinct = len(_codes)                         # 曾被執行過的款數
-        games_covered = len({g.get("code") for g in games
-                             if g.get("code") and is_passing_family(g.get("status"))})
-        n_retry_rows = total - games_distinct                # 重試造成的多餘列數
-    else:
-        games_distinct = games_covered = n_retry_rows = None
-    # 🔴 狀態分級只准用 report_common 的唯一分級表（不要再寫 startswith("PASS")）：
-    #    乾淨通過（npass）／附條件通過（ncond，分開顯示、不算全綠）／非通過（nfail）／未知（nunk，亮紅）。
-    #    明細表仍逐列顯示原始狀態字串，粒度不損失。
-    summ = summarize_statuses(games, bad_lines)
+    n_eff = summ["games"]                                    # 統計比率的分子分母同一集合：不重複款數（重測取代後、逐款取最差）
+    sup_note = f"（{rt_info['superseded']} 列被重測取代）" if rt_info["superseded"] else ""
+    # 🔴 X-134：`total` 是**執行列數**不是款數；款數一律是 summ["games"]（game_key 去重，四支工具同口徑）。
+    games_distinct = summ["games"]
+    games_covered = sum(1 for v in summ["grades"] if v in (CLEAN_PASS, CONDITIONAL_PASS))
+    n_retry_rows = rt_info["superseded"]                     # 重試列數＝實際被採用的 retest 連結數
     npass = summ[CLEAN_PASS]
     ncond = summ[CONDITIONAL_PASS]
     nfail = summ[FAIL]
     nunk = summ[UNKNOWN]
     abnormal = nfail + nunk            # 異常＝非通過＋未知；附條件通過另列、不算異常
-    all_green = summ["all_green"]
-    warn_html = status_warnings_html(summ, bad_lines)
+    all_green = summ["all_green"] and not vg.blocks_green(vres)   # 格式驗證 new 有錯／致命 → 不算全綠
+    code_rejects = {}
+    for g in games:
+        code_of(g, glist_by_idx, code_rejects)
+    extra_html = ""
+    if code_rejects:
+        sample = "、".join(f"idx {esc(k)}（清單「{esc(a)}」≠ 紀錄「{esc(b)}」）" for k, (a, b) in list(code_rejects.items())[:5])
+        extra_html += ('<div style="background:#FBF0DC;border:1px solid #EBCF92;border-left:4px solid #A8650A;color:#6e430a;'
+                       'padding:10px 14px;margin:10px 0;border-radius:4px;font-size:13.5px">'
+                       f'<b>{len(code_rejects)} 列的清單代碼因遊戲名稱不符未採用（代碼欄留空）</b>：{sample}'
+                       f'{"…" if len(code_rejects) > 5 else ""}。清單與本次紀錄的編號可能不是同一套。</div>')
+    if rt_info["superseded"]:
+        extra_html += ('<div style="background:#F0F1F3;border:1px solid #D3D6DB;border-left:4px solid #8A919B;color:#4a5058;'
+                       'padding:8px 14px;margin:10px 0;border-radius:4px;font-size:13px">'
+                       f'{rt_info["superseded"]} 列被重測列取代：統計與覆蓋率同款取最後一次；明細表與餘額鏈仍列全部列。</div>')
+    if nonclean_note(summ):
+        extra_html += ('<div style="background:#F0F1F3;border:1px solid #D3D6DB;border-left:4px solid #8A919B;color:#4a5058;padding:8px 14px;margin:10px 0;border-radius:4px;font-size:13px">' + esc(nonclean_note(summ)) + '</div>')
+    if ambiguity_note(summ):
+        extra_html += ('<div style="background:#F0F1F3;border:1px solid #D3D6DB;border-left:4px solid #8A919B;color:#4a5058;padding:8px 14px;margin:10px 0;border-radius:4px;font-size:13px">' + esc(ambiguity_note(summ)) + '</div>')
+    warn_html = vg.banner_html(vres) + extra_html + status_warnings_html(summ, bad_lines)
     deltas = [g["delta"] for g in games if num(g.get("delta"))]
     net = round(sum(deltas), 2) if deltas else None
 
@@ -406,9 +443,9 @@ def main():
         concl = (nar.get("verdict", {}).get("paragraphs") or [
             f"共 <b>{total} 列</b>"
             + (f"（{games_distinct} 款）" if games_distinct is not None else "")
-            + f"，<b>{npass} 列乾淨通過</b>"
-            + (f"、附條件通過 {ncond} 列" if ncond else "")
-            + f"、異常 {abnormal} 列；"
+            + f"，<b>{npass} 款乾淨通過</b>"
+            + (f"、附條件通過 {ncond} 款" if ncond else "")
+            + f"、異常 {abnormal} 款；"
             f"各列判定依據見 runner 定義檔與下方明細表"
             + (f"，其中 {n_betid} 列已記後台注單號可逐筆對單" if n_betid else "") + "。"])[0]
         srows = []
@@ -436,11 +473,12 @@ def main():
                 f'<td class="note">{esc(g.get("note") or "")}</td>'
                 "</tr>")
         sub_bits = " · ".join(esc(b) for b in (host, account, date_s, time_range, reviewer) if b)
-        kpis = ([(("已覆蓋款數" if lib_total else "已通過款數（含附條件）"),
+        kpis = ([(("通過類款數（含附條件）·全庫" if lib_total else "通過類款數（含附條件）"),
                    (f"{games_covered}/{lib_total}" if lib_total else str(games_covered)), "")]
                 if games_covered is not None else []) + [
-            ("執行列", (f"{total}（含 {n_retry_rows} 列重試）" if n_retry_rows else str(total)), ""),
-            ("乾淨通過", f"{npass}/{total}", "pos" if sok else ""),
+            ("執行列", (f"{total}（含 {n_retry_rows} 列重試）" if n_retry_rows
+                      else f"{total}（同款重複執行 {summ['dup_rows']} 列，以最後一次為準）" if summ["dup_rows"] else str(total)), ""),
+            ("乾淨通過" + sup_note, f"{npass}/{n_eff}", "pos" if sok else ""),
             ("附條件通過", str(ncond), "neg" if ncond else "pos"),
             ("異常（非通過＋未知）", str(abnormal), "neg" if abnormal else "pos"),
             ("投注合計", money(total_bet), ""),
@@ -511,11 +549,13 @@ def main():
         with open(out_path, "w", encoding="utf-8") as f:
             f.write(doc)
         print(json.dumps({
-            "out": out_path, "variant": "simple", "total": total, "pass": npass,
+            "out": out_path, "variant": "simple", "total": total, "effective_total": n_eff, "pass": npass,
             "conditional_pass": ncond, "fail": nfail, "unknown": nunk, "all_green": all_green,
-            "bad_lines": bad_lines, "abnormal": abnormal, "net_delta": net, "total_bet": total_bet,
+            "bad_lines": bad_lines, "schema_profile": vres["profile"], "schema_rc": vres["rc"],
+            "schema_errors": vres["error_count"], "schema_reminders": vres["reminder_count"],
+            "code_rejected": len(code_rejects), "superseded_rows": rt_info["superseded"], "abnormal": abnormal, "net_delta": net, "total_bet": total_bet,
             "library_total": lib_total, "games_distinct": games_distinct,
-            "games_covered": games_covered, "retry_rows": n_retry_rows,
+            "games_covered": games_covered, "retry_rows": n_retry_rows, "dup_rows": summ["dup_rows"],
             "betid_rows": n_betid, "bo_id_rows": n_bo_id, "ingame_id_rows": n_ingame_id,
             "bo_winlose_total": wl_total, "alerts": len(alerts),
         }, ensure_ascii=False))
@@ -534,7 +574,7 @@ def main():
     all_pass = all_green
     chips = nar.get("verdict", {}).get("chips")
     if not chips:
-        chips = [f"乾淨通過 {npass}/{total}" + (f"（{npass/total*100:.0f}%）" if total else ""),
+        chips = [f"乾淨通過 {npass}/{n_eff}" + (f"（{npass/n_eff*100:.0f}%）" if n_eff else "") + sup_note,
                  f"附條件通過 {ncond} · 異常款 {abnormal} · 餘額鏈斷點 {nbreak}"]
     chip_cls = "pass" if all_pass else "warn"
     chips_html = (f'<span class="chip {chip_cls}">{esc(chips[0])}</span>' +
@@ -547,8 +587,8 @@ def main():
                + (f"，全庫 {lib_total} 款" if lib_total else "") + "）"
                if games_distinct is not None and games_distinct != total else "")
             + "，結果 "
-            f"<b>{npass} 列乾淨通過</b>" + (f"（{npass/total*100:.0f}%）" if total else "") +
-            (f"、<b>{ncond} 列附條件通過</b>" if ncond else "") +
+            f"<b>{npass} 款乾淨通過</b>" + (f"（{npass/n_eff*100:.0f}%）" if n_eff else "") + sup_note +
+            (f"、<b>{ncond} 款附條件通過</b>" if ncond else "") +
             "。各列判定依據見 runner 定義檔（.claude/agents/game-batch-runner.md）與下方明細表。",
             f"餘額鏈<b>斷點 {nbreak}</b>" + ("（相鄰兩列的下注前／後餘額金額相接）。"
              if nbreak == 0 else "（有斷點，需人工查驗下列明細表）。"),
@@ -561,17 +601,17 @@ def main():
                       if alerts_html else ""))
 
     # ---- 區塊：metrics ----
-    pct = f"<small>/{total}</small>"
+    pct = f"<small>/{n_eff}</small>"
     metrics = [
-        ("ok" if all_pass else "warn", f"{npass}{pct}", f"乾淨通過列 · 共 {total} 列"),
+        ("ok" if all_pass else "warn", f"{npass}{pct}", f"乾淨通過款 · 共 {n_eff} 款{sup_note}"),
         ("ok" if ncond == 0 else "warn", str(ncond), "附條件通過列（不算全綠）"),
         ("ok" if nbreak == 0 else "neg", str(nbreak), "餘額鏈斷點 · 相鄰列金額相接"),
         ("", str(nshots), "證據截圖張數"),
         ("", str(wins), "觀察到中獎的執行列"),
         ("neg" if num(net) and net < 0 else "ok", (signed(net) if num(net) else "—"), f"全部 {total} 列淨 delta"),
-        ("ok" if abnormal == 0 else "neg", str(abnormal), "異常列（非通過＋未知狀態）"),
+        ("ok" if abnormal == 0 else "neg", str(abnormal), "異常款（非通過＋未知狀態）"),
     ] + ([("", (f"{games_covered}<small>/{lib_total}</small>" if lib_total else str(games_covered)),
-           ("已覆蓋款數 · 全庫" if lib_total else "已通過款數（含附條件）"))]
+           ("通過類款數（含附條件）· 全庫" if lib_total else "通過類款數（含附條件）"))]
          if games_covered is not None else [])
     metrics_inner = "".join(
         f'<div class="metric {c}"><div class="num">{v}</div><div class="lab">{esc(l)}</div></div>'
@@ -824,13 +864,16 @@ def main():
         f.write(out_html)
 
     print(json.dumps({
-        "out": out_path, "total": total, "pass": npass, "conditional_pass": ncond,
+        "out": out_path, "total": total, "effective_total": n_eff, "pass": npass, "conditional_pass": ncond,
         "fail": nfail, "unknown": nunk, "all_green": all_green, "bad_lines": bad_lines,
+        "schema_profile": vres["profile"], "schema_rc": vres["rc"], "schema_errors": vres["error_count"],
+        "schema_reminders": vres["reminder_count"], "code_rejected": len(code_rejects),
+        "superseded_rows": rt_info["superseded"],
         "abnormal": abnormal,
         "chain_breaks": nbreak, "screenshots": nshots, "wins": wins,
         "net_delta": net, "start_bal": start_bal, "end_bal": end_bal,
         "library_total": lib_total, "games_distinct": games_distinct,
-        "games_covered": games_covered, "retry_rows": n_retry_rows,
+        "games_covered": games_covered, "retry_rows": n_retry_rows, "dup_rows": summ["dup_rows"],
         "has_spin_time": has_time, "time_range": time_range,
         "calib_seconds": calib_seconds, "calib_source": calib_src or None,
         "calib_origin": calib_origin,

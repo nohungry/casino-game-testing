@@ -139,7 +139,7 @@ bash scripts/secret-scan.sh --all      # 想手動全庫體檢時
 | `run <brand>` | 停在該品牌的遊戲列表頁 | 讀當前 URL（記為 lobby）→ 抓遊戲清單 → 切批 → 跑 → 驗餘額 → 出報告 |
 | `post <brand>` | 開後台 bet-report、篩好條件 | 讀當前頁 → 對帳 `games.jsonl` → 寫 `reconcile.md` |
 
-擴充 flag：`--range a-b`、`--resume-from g042`、`--dry-run`。
+擴充 flag：`--range a-b`（指清單序 `list_idx`）、`--resume-from g042`（NNN 指 `list_idx`）、`--dry-run`。games.jsonl 欄位規格見 [`docs/games-jsonl-schema.md`](docs/games-jsonl-schema.md)。
 
 ---
 
