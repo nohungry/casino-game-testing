@@ -2,7 +2,7 @@
 """gen_run_artifacts.py — 從 games.jsonl 確定性產出 run-summary.md + games.csv。
 
 run mode §7 的彙整產物由本腳本產生（取代編排層手刻），數字可被人工逐筆核對。
-post 對帳釘回 betid/bo_gamename 後重跑本腳本即可帶入注單號欄。
+post 對帳釘回 bo_betid/bo_gamename 後重跑本腳本即可帶入注單號欄。
 
 用法：
     uv run .claude/skills/test-game-brand/gen_run_artifacts.py <report_dir>
@@ -94,7 +94,7 @@ def main():
     L.extend(status_warnings_md(summ, bad_lines))
     L.append("- 各狀態：" + "、".join(f"{k} {v}" for k, v in sorted(by_status.items(), key=lambda kv: -kv[1])))
     L.append(f"- **乾淨通過款總 delta：{pass_delta}**")
-    L.append(f"- 已記後台注單號（betid）：{n_betid} 款" + ("" if n_betid else "（run 完為 0 屬正常，post 對帳後重跑本腳本帶入）"))
+    L.append(f"- 注單號（bo_betid，無則遊戲端 betid）：{n_betid} 款" + ("" if n_betid else "（run 完為 0 屬正常，post 對帳後重跑本腳本帶入）"))
     L.append("")
     if non_pass:
         L.append("## 非乾淨通過款（附條件通過／非通過／未知）")

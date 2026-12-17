@@ -67,7 +67,7 @@ description: 批次測試第三方電子遊戲平台的某個品牌。三個 mod
 
 ### 7. 彙整報告（腳本產出，不手刻）
 - 🕒 先用 Bash `date '+%Y-%m-%d %H:%M:%S'` 把 **`ended_at`** 寫回 `run-meta.json`（qa-report 執行耗時的 fallback 來源）。
-- 跑 **`uv run .claude/skills/test-game-brand/gen_run_artifacts.py <report_dir>`**（無 uv 退 `python3`）：從 `games.jsonl` 確定性產出 `run-summary.md` + `games.csv`（含注單號/後台遊戲名欄；run 完 betid 空白屬正常，post 釘回後重跑即帶入）。**不要手刻這兩份**——數字要可被人工核對。
+- 跑 **`uv run .claude/skills/test-game-brand/gen_run_artifacts.py <report_dir>`**（無 uv 退 `python3`）：從 `games.jsonl` 確定性產出 `run-summary.md` + `games.csv`（含注單號/後台遊戲名欄；run 完注單號（bo_betid）空白屬正常，post 釘回後重跑即帶入）。**不要手刻這兩份**——數字要可被人工核對。
 - 腳本輸出的 JSON（各 status 計數、PASS 總 delta）拿來回報使用者；🔴 明確標示「乾淨通過」數（腳本 JSON `clean_pass`；附條件通過 `conditional_pass`、非通過 `fail`、未知 `unknown` 另列，`all_green` 為 false 不得說全綠）= 有確認餘額變化的款數，**不是只 click 成功的款數**。既有 `run-meta.json` 其他欄不動。
 
 ### run mode 驗收（Test 2）
@@ -126,14 +126,14 @@ description: 批次測試第三方電子遊戲平台的某個品牌。三個 mod
 
 ### 3. 派發 backoffice-reconciler
 - spawn `backoffice-reconciler`（subagent_type: `backoffice-reconciler`），給 `report_dir`、`brand`、`amount_tolerance`（預設 0.01）。
-- 配對鍵由 reconciler 依優先序自行選用（`betid` 精準 join ＞ `code`/slug ＞ 名稱/語義佐證 ＞ 時間窗最後手段），games.jsonl 記了什麼就用最可靠的，不用在這裡指定。
-- 它從**當前後台頁**讀資料、翻頁、對帳、寫 `report_dir/reconcile.md`。
+- 配對鍵由 reconciler 依優先序自行選用（注單號（`bo_betid`）精準 join ＞ `code`/slug ＞ 名稱/語義佐證 ＞ 時間窗最後手段），games.jsonl 記了什麼就用最可靠的，不用在這裡指定。
+- 它從**當前後台頁**讀資料、翻頁，存成標準檔 `backoffice/bo-rows.jsonl`＋`bo-meta.json`，釘回 `bo_betid` 後**由 `reconcile_bo.py` 算數**（`uv run .claude/skills/test-game-brand/reconcile_bo.py <report_dir> --tolerance <amount_tolerance>`；產 `backoffice/reconcile-calc.json`），`report_dir/reconcile.md` 的數字取自其輸出，不由 LLM 心算。
 - 對帳後 reconciler 會**預設逐筆開「詳情」彈窗讀遊戲名（GameName）做正面確認**（量大降抽查並註明覆蓋率），把配對可信度從時間窗推論升級為遊戲名確認。
 
 ### 4. 回報
-- 帶出 reconciler 的結果：matched（含每筆**後台注單單號已釘回 games.jsonl 的 `betid` 欄**）/ missing_in_bo / extra_in_bo 數、金額是否平、「遊戲內 delta == 後台輸贏」是否逐筆吻合、**遊戲名確認覆蓋率**（詳情彈窗掃了幾筆/全部幾筆）、資料品質警告（後台是否可能沒抓全/疑延遲未回報）。
+- 帶出 reconciler 的結果（數字以 `reconcile-calc.json` 為準；`all_reconciled=false` 時列出 `blockers`，不得講成全對）：matched（含每筆**後台注單單號已釘回 games.jsonl 的 `bo_betid` 欄**，多輪用 `bo_betids`；不覆寫遊戲端 `betid`）/ missing_in_bo / extra_in_bo 數、金額是否平、「遊戲內 delta == 後台輸贏」是否逐筆吻合、**遊戲名確認覆蓋率**（詳情彈窗掃了幾筆/全部幾筆）、資料品質警告（後台是否可能沒抓全/疑延遲未回報）。
 - 🔴 **特別點出 missing_in_bo**：games.jsonl 標 PASS 卻在後台找不到的款，是最該人工查的（假 PASS 或後台未涵蓋）；但要區分「真缺」與「後台延遲未回報」（後者 poll 後仍無才算缺）。
-- 🔴 **自動重產最終報告**：betid/bo_gamename 釘回後，重跑 `gen_run_artifacts.py`（run-summary/CSV 帶入注單號），並重產 qa-report（report_dir 裡既有哪個版型就重產哪個；預設 full+simple 都產），最後向使用者宣告最終版路徑（沿用 qa-report 完成宣告規則）。
+- 🔴 **自動重產最終報告**：bo_betid/bo_gamename 釘回後，重跑 `gen_run_artifacts.py`（run-summary/CSV 帶入注單號），並重產 qa-report（report_dir 裡既有哪個版型就重產哪個；預設 full+simple 都產），最後向使用者宣告最終版路徑（沿用 qa-report 完成宣告規則）。
 
 ### post mode 驗收（Test 3）
 歷史驗收基準見 `docs/acceptance-fixtures.md`。通則：`reconcile.md` 全數對上、或誠實標出差異與原因。
@@ -145,7 +145,7 @@ description: 批次測試第三方電子遊戲平台的某個品牌。三個 mod
 - 🔴 **下注前先確認下注成立**：下注鈕點了≠成立（crash 要在倒數窗口、keno 要先選號）。確認鈕狀態變/有「已下注」提示/餘額已扣，才讀 delta；否則重點，連續失敗記 `BET_NOT_PLACED`，不可標 PASS。
 - 🔴 **投注額 > 20 一律先請示使用者**：預設用低籌碼（如 3）跑。要調高 BET 前先算單注金額，>20 就停下問使用者（crash「兩注面板」同回合兩注合計也要算）。**絕不點「全押/all-in」**（會押整個餘額）。
 - 🔴 **遊戲品牌錢包要先有錢**：第三方品牌常有獨立遊戲錢包，需先轉帳；餘額 0 就停下請使用者儲值（見 run 前提）。
-- 🔴 **注單單號（betid）是對帳的唯一可靠鍵**：前台常看不到注單單號，對帳時由 `backoffice-reconciler` 從後台擷取每筆注單號釘回 games.jsonl（`betid`/`bo_winlose`），並交叉驗證「遊戲內 delta == 後台輸贏」。
+- 🔴 **注單單號（後台 `bo_betid`）是對帳的唯一可靠鍵**：前台常看不到注單單號，對帳時由 `backoffice-reconciler` 從後台擷取每筆注單號釘回 games.jsonl（`bo_betid`（多輪 `bo_betids`）/`bo_winlose`，不覆寫遊戲端 `betid`），並交叉驗證「遊戲內 delta == 後台輸贏」。
 - 🔴 **卡住換新分頁**（CLAUDE.md 鐵則）：60s 無回應 → 新 tab 從 `lobby_url` 重啟，標 `STUCK_RECOVERED`，不在原頁 debug。
 - 🔴 **滿版、不 resize**（CLAUDE.md 鐵則；`browser_resize` 已被 PreToolUse hook 硬擋）：viewport 一律「讀+比對」，不一致 fail-fast。跑前提醒使用者把視窗滿版且過程中別動。
 - 🔴 **測試產物一律歸位 `report_dir/`**（CLAUDE.md 鐵則；裸檔名截圖已被 hook 硬擋）：截圖 `filename` 給完整路徑（一般 `report_dir/screenshots/`、對帳頁 `report_dir/backoffice/`、校準圖 `calib_dir/`）。編排層 spawn subagent 時務必傳入 `report_dir` **絕對路徑**，並要求「所有截圖/中繼檔用該路徑為前綴」。
