@@ -15,7 +15,7 @@ description: 把一次 run 的測試結果產成「QA Manager 視角」的單檔
 - 給 **report_dir 路徑**：直接用該資料夾。
 - 都沒給：列出 `reports/` 下可用的 run 讓使用者選，不亂猜。
 - `--reviewer`：報告署名，預設 `QA`。
-- `--simple`：產**精簡核對版** `qa-report-simple.html`（摘要卡 + 核對結論 + 含注單號的滿版逐款明細表），適合日常快速核對。不給則產官方完整版 `qa-report.html`。兩版都要就跑兩次。
+- `--simple`：產**精簡核對版** `qa-report-simple.html`（摘要卡 + 核對結論 + 含注單號的滿版逐款明細表），適合日常快速核對。**不給 `--simple`（單叫 `/qa-report` 不指定版型）＝只產官方完整版** `qa-report.html`；兩版都要就跑兩次。run 結束時由 `test-game-brand` 的彙整步驟兩版都產（那邊明講兩版，不靠預設）。
 
 ## 步驟
 1. **定位 report_dir**：
@@ -23,16 +23,23 @@ description: 把一次 run 的測試結果產成「QA Manager 視角」的單檔
    - brand 對到多個資料夾時，列出（含時戳）讓使用者挑，不要自己選最新就跑。
 2. **派發 `qa-report-writer`**（subagent_type: `qa-report-writer`），prompt 帶入 `report_dir` 絕對路徑、`reviewer`、`variant`（`full`｜`simple`，依 `--simple` 決定，預設 full）。
    - 它讀資料 → 草擬裁決/建議寫 `qa-report-input.json` → 跑 `.claude/skills/qa-report/gen_qa_report.py`（帶 `--variant`）→ 產 `report_dir/qa-report.html`（simple 時為 `qa-report-simple.html`）。
+   - 🔴 **同一個 run 要產兩版時 writer 只派一次**：第二版不要再派 writer（會重寫並覆蓋 `qa-report-input.json`），直接用同一份輸入再跑一次產生器（改 `--variant`）；`/test-game-brand run` 結束的兩版報告即照此做。
 3. **回報**：
    - 🔴 **明確向測試人員宣告「報告已產生完畢」**：逐份列出產出的**絕對路徑**，並註明「單檔、可離線用瀏覽器直接開」。產兩版就兩份路徑都列。**不自動複製到 repo 外**（如 Windows Downloads）——使用者開口要求時才複製。
    - 關鍵數字（總款數 / 乾淨通過 / 附條件通過 / 異常款 / 餘額鏈斷點 / 截圖數 / 淨 delta）—— 以腳本輸出為準。
    - 資料品質提醒（例：此 run 無 `spin_time`/`win` → 明細表該兩欄空白屬正常）。
-   - 🔴 腳本輸出 JSON 的 `pass` **只算乾淨通過**；另有 `conditional_pass`、`fail`、`unknown`、`all_green`、`bad_lines`。`all_green` 為 false（附條件通過／非通過／未知／壞行任一不為 0，或覆蓋不足／有 idx 非整數的列；JSON 另有 `coverage`、`coverage_reasons`）時不得回報成全綠；敘述若與判定矛盾（非全綠卻寫全綠、或寫「無假 PASS」），報告頂端會亮紅警示；未知狀態與壞行報告內會亮紅。
-   - 若有非乾淨通過款或餘額鏈斷點，**特別點出**，並說明已在報告 verdict／建議中標示。
+   - 🔴 腳本輸出 JSON 的 `pass` **只算乾淨通過**；另有 `conditional_pass`、`fail`、`unknown`、`all_green`、`bad_lines`。`all_green` 為 false（附條件通過／非通過／未知／壞行任一不為 0，或 games.jsonl 驗證器（new 規則）有錯、覆蓋不足、有 idx 非整數的列；JSON 另有 `coverage`、`coverage_reasons`）時不得回報成全綠；敘述若與判定矛盾（非全綠卻寫全綠、或寫「無假 PASS」），報告頂端會亮紅警示；未知狀態與壞行報告內會亮紅。
+   - 若有非乾淨通過款或餘額鏈斷點，**特別點出**，並說明已在報告 verdict／建議中標示。🔴 餘額鏈斷點**只標出、不擋全綠**（`all_green` 不看斷點）；它只能佐證金額相接，查驗靠逐款明細表。
 
 ## 產出內容
 **官方完整版 `qa-report.html`**：標題列(meta) → 測試結論裁決 → 01 關鍵指標 → 02 餘額鏈 SVG 曲線 → 03 方法與覆蓋 → 04 輸贏摘要 → **05 逐款明細表（編號/代碼/遊戲名/進入前/進入後/delta/中獎/SPIN時間/注單號/狀態，順序同遊戲序列表，供人工逐筆核對）** → 06 證據完整性 → 07 建議 → footer 來源檔。
 **精簡核對版 `qa-report-simple.html`**（`--simple`）：摘要卡（款數/PASS/異常/投注合計/淨 delta/已記注單號）→ 核對結論一段 → 滿版逐款明細表（多「投注/後台輸贏/備註」欄，注單號可逐筆對後台）。
+
+## 敘述輸入（`qa-report-input.json`）的警示與缺陷欄位
+- `alerts`（字串 list，可含簡單 HTML）：**兩版無條件渲染**的警示框（完整版接在「測試結論」裁決段內、精簡版接在核對結論之後、明細表之前）。發現的問題一律放這裡，不要只寫進 `verdict.paragraphs[1:]`（精簡版只取首段，會漏掉）。
+- `defects`（list，缺席則整節不輸出）：缺陷登記表，每項 `id`、`sev`（`P1`／`P2`／`P3`，其他值原樣顯示並標紅，不會被靜默改成 P3）、`side`（歸屬側）、`title`、`scope`、`status`；完整版另有逐項卡片欄 `observed`／`repro`／`evidence`／`control`／`excluded`／`note`；精簡版只出彙總表。`defects_note`＝缺陷節的說明段。
+- 餘額鏈斷點（相鄰兩列的前款 `after_bal` 與後款 `before_bal` 不相接）：比對往前帶**錨點**（最後一個有數值的 `after_bal`，只用 `after_bal`），中間 `after_bal` 非數的列不會被靜默跳過；報告同時給 `anchor_idx` 與跨越列數，說明斷點歸屬位置的模糊範圍。
+- **敘述與判定矛盾警示（N3）**：產生器掃 input 的所有字串，`all_green` 為 false 卻寫了未被否定的「全綠」、或出現「無假 PASS」，報告頂端亮紅警示（不改 `all_green`）。這是字串規則，有漏報與誤報（否定寫法、同義說法未涵蓋），**不能當作敘述已審過的證據**；寫敘述時自己避免這些說法。
 
 ## 鐵則
 - **不跑遊戲、不導航、不登入、不對帳**：只讀現成 report_dir 產報告。

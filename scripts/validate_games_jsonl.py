@@ -31,7 +31,9 @@ MAX_EXAMPLES = 10           # 每條檢查最多保留幾筆範例（總數另�
 LEGACY_NOTE = "以舊版規則檢查"
 
 # 量測欄（只有這些欄做 0／空字串／型別檢查；選擇理由見 docs/games-jsonl-schema.md「null 規則」）
-NUM_FIELDS = ("bet", "delta", "win", "before_bal", "after_bal")
+NUM_FIELDS = ("bet", "delta", "win", "est_win", "before_bal", "immediate_bal", "after_bal")
+# 三態欄（true／false／null）：只放觀測值，字串或數字＝錯誤（會被當成「有值」靜默通過）
+TRISTATE_FIELDS = ("bet_debited", "bet_record_seen", "win_equals_bet")
 # 這些欄的 0 幾乎不可能是真實量測：下注額 0、餘額 0（餘額 0 根本不能下注）
 ZERO_SUSPECT_ALWAYS = ("bet", "before_bal", "after_bal")
 # 這些欄的 0 是合法值（輸局 win=0、win==bet 保本 delta=0），只有「根本沒進到量測步驟」的 status 才可疑
@@ -43,7 +45,7 @@ ALIAS_GROUPS = {"betid": ("betid", "ingame_betid", "ingame_bet_id"),
 
 CHECK_IDS = ("parse", "status_vocab", "required_fields", "row_shape", "shape_mix", "idx_order",
              "idx_vs_spin_time", "retest_nested", "retest_of", "alias_conflict", "null_vs_zero",
-             "pass_needs_measure")
+             "pass_needs_measure", "bet_evidence", "win_consistency")
 # legacy 時不評估的檢查（舊資料沒有這些欄；強行要求只會製造一片噪音）
 LEGACY_SKIP = frozenset({"required_fields", "row_shape", "shape_mix"})
 
@@ -58,8 +60,10 @@ CHECK_TITLES = {
     "retest_nested": "不得使用巢狀 retest 物件",
     "retest_of": "重測列 retest_of 指向存在且同款的較早列",
     "alias_conflict": "別名與正名同列不得不同值",
-    "null_vs_zero": "量測欄型別／空字串／疑似應為 null 的 0",
+    "null_vs_zero": "量測欄型別／空字串／疑似應為 null 的 0；三態欄 bet_debited／bet_record_seen／win_equals_bet 須為布林或 null；est_win 為數字或 null",
     "pass_needs_measure": "通過類列應有數值 delta（個別缺＝警告；全缺＝錯誤）",
+    "bet_evidence": "通過類列的 bet_debited／bet_record_seen 兩欄必填（可為 null）且至少一個為 true（下注成立證據二擇一；new 缺欄或無 true＝錯誤；legacy 缺欄不報）",
+    "win_consistency": "win_equals_bet 須與觀測的 win／bet 一致（容差 0.01）；win 為 null 時 win_equals_bet 須為 null；win 與 est_win 不得同時有值",
 }
 
 
@@ -162,7 +166,7 @@ def _norm_val(v):
 
 
 # ---------- 各項檢查（輸入：items＝[(行號, dict)]，原始列、未正規化）----------
-def run_checks(items, bad, truncated_tail, nonblank):
+def run_checks(items, bad, truncated_tail, nonblank, profile="new"):
     C = {c: Check(c) for c in CHECK_IDS}
     rows = [g for _, g in items]
     lines = [n for n, _ in items]
@@ -346,6 +350,14 @@ def run_checks(items, bad, truncated_tail, nonblank):
                 elif g.get("status") in UNMEASURED_STATUSES:
                     c.viol(lines[i], idx_of(i), f"status={g['status']} 但 {f}=0：沒進到量測步驟應填 null", "warn")
 
+    for i, g in enumerate(rows):
+        for f in TRISTATE_FIELDS:
+            if f not in g:
+                continue
+            c.evaluated += 1
+            if g[f] is not None and not isinstance(g[f], bool):
+                c.viol(lines[i], idx_of(i), f"{f} 必須是 true／false／null（實際 {type(g[f]).__name__} {g[f]!r}）：只放觀測值，沒觀測填 null")
+
     # pass_needs_measure：通過類列沒有數值 delta → 警告（部分型態如真人／捕魚以遊戲內紀錄為閘門、delta 可為 null，
     # 不可一律判錯）；但「所有通過類列都沒有數值 delta」＝整檔沒有任何餘額變化證據 → 錯誤（防全 null 假通過）。
     c = C["pass_needs_measure"]
@@ -361,6 +373,48 @@ def run_checks(items, bad, truncated_tail, nonblank):
                 n_pass_with_delta += 1
     if n_pass_rows and not n_pass_with_delta:
         c.viol(None, None, f"全部 {n_pass_rows} 個通過類列都沒有數值 delta：整檔沒有任何餘額變化證據，不得當作通過")
+
+    # bet_evidence：通過類列必須帶 bet_debited／bet_record_seen 兩欄（值可為 null），且至少一個為 true。
+    # new profile：缺欄、或兩欄都沒有 true（含兩欄皆 null＝沒觀測）＝沒有下注成立證據卻標通過 → 錯誤。
+    # legacy profile（舊資料沒有這些欄）：缺欄不評估、記 skipped；兩欄都在且無 true 仍只當提醒。
+    c = C["bet_evidence"]
+    for i, g in enumerate(rows):
+        if classify_status(g.get("status")) not in (CLEAN_PASS, CONDITIONAL_PASS):
+            continue
+        missing = [f for f in ("bet_debited", "bet_record_seen") if f not in g]
+        if missing:
+            if profile == "new":
+                c.evaluated += 1
+                c.viol(lines[i], idx_of(i), f"status={g['status']} 但缺欄位 {'、'.join(missing)}：通過類列兩個下注成立證據欄"
+                       "都必填（沒觀測填 null），且至少一個為 true")
+            else:
+                c.skipped += 1
+            continue
+        c.evaluated += 1
+        if g["bet_debited"] is not True and g["bet_record_seen"] is not True:
+            c.viol(lines[i], idx_of(i), f"status={g['status']} 但 bet_debited／bet_record_seen 都不是 true"
+                   f"（{g['bet_debited']!r}／{g['bet_record_seen']!r}）：沒有下注成立證據，不得通過"
+                   "（應標 BET_UNCONFIRMED／BET_NOT_PLACED）")
+
+    # win_consistency：win_equals_bet／est_win 與 win 的互相一致性（只看值真的有填、型別合法的列）
+    c = C["win_consistency"]
+    for i, g in enumerate(rows):
+        weq = g.get("win_equals_bet")
+        if "win_equals_bet" in g and isinstance(weq, bool):
+            w, b = g.get("win"), g.get("bet")
+            if w is None:
+                c.evaluated += 1
+                c.viol(lines[i], idx_of(i), f"win 沒觀測（null）但 win_equals_bet={weq}：win 讀不到時 win_equals_bet 須為 null")
+            elif _isnum(w) and _isnum(b):
+                c.evaluated += 1
+                if weq != (abs(w - b) <= 0.01):
+                    c.viol(lines[i], idx_of(i), f"win_equals_bet={weq} 與觀測值矛盾（win={w}、bet={b}）")
+            else:
+                c.skipped += 1
+        if g.get("est_win") is not None:
+            c.evaluated += 1
+            if g.get("win") is not None:
+                c.viol(lines[i], idx_of(i), "win 與 est_win 同時有值：est_win 只在 win 讀不到時填，不得與觀測值並存（也不得回填 win）")
     return C
 
 
@@ -410,7 +464,7 @@ def validate(report_dir, profile="auto"):
         res.update(rc=2, fatal=str(e))
         return res
     res["rows"], res["bad_lines"] = len(items), len(bad)
-    C = run_checks(items, bad, trunc, nonblank)
+    C = run_checks(items, bad, trunc, nonblank, res["profile"])
     legacy = res["profile"] == "legacy"
     for cid in CHECK_IDS:
         j = C[cid].to_json()
