@@ -128,6 +128,40 @@ class TestSubOrders(unittest.TestCase):
             c.close()
 
 
+class TestBoRoundKeyNames(unittest.TestCase):
+    """後台標準檔局號：round_id 正名與 round 別名兩種寫法，子單都要真的掛回主單。"""
+
+    def _rewrite(self, bos, key):
+        out = []
+        for r in bos:
+            r = dict(r)
+            v = r.pop("round", None)
+            if key == "round_id" or v is not None:
+                r[key] = v
+            out.append(r)
+        return out
+
+    def test_both_spellings_restore_subs(self):
+        for key in ("round_id", "round"):
+            games, bos = ten_main_seven_sub()
+            c = sc(games, self._rewrite(bos, key))
+            try:
+                self.assertEqual(c.R["sub_restored"]["count"], 7, key)
+                self.assertEqual(c.R["sub_unrestored"]["count"], 0, key)
+                self.assertTrue(c.R["all_reconciled"], (key, c.R["blockers"]))
+            finally:
+                c.close()
+
+    def test_wrong_key_does_not_restore(self):                       # 必紅對照：局號寫在不認得的欄名 → 掛不回
+        games, bos = ten_main_seven_sub()
+        c = sc(games, self._rewrite(bos, "roundX"))
+        try:
+            self.assertEqual(c.R["sub_restored"]["count"], 0)
+            self.assertFalse(c.R["all_reconciled"])
+        finally:
+            c.close()
+
+
 class TestAmounts(unittest.TestCase):
     def test_bet_amount_zero_valid_nonzero(self):
         c = sc([gm(1, "X0001", bet=0.2, delta=-0.2)], [bo("X0001", valid=0.2, wl=-0.2, ba=0)])
@@ -340,6 +374,78 @@ class TestRounds(unittest.TestCase):
             self.assertEqual(c.R["rounds_unknown"]["count"], 1)
         finally:
             c.close()
+
+
+class TestNewSchemaRounds(unittest.TestCase):
+    """新 schema：整數 rounds／一輪一行 round 也要讓「輪數不符擋全平」生效。"""
+
+    def _case(self, g, rows):
+        c = sc([g], rows)
+        self.addCleanup(c.close)
+        return c.R
+
+    def test_int_rounds_mismatch_blocks(self):                       # 必紅
+        g = gm(1, ["X1", "X2"], bet=20, delta=-20)
+        del g["rounds_count"]
+        g["rounds"] = 3
+        R = self._case(g, [bo("X1"), bo("X2")])
+        self.assertEqual(R["rounds_mismatch"]["count"], 1)
+        self.assertEqual(R["rounds_unknown"]["count"], 0)
+        self.assertFalse(R["all_reconciled"])
+
+    def test_int_rounds_match_ok(self):                              # 必綠
+        g = gm(1, ["X1", "X2"], bet=20, delta=-20)
+        del g["rounds_count"]
+        g["rounds"] = 2
+        R = self._case(g, [bo("X1"), bo("X2")])
+        self.assertEqual(R["rounds_mismatch"]["count"], 0)
+        self.assertEqual(R["rounds_unknown"]["count"], 0)
+        self.assertTrue(R["all_reconciled"], R["blockers"])
+
+    def test_per_round_row_two_ids_blocks(self):                     # 必紅：逐輪列一列兩單號
+        g = gm(1, ["X1", "X2"], bet=20, delta=-20)
+        del g["rounds_count"]
+        g["round"] = 1
+        R = self._case(g, [bo("X1"), bo("X2")])
+        self.assertEqual(R["rounds_mismatch"]["count"], 1)
+        self.assertFalse(R["all_reconciled"])
+
+    def test_per_round_row_one_id_ok(self):                          # 必綠
+        g = gm(1, "X1")
+        del g["rounds_count"]
+        g["round"] = 4
+        R = self._case(g, [bo("X1")])
+        self.assertEqual(R["rounds_mismatch"]["count"], 0)
+        self.assertEqual(R["rounds_unknown"]["count"], 0)
+        self.assertTrue(R["all_reconciled"], R["blockers"])
+
+    def test_bad_rounds_and_legacy_round_id_value(self):
+        g = gm(1, "X1")
+        del g["rounds_count"]
+        g["rounds"] = "3"
+        self.assertEqual(self._case(g, [bo("X1")])["rounds_parse_failures"]["count"], 1)
+        g2 = gm(1, "X1")
+        del g2["rounds_count"]
+        g2["round"] = 123456789                                      # 舊資料把局號寫在 round：照舊視為未知，不當輪序
+        self.assertEqual(self._case(g2, [bo("X1")])["rounds_unknown"]["count"], 1)
+
+    def test_bo_round_id_canonical_and_round_alias(self):
+        for key in ("round_id", "round"):
+            sub = bo("S1", valid=0, wl=0, ba=0, state="x")
+            sub.pop("round", None)
+            sub[key] = "R1"
+            main = bo("M1", rnd=None)
+            main[key] = "R1"
+            c = sc([gm(1, "M1")], [main, sub])
+            self.addCleanup(c.close)
+            self.assertIsNotNone(c.R, key)
+            self.assertEqual(c.proc.returncode, 0, c.proc.stderr)
+        both = bo("M1")
+        both["round_id"] = "R1"
+        both["round"] = "R2"                                         # 正名與別名同列不同值＝歧義，非零退出
+        c = sc([gm(1, "M1")], [both])
+        self.addCleanup(c.close)
+        self.assertNotEqual(c.proc.returncode, 0)
 
 
 class TestNumbers(unittest.TestCase):
@@ -1967,7 +2073,7 @@ class TestR3MarkdownReasons(unittest.TestCase):
             self.assertIn("{'S1': '子注單'}", out)
             self.assertIn("已確認來源部分查無或指到非主單 idx=3", out)
             self.assertIn("注單號來源未確認 idx=4", out)
-            self.assertIn("子注單所屬局未還原 betid=S1 round=R9 原因：局號無對應主單", out)
+            self.assertIn("子注單所屬局未還原 betid=S1 round_id=R9 原因：局號無對應主單", out)
             self.assertIn("零額單類型未判定 betid=Z7", out)
             self.assertIn("原因：有判別欄但無取消", out)
         finally:

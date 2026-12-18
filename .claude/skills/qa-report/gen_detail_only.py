@@ -3,8 +3,11 @@
 # 用法：python3 gen_detail_only.py <report_dir> [--out path.html] [--title 標題]
 import argparse, html, json, os, sys
 
-from report_common import (CLEAN_PASS, CONDITIONAL_PASS, FAIL, UNKNOWN, classify_status, idx_sort_key,
-                           load_games_ex, num, status_warnings_html, summarize_statuses)
+from report_common import (CLEAN_PASS, CONDITIONAL_PASS, FAIL, UNKNOWN, betid_str, classify_status, idx_sort_key,
+                           load_games_ex, num, status_warnings_html, summarize_games, ambiguity_note, nonclean_note)
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts"))
+import validate_games_jsonl as vg
 
 def esc(x):
     return html.escape("" if x is None else str(x))
@@ -16,11 +19,9 @@ def signed(x):
     return (f"+{x:,.2f}" if x > 0 else f"{x:,.2f}") if num(x) else ""
 
 def betid(g):
-    b = g.get("betid")
-    if b in (None, ""): return ""
-    if isinstance(b, (list, tuple)):
-        return "<br>".join(esc(x) for x in b if x not in (None, ""))
-    return esc(b)
+    # 走 betid_str（bo_betid／bo_betids 優先，退回遊戲端 betid）；逐元素 esc 後才用 <br> 接
+    s = betid_str(g, sep="\n")
+    return "<br>".join(esc(x) for x in s.split("\n") if x != "")
 
 ap = argparse.ArgumentParser()
 ap.add_argument("report_dir")
@@ -35,7 +36,12 @@ rd = a.report_dir.rstrip("/")
 # load_games：壞行容錯 + 欄位別名正規化（兩套 jsonl schema 都吃得下）
 games, bad_lines = load_games_ex(os.path.join(rd, "games.jsonl"))
 games = sorted(games, key=idx_sort_key)   # idx 為 null/缺欄的列排最後
-summ = summarize_statuses(games, bad_lines)          # 狀態分級唯一定義處：report_common
+vres = vg.safe_validate(rd)                           # 格式驗證（同 gen_qa_report 規則）
+summ = summarize_games(games, bad_lines)              # 同款取最後一次、逐款取最差分級（狀態分級唯一定義處：report_common）；明細仍列全部列
+rt_info = {"superseded": summ["superseded"]}
+all_green = summ["all_green"] and not vg.blocks_green(vres)
+_GREY = '<div style="background:#F0F1F3;border:1px solid #D3D6DB;border-left:4px solid #8A919B;color:#4a5058;padding:8px 14px;margin:10px 0;border-radius:4px;font-size:13px">'
+amb_html = "".join(_GREY + esc(t) + "</div>" for t in (nonclean_note(summ), ambiguity_note(summ)) if t)
 out = a.out or os.path.join(rd, "detail-only.html")
 
 # 站點/品牌/帳號一律「從資料帶入」，腳本本身不寫死任何具體值（站點無預設、帳號無預設）。
@@ -129,7 +135,7 @@ tbody tr:nth-child(even){{background:#f7f9fb}}
 <h1>{esc(a.title)}{('　·　' + esc(subtitle)) if subtitle else ''}</h1>
 <div class="sub">逐款下注前後餘額、後台輸贏、SPIN 時間與後台注單號，順序同 idx；可對照後台投注報表逐筆核對。多注單以換行分隔。</div>
 <div class="kpi">
-  <span>總款數 <b>{len(games)}</b></span>
+  <span>總款數 <b>{summ['games']}</b> · 總列數 <b>{len(games)}</b>{(' · ' + str(rt_info['superseded']) + ' 列被重測取代，統計同款取最後一次') if rt_info['superseded'] else ''}</span>
   <span>乾淨通過 <b>{n_pass}</b></span>
   <span>附條件通過 <b>{summ[CONDITIONAL_PASS]}</b></span>
   <span>非通過 <b>{summ[FAIL]}</b></span>
@@ -137,7 +143,7 @@ tbody tr:nth-child(even){{background:#f7f9fb}}
   <span>投注額合計 <b>{n_bet:,.2f}</b></span>
   <span>後台輸贏合計 <b class="{ 'pos' if n_wl>0 else 'neg' }">{signed(round(n_wl,2))}</b></span>
 </div>
-{status_warnings_html(summ, bad_lines)}
+{vg.banner_html(vres)}{amb_html}{status_warnings_html(summ, bad_lines)}
 <table><thead><tr>
 <th class="n">編號</th><th class="n">代碼</th><th>遊戲名</th><th class="n">投注</th>
 <th class="n">進入前</th><th class="n">進入後</th><th class="n">delta</th><th class="n">後台輸贏</th>
@@ -149,7 +155,8 @@ tbody tr:nth-child(even){{background:#f7f9fb}}
 
 with open(out, "w", encoding="utf-8") as f:
     f.write(doc)
-print(json.dumps({"out": out, "rows": len(games), "pass": n_pass,
+print(json.dumps({"out": out, "rows": len(games), "games": summ["games"], "pass": n_pass,
                   "conditional_pass": summ[CONDITIONAL_PASS], "fail": summ[FAIL],
-                  "unknown": summ[UNKNOWN], "all_green": summ["all_green"], "bad_lines": bad_lines,
+                  "unknown": summ[UNKNOWN], "all_green": all_green, "schema_profile": vres["profile"], "schema_rc": vres["rc"],
+                  "schema_errors": vres["error_count"], "superseded_rows": rt_info["superseded"], "bad_lines": bad_lines,
                   "bet_total": round(n_bet, 2), "wl_total": round(n_wl, 2)}, ensure_ascii=False))

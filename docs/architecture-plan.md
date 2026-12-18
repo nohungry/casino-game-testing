@@ -139,7 +139,7 @@ flowchart TD
 | `run` | `run <brand>` | 停在該 brand 的遊戲列表頁 | 讀當前頁 URL（記為 lobby URL）→ 抓遊戲清單 → 切批 → spawn batch-runner → 彙整報告 |
 | `post` | `post <brand>` | 開後台 bet-report、篩好條件 | 讀當前頁資料 → 對帳 `games.jsonl` → 寫 `reconcile.md` |
 
-擴充 flag：`--range a-b`、`--resume-from g042`、`--dry-run`。
+擴充 flag：`--range a-b`（指 `list_idx`）、`--resume-from g042`（NNN 指 `list_idx`）、`--dry-run`。
 
 ### 四個 Subagent
 

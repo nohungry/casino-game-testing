@@ -1,12 +1,15 @@
 # -*- coding: utf-8 -*-
 """report_common.py — 報告產生器共用：games.jsonl 載入（容錯）+ 欄位正規化 + 格式化。
 
-canonical schema（game-batch-runner 寫出）為準；歷史 run 用過另一套別名欄位，
-normalize_games() 統一補到 canonical 欄（不覆蓋既有值），兩套 jsonl 都吃得下。
+欄位定義的唯一真源是 docs/games-jsonl-schema.md；歷史 run 用過另一套別名欄位，
+normalize_games() 統一補到 canonical 欄（不覆蓋既有值），新舊 jsonl 都吃得下。
 """
 import html
 import json
+import math
+import re
 import sys
+import unicodedata
 
 MINUS = "−"
 
@@ -18,7 +21,9 @@ ALIAS = {
     "name": ("game",),
     "win": ("win_gross",),
     "spin_time": ("bet_time",),
-    "betid": ("bo_betid", "bo_betids"),
+    # betid＝遊戲端注單號（不從 bo_betid 回填：後台注單號是另一個語義；顯示一律走 betid_str，bo 優先）
+    "betid": ("ingame_betid", "ingame_bet_id"),
+    "round_id": ("ingame_round_id",),   # round_id＝遊戲局號；round 是輪序（小整數），不當別名
     "code": ("img",),
 }
 
@@ -140,6 +145,227 @@ def is_passing_family(s):
     return classify_status(s) in (CLEAN_PASS, CONDITIONAL_PASS)
 
 
+# ---------- 重測（retest）----------
+# 重測類 status：該列是「補測」的結果、必須帶 retest_of（原列 idx）。屬 CONDITIONAL_PASS_STATUSES 的子集。
+RETEST_STATUSES = frozenset({"PASS_ON_RETEST", "PASS_MANUAL_RETEST"})
+
+
+def is_retest_status(s):
+    """重測類 status（比對前 strip，與 classify_status 一致）。"""
+    return isinstance(s, str) and s.strip() in RETEST_STATUSES
+
+
+def is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _present(v):
+    return v is not None and v != ""
+
+
+def norm_name(s):
+    """遊戲名正規化：NFKC（全半形統一）、casefold、去所有空白。非字串／空 → ""。"""
+    if not isinstance(s, str):
+        return ""
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", s)).casefold()
+
+
+def same_game(a, b):
+    """兩列是否同一款。True／False／None（沒有任何共同可比的鍵 → 不可比，呼叫端必須當不相等並回報）。
+
+    規則：兩列都有 code → 比 code（code 是款的權威識別；list_idx 在不同批次／重排後可能不同，不能拆開同 code）；
+    否則兩列都有 list_idx → 比 list_idx；否則兩列都有名稱 → 比正規化 name；否則不可比。
+    """
+    for f, k in ((lambda v: str(v).strip() if _present(v) else None, "code"),
+                 (lambda v: v if is_int(v) else None, "list_idx"),
+                 (norm_name, "name")):
+        x, y = f(a.get(k)), f(b.get(k))
+        if x not in (None, "") and y not in (None, ""):
+            return x == y
+    return None
+
+
+def _conflicts(u, v, rows):
+    """兩批列之間是否有任何一對 same_game 為 False（沒有就代表可以同款）。"""
+    return any(same_game(rows[x], rows[y]) is False for x in u for y in v)
+
+
+def _is_candidate(unit, group, rows):
+    """候選＝該群至少一列與 unit 的某列 same_game 為 True，且沒有任何一對為 False。"""
+    hit = False
+    for x in unit:
+        for y in group:
+            s = same_game(rows[x], rows[y])
+            if s is False:
+                return False
+            if s is True:
+                hit = True
+    return hit
+
+
+def _place(units, groups, rows):
+    """把 units 逐個放進既有 groups。唯一的併入條件：候選群恰好一個。
+
+    回傳 (merge, ambiguous, unmatched)：merge＝{unit 序號: 群鍵}；ambiguous＝候選 >=2 個、或與「併入同一群的其他 unit」互相衝突
+    （任一對 same_game 為 False）的 unit 序號；unmatched＝沒有任何候選群的 unit 序號。
+    只看輸入集合，不看順序（輸入任意排列結果相同）。
+    """
+    pick, amb, unmatched = {}, set(), []
+    for ui, u in enumerate(units):
+        cands = [gk for gk, g in groups.items() if _is_candidate(u, g, rows)]
+        if len(cands) == 1:
+            pick[ui] = cands[0]
+        elif len(cands) >= 2:
+            amb.add(ui)
+        else:
+            unmatched.append(ui)
+    by_target = {}
+    for ui, gk in pick.items():
+        by_target.setdefault(gk, []).append(ui)
+    merge = {}
+    for gk, uis in by_target.items():
+        for ui in uis:
+            if any(uj != ui and _conflicts(units[ui], units[uj], rows) for uj in uis):
+                amb.add(ui)
+            else:
+                merge[ui] = gk
+    return merge, amb, unmatched
+
+
+def game_groups_ex(rows):
+    """把列分成「款」。回傳 (groups, ambiguous)：groups＝[[列位置, ...], ...]（依首次出現順序）；
+    ambiguous＝無法決定歸屬而自成一款的列位置。**本演算法是「同款」分組的唯一定義**（schema 文件描述它）。
+
+    第 1 層：有 code（strip）的列依 code 成群。code 不同絕不併。
+    第 2 層：無 code、有 list_idx 的列先依 list_idx 彼此成群，再以「整群」去找第 1 層的候選群。
+    第 3 層：只有 name 的列各自去找所有既有群的候選；沒有候選者彼此依正規化 name 成群。
+    併入條件只有一條：候選群恰好一個（候選＝至少一對 same_game 為 True 且沒有任何一對為 False）；
+    候選 >=2 個、或與同時併入同一群的其他單位互相衝突 → 自成一款並列入歧義（不當橋）。
+    分組結果與輸入順序無關；同群內任兩列 same_game 都不會是 False。
+    """
+    n = len(rows)
+    groups, amb_rows = {}, []
+    for pos, g in enumerate(rows):
+        if _present(g.get("code")):
+            groups.setdefault(("code", str(g["code"]).strip()), []).append(pos)
+    # 第 2 層
+    lmap = {}
+    for pos, g in enumerate(rows):
+        if not _present(g.get("code")) and is_int(g.get("list_idx")):
+            lmap.setdefault(g["list_idx"], []).append(pos)
+    lkeys = list(lmap)
+    units = [lmap[k] for k in lkeys]
+    merge, amb, unmatched = _place(units, dict(groups), rows)
+    for ui, gk in merge.items():
+        groups[gk].extend(units[ui])
+    for ui in amb:
+        groups[("list_idx", lkeys[ui])] = list(units[ui])
+        amb_rows.extend(units[ui])
+    for ui in unmatched:
+        groups[("list_idx", lkeys[ui])] = list(units[ui])
+    # 第 3 層
+    npos = [pos for pos in range(n) if not _present(rows[pos].get("code")) and not is_int(rows[pos].get("list_idx"))]
+    units = [[p] for p in npos]
+    merge, amb, unmatched = _place(units, dict(groups), rows)
+    for ui, gk in merge.items():
+        groups[gk].append(npos[ui])
+    for ui in amb:
+        groups[("row", npos[ui])] = [npos[ui]]
+        amb_rows.append(npos[ui])
+    nm_groups = {}
+    for ui in unmatched:
+        p = npos[ui]
+        nm = norm_name(rows[p].get("name"))
+        nm_groups.setdefault(("name", nm) if nm else ("row", p), []).append(p)
+    groups.update(nm_groups)
+    return sorted((sorted(ps) for ps in groups.values()), key=lambda ps: ps[0]), sorted(amb_rows)
+
+
+def game_groups(rows):
+    return game_groups_ex(rows)[0]
+
+
+def nonclean_note(summ):
+    """全綠逐列判；款以最後一行為準計通過時，要說明為何仍非全綠（無此情況回空字串）。"""
+    n = summ.get("nonclean_in_clean_games") or 0
+    return (f"{n} 列非乾淨（同款以最後一次計為通過）；全綠判定逐列，任一列非乾淨（含同款較早列）即非全綠" if n else "")
+
+
+def ambiguity_note(summ):
+    """報告可見的警示文字（無歧義回空字串）。"""
+    n = len(summ.get("ambiguous_rows") or [])
+    return (f"{n} 列沒有 code、卻同時對得上多個不同 code 的款（list_idx／名稱相同），已各自成一款、未併入任何款（不影響全綠，請人工確認）"
+            if n else "")
+
+
+def retest_links(rows):
+    """解析 retest_of 鏈。回傳 (links, problems)。
+
+    links：{列位置: 被取代的原列位置}，只收「完全合法」的連結。
+    problems：[(列位置, 原因代碼)] —— 斷鏈一律不採用（原列與重測列都照常計入統計），由驗證器報錯。
+    合法＝retest_of 是整數、指到唯一存在的 idx、不是自己、原列 idx 較小、同款、本列 status 不是乾淨 PASS，
+    一輪一行時原列與重測列 `round` 相同，且沒有另一列也重測同一原列（分叉＝歧義，一律不採用）。
+    """
+    by_idx = {}
+    for pos, g in enumerate(rows):
+        if is_int(g.get("idx")):
+            by_idx.setdefault(g["idx"], []).append(pos)
+    cand, problems = {}, []
+    for pos, g in enumerate(rows):
+        t = g.get("retest_of")
+        if t is None:
+            continue
+        if not is_int(t):
+            problems.append((pos, "retest_of_not_int"))
+            continue
+        tp = by_idx.get(t)
+        if not tp:
+            problems.append((pos, "retest_of_missing"))
+            continue
+        if len(tp) > 1:
+            problems.append((pos, "retest_of_ambiguous"))
+            continue
+        tpos = tp[0]
+        if tpos == pos or not (is_int(g.get("idx")) and t < g["idx"]):
+            problems.append((pos, "retest_of_not_earlier"))
+            continue
+        sg = same_game(rows[tpos], g)
+        if sg is not True:
+            problems.append((pos, "retest_of_other_game" if sg is False else "retest_of_game_unknown"))
+            continue
+        if classify_status(g.get("status")) == CLEAN_PASS:
+            problems.append((pos, "retest_row_is_clean_pass"))
+            continue
+        ro, rn = rows[tpos].get("round"), g.get("round")
+        if (ro is not None or rn is not None) and ro != rn:   # 一輪一行：重測列與原列的輪序必須相同
+            problems.append((pos, "retest_of_round_mismatch"))
+            continue
+        cand[pos] = tpos
+    fork = {}
+    for pos, tpos in cand.items():
+        fork.setdefault(tpos, []).append(pos)
+    links = {}
+    for tpos, ps in fork.items():
+        if len(ps) > 1:
+            problems.extend((p, "retest_fork") for p in ps)
+        else:
+            links[ps[0]] = tpos
+    return links, sorted(problems)
+
+
+def effective_rows(rows):
+    """「同款取最後一次」：剔除被合法 retest_of 取代的原列，其餘一律保留（含斷鏈者）。
+
+    只由 retest_of 鏈決定（不用 name／code 去重——逐輪一款多列不是重測）。沒有 retest_of 的資料＝原樣。
+    回傳 (kept_rows, info)；info = {"superseded": N, "broken": 斷鏈數}。
+    統計／覆蓋率用 kept_rows；餘額鏈請用全部列。
+    """
+    links, problems = retest_links(rows)
+    dead = set(links.values())
+    kept = [g for pos, g in enumerate(rows) if pos not in dead]
+    return kept, {"superseded": len(dead), "broken": len(problems)}
+
+
 def summarize_statuses(games, bad_lines=0):
     """彙總各級列數。all_green＝有資料且 附條件通過／FAIL／UNKNOWN／壞行 全為 0。
 
@@ -161,18 +387,83 @@ def summarize_statuses(games, bad_lines=0):
     return out
 
 
+_RANK = {CLEAN_PASS: 0, CONDITIONAL_PASS: 1, FAIL: 2, UNKNOWN: 3}
+
+
+def _last(eff, ps):
+    """一批列中「最後一行」＝idx 最大者（idx 缺／非整數者排在有 idx 者之前；同 idx 取檔內較後者）。"""
+    return max(ps, key=lambda p: (is_int(eff[p].get("idx")), eff[p].get("idx") if is_int(eff[p].get("idx")) else 0, p))
+
+
+def game_grades(eff):
+    """每款一個分級（依首次出現順序）。已先套 retest_of 取代；再依「以最後一行為準」：
+    - 非逐輪的同款多列（無 retest_of 的重複執行）→ 取 idx 最大的那一行（舊規範「以新行為準」）；
+    - 一輪一行（各列有不同 round）→ 同 round 多列先取最後一行，再對各輪取最差。
+    未知＞非通過＞附條件通過＞乾淨通過。四支工具的「N 款」都來自這裡；all_green 仍逐列判（見 summarize_games）。
+    """
+    out = []
+    for ps in game_groups(eff):
+        plain = [p for p in ps if not is_int(eff[p].get("round"))]
+        by_round = {}
+        for p in ps:
+            if is_int(eff[p].get("round")):
+                by_round.setdefault(eff[p]["round"], []).append(p)
+        chosen = ([_last(eff, plain)] if plain else []) + [_last(eff, v) for v in by_round.values()]
+        out.append(max((classify_status(eff[p].get("status")) for p in chosen), key=lambda c: _RANK[c]))
+    return out
+
+
+def dup_rows(eff):
+    """同款重複執行的列數（不含一輪一行的合法多列）：每款 (非逐輪列數−1) ＋ (逐輪列數−不重複輪序數)。"""
+    n = 0
+    for ps in game_groups(eff):
+        plain = [p for p in ps if not is_int(eff[p].get("round"))]
+        rr = [eff[p]["round"] for p in ps if is_int(eff[p].get("round"))]
+        n += max(len(plain) - 1, 0) + (len(rr) - len(set(rr)))
+    return n
+
+
+def summarize_games(games, bad_lines=0):
+    """四支工具共用的統計口徑：先套 retest_of 取代（effective_rows），再逐款「以最後一行為準」分級（見 game_grades）。
+
+    回傳 summarize_statuses 同形的 dict，但 CLEAN_PASS／CONDITIONAL_PASS／FAIL／UNKNOWN 是「款數」，
+    另附：row_<級別>（列數，警示文字用）、games（不重複款數）、grades、eff、superseded（被取代列數＝採用的重測連結數）、
+    broken（斷鏈數）。all_green 與逐列算法等價（任何一列非乾淨 → 該款非乾淨）。
+    """
+    eff, info = effective_rows(games)
+    summ = summarize_statuses(eff, bad_lines)
+    grades = game_grades(eff)
+    summ["ambiguous_rows"] = game_groups_ex(eff)[1]
+    # 「以最後一次計為通過」的款裡，仍有幾列本身非乾淨（全綠逐列判，這些列會讓報告非全綠，需要明說）
+    summ["nonclean_in_clean_games"] = sum(
+        1 for ps, gr in zip(game_groups(eff), grades) if gr == CLEAN_PASS
+        for p in ps if classify_status(eff[p].get("status")) != CLEAN_PASS)
+    for k in (CLEAN_PASS, CONDITIONAL_PASS, FAIL, UNKNOWN):
+        summ["row_" + k] = summ[k]
+        summ[k] = sum(1 for v in grades if v == k)
+    summ.update(games=len(grades), grades=grades, dup_rows=dup_rows(eff), eff=eff, superseded=info["superseded"], broken=info["broken"],
+                rows_all=len(games))
+    summ["total"] = len(games)
+    return summ
+
+
+def _rc(summ, k):
+    """警示文字用的『列數』：summarize_games 的 row_<級別>；舊式 summarize_statuses 結果直接用本身計數。"""
+    return summ.get("row_" + k, summ[k])
+
+
 def status_warnings_html(summ, bad_lines=0):
     """報告本體的警示區塊（無事可警示時回空字串）。內嵌樣式，各版型共用。
 
     紅：UNKNOWN 狀態（列出原值）、games.jsonl 壞行。琥珀：附條件通過（分開顯示，不算全綠）。
     """
     parts = []
-    if summ[UNKNOWN]:
+    if _rc(summ, UNKNOWN):
         vals = "、".join(f"{esc(k)} × {v}" for k, v in summ["unknown_values"].items())
         parts.append(
             '<div style="background:#FBE8E5;border:1px solid #EBB3AC;border-left:4px solid #BC392C;'
             'color:#7a1f16;padding:10px 14px;margin:10px 0;border-radius:4px;font-size:13.5px">'
-            f'<b>未知狀態 {summ[UNKNOWN]} 列（不算通過、不算全綠）</b>：{vals}。'
+            f'<b>未知狀態 {_rc(summ, UNKNOWN)} 列（不算通過、不算全綠）</b>：{vals}。'
             '請確認是否為新狀態值，並登記於 report_common.py 的狀態分級表。</div>')
     if bad_lines:
         parts.append(
@@ -180,32 +471,33 @@ def status_warnings_html(summ, bad_lines=0):
             'color:#7a1f16;padding:10px 14px;margin:10px 0;border-radius:4px;font-size:13.5px">'
             f'<b>games.jsonl 有 {bad_lines} 行壞資料被跳過</b>：本報告數字僅以可解析的 '
             f'{summ["total"]} 列計算，可能少計。請修復來源檔後重產。</div>')
-    if summ[CONDITIONAL_PASS]:
+    if _rc(summ, CONDITIONAL_PASS):
         vals = "、".join(f"{esc(k)} × {v}" for k, v in summ["conditional_values"].items())
         parts.append(
             '<div style="background:#FBF0DC;border:1px solid #EBCF92;border-left:4px solid #A8650A;'
             'color:#6e430a;padding:10px 14px;margin:10px 0;border-radius:4px;font-size:13.5px">'
-            f'<b>附條件通過 {summ[CONDITIONAL_PASS]} 列（有成立下注但帶保留條件，不計入乾淨通過、不算全綠）</b>：{vals}。</div>')
+            f'<b>附條件通過 {_rc(summ, CONDITIONAL_PASS)} 列（有成立下注但帶保留條件，不計入乾淨通過、不算全綠）</b>：{vals}。</div>')
     return "".join(parts)
 
 
 def status_warnings_md(summ, bad_lines=0):
     """status_warnings_html 的 markdown 版（run-summary.md 用）。"""
     L = []
-    if summ[UNKNOWN]:
+    if _rc(summ, UNKNOWN):
         vals = "、".join(f"`{k}` × {v}" for k, v in summ["unknown_values"].items())
-        L.append(f"- **[警示] 未知狀態 {summ[UNKNOWN]} 列（不算通過、不算全綠）**：{vals}")
+        L.append(f"- **[警示] 未知狀態 {_rc(summ, UNKNOWN)} 列（不算通過、不算全綠）**：{vals}")
     if bad_lines:
         L.append(f"- **[警示] games.jsonl 有 {bad_lines} 行壞資料被跳過**，數字僅以可解析的 {summ['total']} 列計算")
-    if summ[CONDITIONAL_PASS]:
+    if _rc(summ, CONDITIONAL_PASS):
         vals = "、".join(f"`{k}` × {v}" for k, v in summ["conditional_values"].items())
-        L.append(f"- **附條件通過 {summ[CONDITIONAL_PASS]} 列**（不算全綠）：{vals}")
+        L.append(f"- **附條件通過 {_rc(summ, CONDITIONAL_PASS)} 列**（不算全綠）：{vals}")
     return L
 
 
 # ---------- 格式化 ----------
 def num(x):
-    return isinstance(x, (int, float))
+    """數值（有限）。NaN／±Infinity 不算數值（json 會讀進來，不能讓它進加總或當成已量到）。"""
+    return isinstance(x, (int, float)) and math.isfinite(x)
 
 
 def money(x):
@@ -237,9 +529,8 @@ def betid_origin(g):
     「注單」欄」，套在只有 `betid` 的 run 上就是一句假陳述 —— 所以呼叫端必須能
     分辨來源，才能決定要不要下那句斷言。
     """
-    # 🔴 `ALIAS` 已把 ("bo_betid", "bo_betids") 併進 `betid`（僅在 betid 為空時），
-    #    所以「`betid` 有值」不代表它是遊戲端 id —— 必須先看 bo_* 原欄位，
-    #    否則會把真正的後台注單號誤標成遊戲端局號（正是這個函式要防的那種假陳述）。
+    # 先看 bo_* 原欄位：舊資料的 `betid` 有時其實是後台單號（來源未確認）；
+    # ALIAS 已不再把 bo_betid 回填進 betid，但呼叫端仍須以 bo_* 優先判來源。
     for k in ("bo_betid", "bo_betids"):
         if g.get(k) not in (None, ""):
             return "bo"
@@ -251,7 +542,7 @@ def betid_origin(g):
 def betid_str(g, sep=", "):
     """注單號字串：`bo_betid` 優先，退回 `betid`。
 
-    優先序不可反過來：對帳釘回的後台注單號才是可逐筆對單的鍵，`betid` 只是遊戲端局號。
+    優先序不可反過來：對帳釘回的後台注單號才是可逐筆對單的鍵，`betid` 只是遊戲端注單號。
     """
     b = None
     for k in ("bo_betid", "bo_betids", "betid"):

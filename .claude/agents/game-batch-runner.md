@@ -9,9 +9,10 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 ## 你會收到的輸入（由 run mode 在 prompt 裡給）
 - `brand_params`：`brands/<brand>.yaml` 的全部欄位（座標、timeout、selector、balance pattern…）。
 - `lobby_url`：run 起始時記下的大廳 URL（卡住時用來開新分頁回大廳）。
-- `games`：你這批要跑的清單，每項含 `idx`(全域序號)、`name`、`nth`。
+- `games`：你這批要跑的清單，每項含 `idx`(清單序，＝`full-game-list.json` 的 idx；寫進 games.jsonl 時存成 **`list_idx`**)、`name`、`nth`。
+  - 🔴 **games.jsonl 的 `idx`＝執行序**：**寫入該列時**＝`games.jsonl` 檔內現有最大 `idx` ＋ 1（檔不存在或空＝1），唯一、遞增；補跑／重測也取新值。截圖在寫入之前就要存檔，所以開跑該款前先讀一次最大值＋1 當預定 idx 命名截圖（`g{idx}-*`），寫入時再重讀確認；單一 runner 序列執行時必然一致，若不一致以寫入時的值為準並在 `note` 記截圖檔名。（重測因此不會覆蓋原失敗截圖。）一輪一行時，每一輪寫入前各取一次 idx，該輪截圖用該輪的 idx。欄位定義見 `docs/games-jsonl-schema.md`。
 - `report_dir`：報告資料夾絕對路徑；截圖寫 `report_dir/screenshots/`，結果 append `report_dir/games.jsonl`。
-  - 🔴 **截圖路徑規則**（CLAUDE.md 鐵則；裸檔名已被 PreToolUse hook 硬擋）：本文後面的 `screenshots/g{idx}-*.png` 都是簡寫，實際 `filename` 一律給完整路徑 `<report_dir>/screenshots/g{idx}-*.png`；所有中繼檔同理，不落 repo 根。
+  - 🔴 **截圖路徑規則**（CLAUDE.md 鐵則；裸檔名已被 PreToolUse hook 硬擋）：本文後面的 `screenshots/g{idx}-*.png`（idx＝執行序）都是簡寫，實際 `filename` 一律給完整路徑 `<report_dir>/screenshots/g{idx}-*.png`；所有中繼檔同理，不落 repo 根。
 - `flags`：可能含 `dry_run`。（OOPS 重試不走 flag，由 `brand_params.oops.retry_after_dismiss` 控制。）
 - `expected_start_balance`（選填）：上一批回報的結束餘額，供起手餘額鏈交接比對（見下）。
 
@@ -78,19 +79,40 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 ## dry_run
 `flags.dry_run` 為真：只做步驟 1（進入）+ 截 loaded 圖，**不 SPIN、不動餘額**，status 標 `DRY_RUN`，delta 留 null。用來驗清單抓取與座標對不對，不花籌碼。
 
-## games.jsonl 每行格式（canonical schema —— 全 repo 唯一真源，報告/對帳工具都吃這套）
+## games.jsonl 每行格式（欄位定義唯一真源：`docs/games-jsonl-schema.md`；本節只留範例與 status 清單）
+一款一行（`rounds` 必填整數；一輪一行改填 `round` 輪序，見 schema 文件）：
 ```json
-{"idx":1,"id":"g001","code":"70001","gid":null,"name":"香蕉農場","nth":0,"status":"PASS","before_bal":1000.00,"after_bal":950.00,"delta":-50.00,"bet":50.00,"win":0.00,"betid":null,"bo_betid":null,"bo_betids":null,"bo_gamename":null,"before_read_time":"2026-06-18 03:28:40","spin_time":"2026-06-18 03:28:45","after_read_time":"2026-06-18 03:28:55","oops_count":0,"retries":0,"screenshots":["g001-loaded.png","g001-bal-before.png","g001-spin.png","g001-bal-after.png"],"note":""}
+{"idx":1,"list_idx":1,"id":"g001","code":"70001","gid":null,"name":"香蕉農場","nth":0,"rounds":1,"status":"PASS","before_bal":1000.00,"after_bal":950.00,"delta":-50.00,"bet":50.00,"win":0.00,"betid":null,"round_id":null,"bo_betid":null,"bo_betids":null,"bo_gamename":null,"before_read_time":"2026-06-18 03:28:40","spin_time":"2026-06-18 03:28:45","after_read_time":"2026-06-18 03:28:55","oops_count":0,"retries":0,"screenshots":["g001-loaded.png","g001-bal-before.png","g001-spin.png","g001-bal-after.png"],"note":""}
 ```
+原列失敗（`LOAD_FAIL`，沒進到量測步驟的值填 null）與其重測＝另補一行（新 `idx`、同 `list_idx`、重測類 status、`retest_of`＝原列 idx），不用巢狀物件：
+```json
+{"idx":11,"list_idx":2,"id":"g011","code":"70002","name":"星際冒險","nth":0,"rounds":null,"status":"LOAD_FAIL","before_bal":null,"after_bal":null,"delta":null,"bet":null,"win":null,"spin_time":null,"note":"載入逾時"}
+```
+```json
+{"idx":12,"list_idx":2,"id":"g012","code":"70002","name":"星際冒險","nth":0,"rounds":1,"status":"PASS_ON_RETEST","retest_of":11,"before_bal":950.00,"after_bal":900.00,"delta":-50.00,"bet":50.00,"win":0.00,"spin_time":"2026-06-18 04:10:05","note":"重試後成功"}
+```
+一輪一行（真人等逐輪記錄；同款多列、每列填 `round` 輪序，不填 `rounds`；局號用 `round_id`）：
+```json
+{"idx":13,"list_idx":3,"id":"g013","code":"70003","name":"百家樂","nth":0,"round":1,"round_id":"5001234567","status":"PASS","before_bal":900.00,"after_bal":890.00,"delta":-10.00,"bet":10.00,"win":0.00,"spin_time":"2026-06-18 04:20:05","note":""}
+```
+- 🔴 沒量到的值填 `null`，不填 0、不填空字串。
+- 同款重複執行（沒有 `retest_of`）統計時以 `idx` 最大的那一行為準；一輪一行則每輪取最後一行再取最差。補測請用 `retest_of` 明確標記。
+- `idx`／`list_idx`：見上方 `games` 說明（執行序／清單序）。`id`：執行序識別字串（如 `g001`），**不是**代碼來源，報告不會從它推 `code`。`rounds`：該列含幾輪（整數；通過類列必須 >=1；非通過列可填實際嘗試輪數或 null）。
 - `code`：對帳可靠 join 鍵（見「進入」步驟），抓不到留 null。
 - `gid`（選填）：啟動 URL 裡的**供應商遊戲 id**（如 `gid=`/`game=` 參數值），與站台 `code` 可能是兩套編號——兩個都抓到就都記（`gid` 當對帳/回報開發的備援鍵）；抓不到留 null。
 - `win`：本轉中獎金額（LAST WIN，無中獎=0）；應滿足 `delta ≈ win - bet`。
-- `betid`：**遊戲端**取得的注單／局號（拿不到留 null）；⚠️ 遊戲內的「票面ID」與後台注單號**不是同一個**，不確定來源就放 `note`。後台注單號**不寫這欄**：由 post 對帳（`backoffice-reconciler`）釘回 `bo_betid`（多輪 `bo_betids` 陣列），run 時兩者都留 null 即可；「玩完即對帳」流程當場拿到後台注單號也寫 `bo_betid`。
+- `betid`：**遊戲端**注單號（拿不到留 null；`ingame_betid`／`ingame_bet_id` 是別名）；`round_id`：遊戲局號（`ingame_round_id` 是別名；`round` 是輪序，不是局號）；⚠️ 遊戲內的「票面ID」與後台注單號**不是同一個**，不確定來源就放 `note`。後台注單號**不寫這欄**：由 post 對帳（`backoffice-reconciler`）釘回 `bo_betid`（多輪 `bo_betids` 陣列），run 時兩者都留 null 即可；「玩完即對帳」流程當場拿到後台注單號也寫 `bo_betid`。
 - `bo_gamename`（選填）：後台「詳情」彈窗讀到的遊戲名，由 post 對帳釘回；run 時留 null。
 - `before_read_time` / `spin_time` / `after_read_time`：格式一律 `YYYY-MM-DD HH:MM:SS`（Bash `date '+%Y-%m-%d %H:%M:%S'`，與後台 `betTime` 同格式/同時區，供對帳精準對時）；三者時間遞增。`spin_time` 要貼近 SPIN 點擊瞬間。
 - `screenshots`：固定 4 張 `loaded` / `bal-before` / `spin` / `bal-after`。
 
-status 合法值：`PASS` / `SPIN_NO_DELTA` / `BET_NOT_PLACED` / `BAL_UNREADABLE` / `OOPS_UNRECOVERED` / `LOAD_FAIL` / `STUCK_RECOVERED` / `DRY_RUN`。（`BET_NOT_PLACED`＝下注鈕點了但未確認成立，連重試都沒成功；不可標 PASS。）`note` 放任何異常細節（讀餘額用了哪段、重試幾次、卡在哪、`delta≈win-bet` 不符等）。dry_run 時 `win`/三個時間可留 null。
+status 合法值（唯一定義處是 `.claude/skills/qa-report/report_common.py` 的分級表；下列區塊必須與它一致，有測試守住）。runner 主動寫的以 `PASS`／`SPIN_NO_DELTA`／`BET_NOT_PLACED`／`BAL_UNREADABLE`／`OOPS_UNRECOVERED`／`LOAD_FAIL`／`STUCK_RECOVERED`／`DRY_RUN` 為主（`BET_NOT_PLACED`＝下注鈕點了但未確認成立，連重試都沒成功；不可標 PASS）；其餘為歷史 run 與補測流程出現過的值。重測類（`PASS_ON_RETEST`、`PASS_MANUAL_RETEST`）必帶 `retest_of`。
+<!-- status-list:begin -->
+- 乾淨通過：`PASS`
+- 附條件通過：`PASS_BET_NOT_MINIMUM`、`PASS_LATE_SETTLED`、`PASS_MANUAL_RETEST`、`PASS_ON_RETEST`、`PASS_PARTIAL`、`PASS_PENDING_BO`、`PASS_UNSETTLED`、`PASS_WITH_ANOMALY`
+- 非通過：`ABORT_INTRO_UNSAFE_ZONE`、`ABORT_NO_AUTHORITY_RECORD`、`ABORT_NO_SAFE_CLICK_IDENTITY`、`ABORT_READOUT_UNRESOLVED`、`ABORT_SHELL_NOT_COVERED`、`BAL_UNREADABLE`、`BET_NOT_PLACED`、`BLOCKED`、`BLOCKED_VENDOR`、`CLIENT_DEBIT_NO_PLATFORM_DELTA`、`DRY_RUN`、`FAIL`、`INVALID_UNCONTROLLED_BET`、`LAUNCH_BLOCKED`、`LAUNCH_OK`、`LOAD_FAIL`、`OOPS_SKIPPED`、`OOPS_UNRECOVERED`、`PLATFORM_LAUNCHER_TERMINAL`、`ROUND_OPEN_NO_AUTHORITY_ROW`、`SETTLED_NO_AUTHORITY_ROW`、`SKIPPED_BET_LIMIT`、`SPIN_ENGINE_ERROR`、`SPIN_NO_DELTA`、`STUCK_RECOVERED`、`UNVERIFIED_DELTA_ZERO`
+<!-- status-list:end -->
+`note` 放任何異常細節（讀餘額用了哪段、重試幾次、卡在哪、`delta≈win-bet` 不符等）。dry_run 時 `win`/三個時間可留 null。
 
 ## 回報給呼叫端
 跑完整批，回傳：處理款數、各 status 計數、PASS 的總 delta、以及任何需要 calibrate 補的觀察（例如「餘額只能靠截圖讀，建議 balance.source 標記」）。**據實回報，跑不完或不確定就說，不要美化。**

@@ -15,12 +15,12 @@ reconcile.md 裡的數字一律取自本腳本輸出，不由 LLM 心算。純�
 輸出：
     <out>/reconcile-calc.json（--out 預設 <report_dir>/backoffice），stdout 印 markdown 段落。
 
-標準欄：betid、game、bet_time、round、bet_amount、valid_bet、winlose、result、state、bet_type。
+標準欄：betid、game、bet_time、round_id（別名 round）、bet_amount、valid_bet、winlose、result、state、bet_type。
 通用別名見 ALIASES；必要欄缺、同列兩別名對同一欄且值不同、--tolerance 非有限或為負 → 非零退出。
 壞行／數字解析失敗／無單號非小計列 → 計數、列出（含行號）、讓 all_reconciled=false；絕不當 0、絕不當全平。
 
 games 單號來源：`bo_betid`／`bo_betids`（後台來源，聯集去重）優先；只有 `betid` 時視為「來源未確認」。
-（report_common.ALIAS 會把 bo_betid 補進空的 betid；本程式直接先讀 bo_* 原欄位，不受該補值影響。）
+（report_common.ALIAS 不再把 bo_betid 回填進 betid；本程式直接先讀 bo_* 原欄位。betid＝遊戲端注單號。）
 
 退出碼：0 算完（all_reconciled 不論真假都是 0，結論看 JSON）；2 輸入致命錯誤。
 """
@@ -43,7 +43,7 @@ ALIASES = {
     "winlose": ("winlose", "輸贏", "winLose"),
     "bet_amount": ("bet_amount", "投注額", "betAmount"),
     "game": ("game", "投注遊戲", "遊戲名", "GameName"),
-    "round": ("round", "局號", "roundId"),
+    "round_id": ("round_id", "round", "局號", "roundId"),   # 正名 round_id；round 為向下相容別名
     "bet_time": ("bet_time", "投注時間", "betTime"),
     "result": ("result", "遊戲結果", "gameResult"),
     "state": ("state", "狀態", "注單狀態", "betStatus"),
@@ -283,7 +283,7 @@ def has_discriminator(r):
 
 def brief(r):
     return {"betid": r["betid"] and norm_id(r["betid"]), "game": r.get("game"),
-            "round": r.get("round"), "bet_time": r.get("bet_time"),
+            "round_id": r.get("round_id"), "bet_time": r.get("bet_time"),
             "bet_amount": r.get("_bet_amount"), "valid_bet": r.get("_valid_bet"),
             "winlose": r.get("_winlose")}
 
@@ -310,8 +310,16 @@ def expected_rounds(g):
         if n is None or n != int(n) or n < 0:
             return None, "bad", k
         return int(n), "ok", k
-    if isinstance(g.get("rounds"), (list, tuple)):
-        return len(g["rounds"]), "ok", "rounds"
+    rs = g.get("rounds")
+    if isinstance(rs, (list, tuple)):
+        return len(rs), "ok", "rounds"
+    if rs is not None and rs != "":           # 新 schema：整數 rounds＝該列輪數
+        if isinstance(rs, bool) or not isinstance(rs, int) or rs < 0:
+            return None, "bad", "rounds"
+        return rs, "ok", "rounds"
+    r = g.get("round")                        # 一輪一行：每列預期 1 張（不檢查同款逐輪列數）
+    if isinstance(r, int) and not isinstance(r, bool) and 1 <= r <= 1000:   # 舊資料 round 可能是局號／字串→照舊視為未知
+        return 1, "ok", "round"
     return None, "unknown", None
 
 
@@ -340,7 +348,7 @@ def reconcile(games, games_bad, bo_all, bo_bad, page_total, meta_note, tol):
     # 無單號非小計列：亮紅、不進分類
     no_betid = [r for r in rows if empty(r["betid"]) or not norm_id(r["betid"])]
     rows = [r for r in rows if not (empty(r["betid"]) or not norm_id(r["betid"]))]
-    R["no_betid_rows"] = [{"line": r["_line"], "game": r.get("game"), "round": r.get("round")}
+    R["no_betid_rows"] = [{"line": r["_line"], "game": r.get("game"), "round_id": r.get("round_id")}
                           for r in no_betid]
 
     # 數字解析（缺值也算失敗）
@@ -499,16 +507,16 @@ def reconcile(games, games_bad, bo_all, bo_bad, page_total, meta_note, tol):
     #    唯一性單位：兩邊都有遊戲名時是「遊戲名＋局號」，任一邊無遊戲名時退回只看局號。
     pool_by_round = {}
     for r in all_nonsub:
-        k = round_key(r.get("round"))
+        k = round_key(r.get("round_id"))
         if k:
             pool_by_round.setdefault(k, []).append(r)
     main_keys = {r["_bo_key"] for r in main}
 
     def try_hang(r):
         """回傳 (主單, 'A'|'np', None) 或 (None, None, 原因)。"""
-        k = round_key(r.get("round"))
+        k = round_key(r.get("round_id"))
         if not k:
-            return None, None, ("局號不含數字（視為佔位）" if not empty(r.get("round")) else "無局號")
+            return None, None, ("局號不含數字（視為佔位）" if not empty(r.get("round_id")) else "無局號")
         same_round = pool_by_round.get(k, [])
         if not same_round:
             return None, None, "局號無對應主單"
@@ -805,24 +813,24 @@ def render_md(R):
             detail.append(f"  - {tag} idx={it.get('idx')} {('原因：' + it['reason'] + '；') if it.get('reason') else ''}"
                           f"查無 {it.get('ids_not_found', [])}；在後台但為其他類別 {it.get('ids_in_other_class', {})}")
     for it in R["sub_unrestored"]["items"]:
-        detail.append(f"  - 子注單所屬局未還原 betid={it['betid']} round={it['round']} 原因：{it['reason']}")
+        detail.append(f"  - 子注單所屬局未還原 betid={it['betid']} round_id={it['round_id']} 原因：{it['reason']}")
     for it in R["classes"]["zero_unknown"]["items"]:
-        detail.append(f"  - 零額單類型未判定 betid={it['betid']} round={it['round']} 原因：{it['reason']}")
+        detail.append(f"  - 零額單類型未判定 betid={it['betid']} round_id={it['round_id']} 原因：{it['reason']}")
     for it in R["extra_in_bo"]["items"]:
-        detail.append(f"  - extra_in_bo betid={it['betid']} game={it['game']} round={it['round']} "
+        detail.append(f"  - extra_in_bo betid={it['betid']} game={it['game']} round_id={it['round_id']} "
                       f"有效投注 {it['valid_bet']} 輸贏 {it['winlose']}")
     for it in R["rounds_mismatch"]["items"]:
         detail.append(f"  - 輪數核對不符 idx={it['idx']} 預期 {it['expected_rounds']}、games 單號 {it['ids_in_games']}、"
                       f"後台找到 {it['found_in_bo']}、查無 {it['ids_not_found']}")
     for it in R["classes"]["unknown"]["items"]:
-        detail.append(f"  - 未知類別注單 betid={it['betid']} round={it['round']} 有效投注 {it['valid_bet']} "
+        detail.append(f"  - 未知類別注單 betid={it['betid']} round_id={it['round_id']} 有效投注 {it['valid_bet']} "
                       f"投注額 {it['bet_amount']} 輸贏 {it['winlose']}")
     for it in R["duplicate_betids"]:
         detail.append(f"  - 重複注單號 betid={it['betid']}（第 {it['line']} 行）")
     for it in R["number_parse_failures"]:
         detail.append(f"  - 數字解析失敗 第 {it['line']} 行 betid={it['betid']} 欄 {it['field']} 值 {it['value']!r}")
     for it in R["no_betid_rows"]:
-        detail.append(f"  - 無單號非小計列 第 {it['line']} 行 game={it['game']} round={it['round']}")
+        detail.append(f"  - 無單號非小計列 第 {it['line']} 行 game={it['game']} round_id={it['round_id']}")
     if detail:
         L += ["", "### 明細與原因"] + detail
     L += ["", "### 金額（容差 ±%s）" % a["tolerance"],

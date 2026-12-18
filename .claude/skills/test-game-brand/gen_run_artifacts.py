@@ -16,9 +16,12 @@ import sys
 # 復用 qa-report 的共用模組（容錯載入 + 欄位正規化 + 格式化）
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "qa-report"))
 from report_common import (CLEAN_PASS, CONDITIONAL_PASS, FAIL, UNKNOWN, betid_str,  # noqa: E402
-                           classify_status,
+                           classify_status, summarize_games, ambiguity_note, nonclean_note,
                            idx_sort_key, load_games_ex, num, status_warnings_md,
                            summarize_statuses)
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts"))
+import validate_games_jsonl as vg  # noqa: E402
 
 CSV_COLS = ["idx", "code", "name", "before_bal", "after_bal", "delta", "bet", "win",
             "before_read_time", "spin_time", "after_read_time", "betid", "bo_gamename", "status"]
@@ -49,20 +52,24 @@ def main():
     games_path = os.path.join(rd, "games.jsonl")
     if not os.path.exists(games_path):
         sys.exit(f"ERROR: 找不到 {games_path}，請先跑 run。")
+    vres = vg.safe_validate(rd)          # 格式驗證（profile 由 run-meta 的 schema_version 決定）；例外＝紅燈
     games, bad_lines = load_games_ex(games_path)
     games = sorted(games, key=idx_sort_key)
+    summ = summarize_games(games, bad_lines)   # 統計／覆蓋率：同款取最後一次（retest_of 鏈），再逐款取最差分級；餘額鏈用全部列
+    eff = summ["eff"]
+    rt_info = {"superseded": summ["superseded"]}
     meta = load_json(os.path.join(rd, "run-meta.json"), {}) or {}
     glist = ((load_json(os.path.join(rd, "full-game-list.json"), {}) or {}).get("games")) or []
-    total_listed = len(glist) or len(games)
+    total_listed = len(glist) or summ["games"]
 
     # ---- 統計（全由資料算，不心算）----
     by_status = {}
-    for g in games:
+    for g in eff:
         by_status[g.get("status") or "?"] = by_status.get(g.get("status") or "?", 0) + 1
     # 狀態分級唯一定義處：report_common（乾淨通過／附條件通過／非通過／未知）
-    summ = summarize_statuses(games, bad_lines)
-    passed = [g for g in games if classify_status(g.get("status")) == CLEAN_PASS]
-    non_pass = [g for g in games if classify_status(g.get("status")) != CLEAN_PASS]
+    all_green = summ["all_green"] and not vg.blocks_green(vres)   # 格式驗證 new 有錯／致命 → 不算全綠
+    passed = [g for g in eff if classify_status(g.get("status")) == CLEAN_PASS]
+    non_pass = [g for g in eff if classify_status(g.get("status")) != CLEAN_PASS]
     pass_delta = round(sum(g["delta"] for g in passed if num(g.get("delta"))), 2)
     n_betid = sum(1 for g in games if betid_str(g))
     has_bo_gn = any(g.get("bo_gamename") for g in games)
@@ -86,11 +93,20 @@ def main():
                         f"→ {meta['ended_at']}" if meta.get("ended_at") else None) if b]
     if bits:
         L.append(f"- 帳號/時間：{'　'.join(str(b) for b in bits)}")
-    L.append(f"- 總款數：**{total_listed}**　跑完：{len(games)}　覆蓋率：{len(games)}/{total_listed}\n")
+    L.append(f"- 總款數：**{total_listed}**　跑完：{summ['games']} 款（{len(games)} 列）　覆蓋率：{summ['games']}/{total_listed}\n")
     L.append("## 裁決摘要")
     L.append(f"- **乾淨通過（PASS）：{summ[CLEAN_PASS]} 款** ← 驗收看這個，不是只 click 成功的款數")
     L.append(f"- 附條件通過：{summ[CONDITIONAL_PASS]}　非通過：{summ[FAIL]}　未知狀態：{summ[UNKNOWN]}"
-             f"　全綠：{'是' if summ['all_green'] else '否'}（附條件通過／非通過／未知／壞行任一不為 0 即非全綠）")
+             f"　全綠：{'是' if all_green else '否'}（附條件通過／非通過／未知／壞行／格式驗證錯誤任一不為 0，或任一列非乾淨（含同款較早列），即非全綠）")
+    L.extend(vg.banner_md(vres))
+    if nonclean_note(summ):
+        L.append(f"- [提醒] {nonclean_note(summ)}")
+    if summ["dup_rows"]:
+        L.append(f"- [提醒] 同款重複執行 {summ['dup_rows']} 列，以最後一次為準")
+    if ambiguity_note(summ):
+        L.append(f"- [提醒] {ambiguity_note(summ)}")
+    if rt_info["superseded"]:
+        L.append(f"- [提醒] {rt_info['superseded']} 列被重測列取代（統計同款取最後一次；明細表與餘額鏈仍列全部列）")
     L.extend(status_warnings_md(summ, bad_lines))
     L.append("- 各狀態：" + "、".join(f"{k} {v}" for k, v in sorted(by_status.items(), key=lambda kv: -kv[1])))
     L.append(f"- **乾淨通過款總 delta：{pass_delta}**")
@@ -122,8 +138,10 @@ def main():
     print(json.dumps({"out_md": md_path, "out_csv": csv_path, "rows": len(games),
                       "by_status": by_status, "pass_delta": pass_delta,
                       "clean_pass": summ[CLEAN_PASS], "conditional_pass": summ[CONDITIONAL_PASS],
-                      "fail": summ[FAIL], "unknown": summ[UNKNOWN], "all_green": summ["all_green"],
-                      "bad_lines": bad_lines,
+                      "fail": summ[FAIL], "unknown": summ[UNKNOWN], "all_green": all_green, "games": summ["games"],
+                      "bad_lines": bad_lines, "schema_profile": vres["profile"], "schema_rc": vres["rc"],
+                      "schema_errors": vres["error_count"], "schema_reminders": vres["reminder_count"],
+                      "superseded_rows": rt_info["superseded"],
                       "betid_rows": n_betid, "bo_gamename": has_bo_gn}, ensure_ascii=False))
 
 
