@@ -18,7 +18,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from report_common import (CLEAN_PASS, CONDITIONAL_PASS, FAIL, UNKNOWN, betid_str,  # noqa: E402
                            classify_status, summarize_games, ambiguity_note, nonclean_note,
                            idx_sort_key, load_games_ex, num, status_warnings_md,
-                           summarize_statuses)
+                           summarize_statuses, coverage_check, final_all_green, gate_md,
+                           load_game_list_ex, load_run_meta)
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts"))
 import validate_games_jsonl as vg  # noqa: E402
@@ -29,14 +30,6 @@ CSV_COLS = ["idx", "code", "name", "before_bal", "after_bal", "delta", "bet", "w
 NON_PASS_HINT = ("> 非乾淨通過款是最該人工跟進的：區分「下注不成立/載入失敗（環境問題）」與"
                  "「讀不到餘額/卡住（測試面問題）」；附條件通過款有成立下注、後台應有落單；"
                  "非通過款後台查無注單屬預期；未知狀態須先登記分級再判讀。")
-
-
-def load_json(path, default=None):
-    try:
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return default
 
 
 def cell(v):
@@ -58,16 +51,20 @@ def main():
     summ = summarize_games(games, bad_lines)   # 統計／覆蓋率：同款取最後一次（retest_of 鏈），再逐款取最差分級；餘額鏈用全部列
     eff = summ["eff"]
     rt_info = {"superseded": summ["superseded"]}
-    meta = load_json(os.path.join(rd, "run-meta.json"), {}) or {}
-    glist = ((load_json(os.path.join(rd, "full-game-list.json"), {}) or {}).get("games")) or []
-    total_listed = len(glist) or summ["games"]
+    meta = load_run_meta(os.path.join(rd, "run-meta.json"))   # 壞檔／非 object → {}；驗證器已判致命，照其結果走
+    try:
+        glist_raw, unenum = load_game_list_ex(os.path.join(rd, "full-game-list.json"))
+        glist = glist_raw or []
+    except ValueError as e:
+        sys.exit(f"ERROR: {e}")
+    cov = coverage_check(games, glist_raw, meta, vres.get("profile"), unenum)
 
     # ---- 統計（全由資料算，不心算）----
     by_status = {}
     for g in eff:
         by_status[g.get("status") or "?"] = by_status.get(g.get("status") or "?", 0) + 1
     # 狀態分級唯一定義處：report_common（乾淨通過／附條件通過／非通過／未知）
-    all_green = summ["all_green"] and not vg.blocks_green(vres)   # 格式驗證 new 有錯／致命 → 不算全綠
+    all_green = final_all_green(summ, vg.blocks_green(vres), cov)   # 狀態全綠 ∧ 驗證器不擋 ∧ 覆蓋不擋 ∧ 無非整數 idx
     passed = [g for g in eff if classify_status(g.get("status")) == CLEAN_PASS]
     non_pass = [g for g in eff if classify_status(g.get("status")) != CLEAN_PASS]
     pass_delta = round(sum(g["delta"] for g in passed if num(g.get("delta"))), 2)
@@ -93,12 +90,14 @@ def main():
                         f"→ {meta['ended_at']}" if meta.get("ended_at") else None) if b]
     if bits:
         L.append(f"- 帳號/時間：{'　'.join(str(b) for b in bits)}")
-    L.append(f"- 總款數：**{total_listed}**　跑完：{summ['games']} 款（{len(games)} 列）　覆蓋率：{summ['games']}/{total_listed}\n")
+    total_txt = str(cov["listed"]) if cov["listed"] is not None else cov["text"].split("；指定範圍")[0]   # 後綴只放覆蓋率那一行
+    L.append(f"- 總款數：**{total_txt}**　跑完：{summ['games']} 款（{len(games)} 列）　覆蓋率：{cov['text']}\n")
     L.append("## 裁決摘要")
     L.append(f"- **乾淨通過（PASS）：{summ[CLEAN_PASS]} 款** ← 驗收看這個，不是只 click 成功的款數")
     L.append(f"- 附條件通過：{summ[CONDITIONAL_PASS]}　非通過：{summ[FAIL]}　未知狀態：{summ[UNKNOWN]}"
-             f"　全綠：{'是' if all_green else '否'}（附條件通過／非通過／未知／壞行／格式驗證錯誤任一不為 0，或任一列非乾淨（含同款較早列），即非全綠）")
+             f"　全綠：{'是' if all_green else '否'}（附條件通過／非通過／未知／壞行／格式驗證錯誤／覆蓋不足／idx 非整數任一成立，或任一列非乾淨（含同款較早列），即非全綠）")
     L.extend(vg.banner_md(vres))
+    L.extend(gate_md(cov))
     if nonclean_note(summ):
         L.append(f"- [提醒] {nonclean_note(summ)}")
     if summ["dup_rows"]:
@@ -139,6 +138,8 @@ def main():
                       "by_status": by_status, "pass_delta": pass_delta,
                       "clean_pass": summ[CLEAN_PASS], "conditional_pass": summ[CONDITIONAL_PASS],
                       "fail": summ[FAIL], "unknown": summ[UNKNOWN], "all_green": all_green, "games": summ["games"],
+                      "coverage": cov["text"], "coverage_blocks": cov["blocks"], "coverage_reasons": cov["reasons"], "coverage_reason_codes": cov["reason_codes"],
+                      "bad_idx_rows": cov["bad_idx_rows"],
                       "bad_lines": bad_lines, "schema_profile": vres["profile"], "schema_rc": vres["rc"],
                       "schema_errors": vres["error_count"], "schema_reminders": vres["reminder_count"],
                       "superseded_rows": rt_info["superseded"],

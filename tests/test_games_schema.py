@@ -98,6 +98,11 @@ def _read(path):
 NEW = {"schema_version": 2}
 
 
+def gl(n):
+    """合成清單：idx 1..n（PR-C2：new 規格全綠需要清單才算覆蓋）。"""
+    return [{"idx": i, "name": f"Game{i}"} for i in range(1, n + 1)]
+
+
 class Base(unittest.TestCase):
     def tearDown(self):
         for d in getattr(self, "_ds", []):
@@ -547,7 +552,7 @@ class CodeOf(unittest.TestCase):
     def test_lobby_idx_not_alias_and_str_keys(self):
         gl = self.gl({"idx": 4, "name": "Four", "code": "K4"})
         self.assertEqual(genqa.code_of({"idx": 8, "lobby_idx": 4, "name": "Four"}, gl), "")
-        self.assertEqual(genqa.code_of({"idx": 8, "list_idx": 4, "name": "Four"}, {genqa._lkey("4"): gl[4]}), "K4")
+        self.assertEqual(genqa.code_of({"idx": 8, "list_idx": 4, "name": "Four"}, {rc.lkey("4"): gl[4]}), "K4")
         self.assertEqual(genqa.code_of({"idx": 8, "list_idx": "4", "name": "Four"}, gl), "K4")    # 純數字字串容忍（驗證器另報錯）
 
     def test_execution_order_1_2_5_3_4_codes_not_shifted(self):
@@ -582,7 +587,7 @@ class GeneratorIntegration(Base):
     def test_new_errors_turn_report_red_and_not_green(self):
         d = self.mk([nrow(1), nrow(2, "整句")])
         # 對照：只改 status 為合法值，其餘相同 → 全綠
-        clean = self.mk([nrow(1), nrow(2)])
+        clean = self.mk([nrow(1), nrow(2)], glist=gl(2))
         for variant in ("simple", "full"):
             p, html = clean.qa(variant)
             j = json.loads(p.stdout.strip().splitlines()[-1])
@@ -608,7 +613,7 @@ class GeneratorIntegration(Base):
         self.assertIn("全綠：否", md)
 
     def test_artifacts_green_when_clean_new(self):
-        d = self.mk([nrow(1), nrow(2)])
+        d = self.mk([nrow(1), nrow(2)], glist=gl(2))
         p, md = d.art()
         ja = json.loads(p.stdout.strip().splitlines()[-1])
         self.assertTrue(ja["all_green"])
@@ -690,7 +695,7 @@ class GeneratorIntegration(Base):
         self.assertFalse(j["all_green"])
         self.assertEqual(j["schema_errors"], 1)
         self.assertIn("1 項錯誤（不算全綠）", html)
-        ok = self.mk([nrow(1), nrow(2)])
+        ok = self.mk([nrow(1), nrow(2)], glist=gl(2))
         self.assertTrue(json.loads(ok.detail()[0].stdout.strip().splitlines()[-1])["all_green"])
         leg = self.mk([nrow(1), nrow(2)], meta=None)
         p, html = leg.detail()
@@ -1131,7 +1136,7 @@ class NumericAndShape(Base):
         self.assertTrue(any("未評估的檢查" in x for x in vg.banner_md(res)))
         self.assertEqual(vg.not_evaluated(self.v([nrow(1), nrow(2)], meta=None)), [])        # legacy 不列
         # 不影響全綠
-        d = self.mk([nrow(1), nrow(2)])
+        d = self.mk([nrow(1), nrow(2)], glist=gl(2))
         self.assertTrue(jl(d.qa("simple")[0])["all_green"])
 
 

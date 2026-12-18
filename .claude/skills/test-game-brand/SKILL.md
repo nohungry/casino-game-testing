@@ -44,7 +44,15 @@ description: 批次測試第三方電子遊戲平台的某個品牌。三個 mod
 - `reports/<brand>-<YYYYMMDD-HHMM>/`，內含 `screenshots/`。
 - 時間戳用 `date +%Y%m%d-%H%M`（Bash 取，不要自己編）。
 - 寫一個 `run-meta.json`：brand、lobby_url、range、總款數、batch size、起始時間，以及 **`"schema_version": 2`**（驗證器據此用新規則檢查 games.jsonl；缺欄＝舊版規則、只提醒）。
-- 🔴 **把 step 3 抓到的完整清單（含 range 外的全部）寫成 `report_dir/full-game-list.json`**：`{"games":[{"idx":1,"name":"…","nth":0,"code":"…"},…]}`。qa-report 的「代碼」欄與對帳的 join 都靠它；不寫這檔，代碼欄會退化成純序號。
+- 🔴 **預定範圍 `planned_list_idx`（覆蓋判定用）**＝預定要跑的清單序（使用者指定，或依使用者指令由 AI 挑出）。**寫入時點是「範圍確定、開跑前」**，不一定是建資料夾當下：
+  - 使用者明確指定（只跑 1 款、抽樣 N 款、`--range`、`--resume-from K`＝K 到清單尾）→ 建資料夾時就能寫；
+  - 使用者只說數量、由 AI 自挑款（例：「電子跑 1 款 10 輪」）→ **挑完、派批／開跑前**才把挑出的清單序寫進 `planned_list_idx`；
+  - `planned_source` 一律寫使用者原話（字串，如「電子跑 1 款 10 輪」）。使用者沒指定、要跑整份清單 → 不寫這兩欄（＝預期為全清單）。日常 SOP 已指定範圍者不再追問。
+  - **換款**（載入失敗等需換另一款）：原款**必須留一列失敗紀錄**（runner 本來就寫 `LOAD_FAIL` 等，不得刪列）；替代款的清單序**追加**進 `planned_list_idx`。`planned_list_idx` **只能追加、不能刪除**。
+  - **canary**（step 5，編排層自己跑第一款）的注單不寫進 `games.jsonl`，所以 canary 那款不算已跑、也不算 planned；若它同時是預定要跑的款，仍要在正式批次跑一次。
+  - 不可列舉清單（見下）不需要寫 planned（不參與判定）。**捕魚、真人是否可列舉，依該站清單檔而定**（清單檔是不可列舉標記檔就走不可列舉，否則照一般清單）。
+  欄位定義見 `docs/games-jsonl-schema.md`「run-meta 欄位」。
+- 🔴 **把 step 3 抓到的完整清單（含 range 外的全部）寫成 `report_dir/full-game-list.json`**：`{"games":[{"idx":1,"name":"…","nth":0,"code":"…"},…]}`。qa-report 的「代碼」欄與對帳的 join 都靠它；不寫這檔，代碼欄會退化成純序號。**例外**：真人等不可列舉型態，清單檔改寫成帶標記的不可列舉檔（`games` 缺或為空 ＋ `source:"unenumerable"`／`enumerable:false`／`unenumerable:true` 任一，見 step 7）；其餘型態清單必須非空、每項有互不重複的整數 `idx`，否則 new 規格擋全綠。
 - 🕒 **嵌校準時間（供 qa-report 呈現「校準 vs 執行」）**：找該品牌最近一個 `reports/<brand>-calib-*/calib-meta.json`，把它整包塞進 run-meta 的 `calibration` 欄（保留 `source`）。找不到就略過此欄（報告會顯示「—」，不阻擋）。範例：
   `run-meta.json` 內 `"calibration": {"started_at":...,"ended_at":...,"seconds":...,"viewport":[W,H],"source":"measured"}`。
 
@@ -69,6 +77,17 @@ description: 批次測試第三方電子遊戲平台的某個品牌。三個 mod
 - 🕒 先用 Bash `date '+%Y-%m-%d %H:%M:%S'` 把 **`ended_at`** 寫回 `run-meta.json`（qa-report 執行耗時的 fallback 來源）。
 - 跑 **`uv run .claude/skills/test-game-brand/gen_run_artifacts.py <report_dir>`**（無 uv 退 `python3`）：從 `games.jsonl` 確定性產出 `run-summary.md` + `games.csv`（含注單號/後台遊戲名欄；run 完注單號（bo_betid）空白屬正常，post 釘回後重跑即帶入）。**不要手刻這兩份**——數字要可被人工核對。
 - 🔴 腳本開頭會跑 games.jsonl 格式驗證（`scripts/validate_games_jsonl.py`，可單獨執行）：new 規則有錯 → run-summary 頂端亮紅、JSON `all_green` 為 false、`schema_errors` 為錯誤數；舊資料（run-meta 無 `schema_version`）只列灰色提醒並註明「以舊版規則檢查」。看到紅字要先修 games.jsonl 再重產，不得略過。
+- 🔴 **覆蓋擋綠的處理（只有 SKILL 編排層做，產生器與 subagent 不問人）**：腳本輸出 JSON 的 `coverage_blocks` 為 true（run-summary 頂端紅字「不算全綠」）時，先看 `coverage_reason_codes`（每條 `{code, kind, text}`）：
+  - **全部 `kind=="confirmable"`** 才停下來問測試人員。`confirmable` 有六種，**確認欄位寫對就一定放行**：
+    - `missing`（有缺款）、`zero_ran`（預定範圍內實跑 0 款）、`unplaced_rows`（有列缺 `list_idx`）：把缺的 `list_idx` 與偵測到的問題列給測試人員看，問「是否刻意只跑部分」；確認後寫 `partial_confirmed`＝`{"missing_list_idx":[…實際缺的整數，須與腳本列出的完全相同…],"note":"…"}`（已寫但數字對不上＝未確認，要重問）；
+    - `no_list`（無清單檔）：問是否確認本次沒有清單（清單依據＝當下站點→遊戲商→當下遊戲列表）；確認後寫 `{"no_list":true,"note":"…"}`；
+    - `empty_list`（清單檔是空的、無不可列舉標記）、`list_idx_bad`（清單項 idx 缺／壞／重複，含只有 `run_idx`／`lobby_idx` 的情況）：說明偵測到的問題（照腳本原因文字，含偵測到的欄名，以及「清單有效 idx N 項、其中已跑 X 項」這組數字——要讓測試人員知道確認後連同未跑的有效款一併放行），問「**是否確認本次清單不可用**」；確認後寫 `{"list_unusable":"<當前原因碼>","note":"…"}`，值必須**等於當前原因碼**（`"empty_list"` 或 `"list_idx_bad"`），對不上＝未確認，要重問。`no_list` 對這兩種不適用。
+    **有寫 `planned_list_idx` 時，無清單／空清單／清單 idx 有誤也照樣比對 planned：指定範圍沒跑滿會另有一條 `missing`、`zero_ran` 或 `unplaced_rows`原因，須兩條各自確認（清單那條＋`missing_list_idx`）都寫才放行。**
+    **未確認就維持非全綠**，不得自行寫入任何確認欄位。確認寫入後再重產。
+  - **只要有任一條 `kind=="data_fix"`**（`planned_not_subset`、`planned_shape`、`partial_confirmed_shape`（含 `list_unusable` 不是字串）、`bad_idx_rows`（games 有 `idx` 非整數的列）、`unenumerable_no_rows`）→ **不要問人、不要寫任何確認欄位**，直接回報「需修正資料」並列出每條原因文字，修好資料再重產。
+  - 清單項一律以 **`idx` 欄**存清單序（`run_idx`／`lobby_idx` 不當別名；偵測到時原因文字會點名欄名）。
+  - 真人等**不可列舉**型態：`full-game-list.json` 寫成不可列舉標記檔——`games` 缺或為空，並帶任一標記：`"source":"unenumerable"`、`"enumerable":false`、`"unenumerable":true`（例：`{"source":"unenumerable","note":"…","games":[]}`）；覆蓋以 post 對帳為準，腳本顯示「不可列舉（以對帳為準）」、不擋全綠、**不用停下來問人**（但一列測試紀錄都沒有仍非全綠）。沒有標記的空清單走上面的 `empty_list`。
+  開跑時已指定範圍且實跑＝預定範圍 → 腳本直接放行並提示「依指定範圍只跑 M/N 款」，不用問。
 - 腳本輸出的 JSON（各 status 計數、PASS 總 delta）拿來回報使用者；🔴 明確標示「乾淨通過」數（腳本 JSON `clean_pass`；附條件通過 `conditional_pass`、非通過 `fail`、未知 `unknown` 另列，`all_green` 為 false 不得說全綠）= 有確認餘額變化的款數，**不是只 click 成功的款數**。既有 `run-meta.json` 其他欄不動。
 
 ### run mode 驗收（Test 2）
