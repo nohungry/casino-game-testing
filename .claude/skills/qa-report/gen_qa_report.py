@@ -496,6 +496,7 @@ def main():
             'body{margin:0;padding:18px 20px;font:14px/1.5 -apple-system,"Segoe UI","Noto Sans CJK TC",sans-serif;color:#1f2d3a;background:#f4f6f8}'
             "h1{font-size:18px;margin:0 0 4px}"
             ".sub{color:var(--mut);font-size:13px;margin-bottom:10px}"
+            ".est{color:#6b7785;font-style:italic}"
             ".kpi{display:flex;gap:18px;flex-wrap:wrap;margin-bottom:10px;font-size:13px}.kpi b{font-size:15px}"
             + (".alerts{background:#fff8e6;border:1px solid #e3c766;border-left:4px solid #c8860a;"
                "padding:8px 14px 8px 30px;margin:-6px 0 14px;font-size:13.5px}"
@@ -724,7 +725,7 @@ def main():
         {"t": "過 intro", "d": "進可玩畫面；若仍在介紹頁則補點，截圖確認已進場。"},
         {"t": "截 bal-before", "d": "SPIN 前餘額區截圖，目視判讀讀兩次一致，記 before_read_time。"},
         {"t": "SPIN", "d": "點 SPIN 並記 spin_time（貼近點擊瞬間）。"},
-        {"t": "截 bal-after & 驗 delta", "d": "再截餘額，delta = after − before，並依 runner 定義檔的判準判定狀態。"},
+        {"t": "截 bal-after & 驗下注成立", "d": "再截餘額，驗證下注成立與先扣款後派彩（扣款、結算讀值穩定、餘額算式），並依 runner 定義檔的判準判定狀態。"},
         {"t": "退出", "d": "回 lobby 開下一款，全程 viewport 未 resize。"},
     ]
     steps = "".join(f'<div class="step"><div><div class="s-t">{esc(s["t"])}</div><div class="s-d">{s["d"]}</div></div></div>' for s in flow)
@@ -763,6 +764,14 @@ def main():
 
     # ---- 區塊：逐款明細表 ----
     full_has_bo_gn = any(g.get("bo_gamename") for g in games)  # 對帳釘回的後台遊戲名（舊 run 無此欄→整欄隱藏）
+    def win_cell(g):
+        # win 有觀測值就顯示；沒有時若有推估值（est_win）就顯示並明標「推估」（不冒充觀測值）
+        if num(g.get("win")):
+            return money(g.get("win"))
+        if num(g.get("est_win")):
+            return f'{money(g.get("est_win"))}<span class="est" title="win 讀不到，由前後餘額推算"> 推估</span>'
+        return ""
+
     drows = []
     for g in games:
         st = g.get("status", "?")
@@ -778,13 +787,13 @@ def main():
             + f'<td class="num">{money(g.get("before_bal"))}</td>'
             f'<td class="num">{money(g.get("after_bal"))}</td>'
             f'<td class="num {d_cls}">{signed(d) if num(d) else ""}</td>'
-            f'<td class="num">{money(g.get("win")) if num(g.get("win")) else ""}</td>'
+            f'<td class="num">{win_cell(g)}</td>'
             f'<td class="num">{esc(g.get("spin_time") or "")}</td>'
             f'<td class="betid">{esc(betid_str(g))}</td>'
             f'<td><span class="st {st_cls}">{esc(st)}</span></td>'
             "</tr>")
     detail_inner = (
-        '<style>.detail-scroll td.betid{font-family:ui-monospace,Menlo,Consolas,monospace;'
+        '<style>.est{color:#6b7785;font-style:italic}.detail-scroll td.betid{font-family:ui-monospace,Menlo,Consolas,monospace;'
         'font-size:11px;color:var(--muted);white-space:nowrap;word-break:keep-all}</style>'
         '<div class="detail-tools">逐款下注前後餘額、SPIN 時間與'
         + ('注單號' if betid_ingame_only else '後台注單號')
@@ -818,7 +827,7 @@ def main():
     # ---- 區塊：recommendations ----
     recs = nar.get("recommendations") or [
         {"title": "全量測試流程腳本化、納入 CI 回歸", "pri": "P2", "owner": "QA",
-         "body": "將開遊戲→截圖→驗 delta 流程腳本化，排程定期回歸並自動產出報表。"},
+         "body": "將開遊戲→截圖→驗下注成立與先扣款後派彩流程腳本化，排程定期回歸並自動產出報表。"},
         {"title": "證據鏈歸檔保存", "pri": "P3", "owner": "QA",
          "body": "截圖、餘額鏈與 games.jsonl 逐款結果整體歸檔，作為基準回歸的可追溯佐證。"},
     ]

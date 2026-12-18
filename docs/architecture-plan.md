@@ -11,24 +11,24 @@
 
 QA 整組（Win/Mac/Linux/WSL）共用同一份 repo；跨平台 MCP 自啟 Chromium，不依賴 9225 port 轉發。
 
-關鍵歷史教訓：先前 65 款翻車是因 agent click SPIN 後沒驗證餘額變化就回報 PASS。新架構必須在 subagent 內強制驗餘額（單一可靠成功判定）。
+關鍵歷史教訓：先前 65 款翻車是因 agent click SPIN 後沒驗證餘額變化就回報 PASS。新架構必須在 subagent 內強制驗證下注成立與結算（判準本文見 `CLAUDE.md`）。
 
 ## 核心設計原則
 
 | 原則 | 表現 |
 |------|------|
 | 品牌無預設 | repo 不存任何 brand yaml 種子；calibrate 才產生；產出在 `brands/`（gitignored） |
-| 站點無預設 | repo 無 `sites/`、無 `.env`；每次跑由使用者開瀏覽器準備好狀態 |
+| 站點無預設 | repo 無 `sites/`、不 commit 任何站點設定（本機 `.env` 不 commit）；每次跑由使用者開瀏覽器準備好狀態 |
 | Skill 不跨站不登入 | 使用者建議停在品牌大廳；品牌內選款/進入遊戲、同站品牌切換由 AI 操作（先宣告）；不在目標站點/未登入才停下 |
 | 跨平台 | `.mcp.json` 不寫死 CDP URL；MCP 自啟 Chromium |
-| 驗餘額才能 PASS | subagent 強制流程 BEFORE → SPIN → AFTER → delta check；無 delta 不准 PASS |
+| 下注成立後派彩才能 PASS | subagent 強制流程 BEFORE → 下注 → 確認下注成立 → 等結算 → AFTER → 驗 `after == before − bet + win`；規則本文只在 `CLAUDE.md` |
 | 卡住換新分頁 | 60s 無回應就觸發；新 tab 用 run 開始時記下的 lobby URL |
 
 ## 架構
 
 ### 端到端流程（詳細）
 
-涵蓋分支：viewport fail-fast、啟動模式偵測（頁內 iframe／新分頁）、每款驗 delta 的各 status、卡住換新分頁、以及校準耗時的記錄與呈現。
+涵蓋分支：viewport fail-fast、啟動模式偵測（頁內 iframe／新分頁）、每款驗下注成立與結算的各 status、卡住換新分頁、以及校準耗時的記錄與呈現。
 
 ```mermaid
 flowchart TD
@@ -59,11 +59,11 @@ flowchart TD
       G2 -- "新分頁" --> G3b["browser_tabs 切過去"]
       G3 --> G4["載入 → 過 intro → 截 bal-before (讀餘額×2)"]
       G3b --> G4
-      G4 --> G5["記 spin_time → SPIN (canvas 座標點) → 等結算"]
-      G5 --> G6["截 bal-after (讀餘額×2) → delta = after − before"]
+      G4 --> G5["記 spin_time → SPIN (canvas 座標點) → 確認下注成立證據（立即扣款 或 投注紀錄多一筆，二擇一） → 等結算"]
+      G5 --> G6["截 bal-after (讀餘額×2) → 驗 after == before − bet + win"]
       G6 --> GV{"判定"}
-      GV -- "delta≠0" --> GP["PASS"]
-      GV -- "delta==0" --> GN["SPIN_NO_DELTA"]
+      GV -- "下注成立（立即扣款或紀錄多一筆）∧ 算術成立<br/>(含保本 delta 0，win_equals_bet 標記)" --> GP["PASS"]
+      GV -- "下注成立證據都沒觀測到" --> GN["BET_UNCONFIRMED／BET_NOT_PLACED"]
       GV -- "讀不到餘額" --> GU["BAL_UNREADABLE"]
       GV -- "OOPS 彈窗" --> GO["重試 / OOPS_UNRECOVERED"]
       GV -- "卡住 / 60s 無回應" --> GS["開新分頁回 lobby_url<br/>STUCK_RECOVERED"]
@@ -87,7 +87,7 @@ flowchart TD
     P1 --> P2[("reconcile.md：matched / missing_in_bo / extra_in_bo + 金額加總")]
 ```
 
-🔴 圖中粗節點即四大鐵則落點：**RVP**（滿版/viewport fail-fast）、**GV**（驗餘額才 PASS）、**GS**（卡住換新分頁）、**PREP/SK**（品牌·站點無預設、不導航不登入）。
+🔴 圖中粗節點即四大鐵則落點：**RVP**（滿版/viewport fail-fast）、**GV**（下注成立後派彩才 PASS）、**GS**（卡住換新分頁）、**PREP/SK**（品牌·站點無預設、不導航不登入）。
 
 ### 資料夾結構
 
@@ -100,7 +100,8 @@ flowchart TD
 │   ├── settings.json                      # 團隊共用 hooks（禁 resize / 截圖歸位 / hooksPath 自動設定）
 │   ├── settings.local.json                # 權限允許（gitignored，每人本機）
 │   ├── skills/
-│   │   ├── test-game-brand/SKILL.md
+│   │   ├── test-game-brand/               # SKILL.md + gen_run_artifacts.py（run 產物）
+│   │   │                                  #   + reconcile_bo.py（對帳算數）
 │   │   ├── qa-report/                     # SKILL.md + gen_qa_report.py + report_common.py
 │   │   │                                  #   + gen_detail_only.py + qa-report-template.html
 │   │   └── git-commit/SKILL.md
@@ -112,13 +113,17 @@ flowchart TD
 ├── hooks/pre-commit                        # git hook（呼叫 secret-scan；core.hooksPath=hooks）
 ├── scripts/
 │   ├── secret-scan.sh                      # 進版前敏感掃描
+│   ├── validate_games_jsonl.py             # games.jsonl 格式驗證器
 │   └── claude-hooks/                       # Claude Code PreToolUse/SessionStart hook 腳本
+├── tests/                                  # unittest（python3 -m unittest discover -s tests）
 ├── brands/
 │   ├── _schema.yaml                       # 欄位定義（git track，給 AI 對照）
 │   └── _template.yaml                     # 空白範本（git track）
-│   # brands/<brand>.yaml                   # AI 校準產出（gitignored）
+│   # brands/<brand>.yaml                   # AI 校準產出的本機快取（gitignored）
 ├── docs/
 │   ├── architecture-plan.md
+│   ├── games-jsonl-schema.md              # games.jsonl 欄位規格（唯一真源）
+│   ├── mac-dryrun-checklist.md
 │   └── acceptance-fixtures.md             # 歷史驗收基準（具體品牌/數值集中在這）
 ├── pyproject.toml / uv.lock / .python-version   # uv 管的 Python 3.13 環境（零第三方依賴）
 └── reports/<brand>-<YYYYMMDD-HHMM>/        # 全 gitignored
@@ -150,58 +155,37 @@ flowchart TD
 locate img[alt=name].nth(n)  → load (load_timeout_ms)
 → intro click × N  → screenshot loaded
 → BEFORE_BAL = iframe BALANCE
-→ click spin.xy → wait settle → AFTER_BAL
+→ 以現場最低注下注（click spin.xy）→ 確認下注成立 → wait settle → AFTER_BAL
 → if OOPS modal: click OK, retry once
-→ status = PASS / OOPS_UNRECOVERED / LOAD_FAIL / SPIN_NO_DELTA / STUCK_RECOVERED
+→ status = PASS / BET_UNCONFIRMED / BET_NOT_PLACED / BAL_UNREADABLE / OOPS_UNRECOVERED / LOAD_FAIL / STUCK_RECOVERED
+   （完整 status 清單與分級以 report_common.py 為準）
 → exit (回到大廳 → 確定)
 → append jsonl 一行
 ```
 
-**CRITICAL RULE**（[[feedback-spin-per-game]]）：absolutely no PASS without confirmed balance delta。
-**Stuck rule**（[[feedback-new-tab-on-stuck]]）：60s 無回應 → 開新 tab 從 run 起始時記下的 lobby URL → 繼續下一款。
+**CRITICAL RULE**：PASS 判準（debit-then-credit）只在 `CLAUDE.md` 定義，runner 檔寫怎麼做。
+**Stuck rule**：60s 無回應 → 開新 tab 從 run 起始時記下的 lobby URL → 繼續下一款（規則本文見 `CLAUDE.md`）。
 
 **2. `brand-calibrator`** — 跑 1 款 sample，回傳完整 brand yaml。SPIN 找不到時 ±50px 8 方向重試最多 6 次，仍失敗就寫 `_calibration_gaps` 請使用者人工確認，**禁止用 default 偷渡**（65 款翻車根因）。
 
-互動程度已定案：**半互動**（AI 自動探測、關鍵欄位截圖給使用者確認後才寫 yaml；Step 7 敲定）。
+互動程度已定案：**半互動**（AI 自動探測、關鍵欄位截圖給使用者確認後才寫 yaml）。
 
-**3. `backoffice-reconciler`** — 從**當前已開好的後台 bet-report 頁**讀資料（不導航、不篩選 — 使用者已準備好）。翻頁抓 snapshot → 比對 `games.jsonl`（配對優先序 `betid` 精準 join ＞ `code`/slug ＞ 名稱/語義 ＞ 時間窗最後手段）→ 釘回注單號 → 產 `reconcile.md`（含 missing_in_bo / extra_in_bo 兩張表）。
+**3. `backoffice-reconciler`** — 從**當前已開好的後台 bet-report 頁**讀資料（不導航、不篩選 — 使用者已準備好）。翻頁抓 snapshot → 比對 `games.jsonl`（配對優先序 `bo_betid` 精準 join ＞ `code`/slug ＞ 名稱/語義 ＞ 時間窗最後手段）→ 釘回注單號 → 產 `reconcile.md`（含 missing_in_bo / extra_in_bo 兩張表）。
 
-**4. `qa-report-writer`** — 讀一次 run 的 report_dir，草擬 QA Manager 裁決/建議寫 `qa-report-input.json`，跑 `gen_qa_report.py`（`--variant full|simple`）產單檔 HTML 報告。數字一律由腳本算，AI 只寫敘述。由 `/qa-report` skill 派發。
+**4. `qa-report-writer`** — 讀一次 run 的 report_dir，草擬 QA Manager 裁決/建議寫 `qa-report-input.json`，跑 `gen_qa_report.py`（`--variant full|simple`）產單檔 HTML 報告。數字一律由腳本算，AI 只寫敘述。由 `/qa-report` skill 派發；run 結束兩版都產，單叫 `/qa-report` 不指定時產完整版。
 
-### Brand config schema（`brands/_schema.yaml`，是文件、不是真資料）
+### Brand config（`brands/_schema.yaml`，是文件、不是真資料）
 
-說明每個欄位的意義 + 範例值。calibrate 模式產出的 `brands/<brand>.yaml` 須符合此 schema。欄位類型：
+`brands/<brand>.yaml` 是 calibrate 產出的**本機快取**（gitignored、與機器／螢幕綁定），不是權威資料。`_schema.yaml` 只定義**共同骨架**，不含任何範例值；每欄標記：
 
-- `schema_version`、`brand`、`display_name`、`game_platform_id`
-- `launch`: selector_pattern, use_nth, click_timeout_ms
-- `load_timeout_ms`、`post_load_settle_ms`
-- `intro`: clicks, click_xy, interval_ms
-- `spin`: xy, settle_ms, viewport（鎖定校準時 viewport）
-- `balance`: source (iframe/dom), text_pattern (regex), retry_reads
-- `bet`: default, unit, step, adjust_method
-- `oops`: detect_in, selectors, dismiss_button, retry_after_dismiss, max_retry
-- `exit`: parent_trigger, modal_confirm, wait_after_ms
-- `batch`: size, parallel_batches
+- **可快取**：站點機制類，下次 run 直接沿用（`launch`、`balance.source`／`text_pattern`／`retry_reads`、`oops`、`exit` 的選擇器、`batch`…）。
+- **只當提示、每次現量**：座標（`intro.click_xy`、`spin.xy`）、最低注／步進（`bet.*`）、各種等待與逾時（`load_timeout_ms`、`post_load_settle_ms`、`spin.settle_ms`、`exit.wait_after_ms`）等。runner 點前必須現場驗證命中、注額以現場最低注為準，yaml 值只是起點。
+
+骨架之外，品牌的特殊結構（多供應商、多殼層、API 取餘額…）一律寫成 `_` 開頭的自由註記欄（例如 `_notes`、`_vendors`），runner 讀作情報、不當權威。`_calibration_gaps` 非空＝探不到、待人工確認的欄位清單，**非空即擋 run**（防 default 偷渡）。calibrate 保留半互動確認：spin.xy、balance 讀法截圖給使用者確認後才落地。
 
 ### 跨平台 `.mcp.json`
 
-```jsonc
-{
-  "mcpServers": {
-    "playwright":      { "command": "npx", "args": ["-y", "@playwright/mcp@latest"] },
-    "chrome-devtools": { "command": "npx", "args": ["-y", "chrome-devtools-mcp@latest"] }
-  }
-}
-```
-
-對比舊專案：拿掉 `--cdp-endpoint http://<internal-host>:9225`。MCP 自啟 Chromium 視窗，QA 任何 OS 都可用。
-
-QA 上手 5 步：
-1. `git clone` 此專案
-2. 在專案資料夾啟動 Claude Code（MCP 自動裝/跑）→ Chromium 視窗自動出來
-3. **使用者**：在 Chromium 內登入站點、進對應品牌遊戲列表頁（建議同時開好後台投注報表分頁；之後選款/進遊戲由 AI 操作）
-4. 在 Claude Code 輸入 `/test-game-brand calibrate <brand>`（第一次跑該 brand；AI 自挑大廳第一款當 sample）或 `run <brand>`
-5. 跑完，後台 bet-report 篩好 → `/test-game-brand post <brand>` 對帳（含詳情彈窗遊戲名正面確認）
+範本與跨平台安裝步驟（Node／Chromium／系統依賴／字型／WSL 路徑）只維護在 [`README.md`](../README.md)「跨平台安裝」，此處不重複；QA 上手 5 步同樣見 README。MCP 自啟 Chromium 視窗，QA 任何 OS 都可用，不依賴 CDP port 轉發。
 
 ## 建置歷程（摘要）
 
@@ -212,17 +196,18 @@ QA 上手 5 步：
 
 ## Critical Files（現況）
 
-- `.claude/skills/test-game-brand/SKILL.md` ＋ `gen_run_artifacts.py`（run 產物產生器）
+- `.claude/skills/test-game-brand/SKILL.md` ＋ `gen_run_artifacts.py`（run 產物產生器）＋ `reconcile_bo.py`（對帳算數）
 - `.claude/skills/qa-report/`（SKILL.md、`gen_qa_report.py`、`report_common.py`、`gen_detail_only.py`、模板）
 - `.claude/agents/{game-batch-runner,brand-calibrator,backoffice-reconciler,qa-report-writer}.md`
 - `brands/_schema.yaml` + `brands/_template.yaml`（實際 brand yaml gitignored）
+- `scripts/validate_games_jsonl.py`（games.jsonl 驗證器）＋ `docs/games-jsonl-schema.md`（欄位規格唯一真源）＋ `tests/`（unittest）
 - `.mcp.json(.example)` + `playwright-mcp.config.json` + `.claude/settings.json`（hooks）+ `scripts/`（secret-scan、claude-hooks）
 
 ## 關鍵風險與防呆
 
 - **viewport 一致性**：MCP 自啟 Chromium 預設 viewport 不一定符合 calibrate 時。策略＝**一律滿版**（`viewport=null` + `--start-maximized`），brand yaml 記校準當下 viewport，subagent 起手**只讀+比對、不一致 fail-fast**；`browser_resize` 已被 hook 硬擋
-- **假 PASS 防線**：CRITICAL RULE 在 batch-runner prompt 強調「無 balance delta 不准 PASS」
-- **stuck tab**：60s 無回應直接開新 tab、navigate 到 run 開始時記下的 lobby URL（[[feedback-new-tab-on-stuck]]）
+- **假 PASS 防線**：判準只在 `CLAUDE.md` 定義（下注成立後派彩）；batch-runner 寫操作做法，報告產生器與驗證器是機械防線（未知 status 亮紅、覆蓋不足不算全綠）
+- **stuck tab**：60s 無回應直接開新 tab、navigate 到 run 開始時記下的 lobby URL（見 `CLAUDE.md`）
 - **calibrate fallback**：找不到 SPIN 座標時不准用 default 偷渡，必須寫 `_calibration_gaps` 請使用者確認
 - **權限隔離**：`settings.local.json` gitignored，避免個人權限污染團隊
 - **使用者前置責任**：Skill 不負責跨站導航/登入/後台篩選；使用者跑前停在品牌大廳＋開好後台投注報表分頁即可（品牌內選款/進遊戲由 AI 操作），跑錯頁面 Skill 會 fail-fast（讀 URL 確認模式對不上就停）

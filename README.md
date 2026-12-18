@@ -4,7 +4,7 @@
 
 兩個核心堅持：
 
-- **品牌無預設** — repo 不存任何品牌參數；每個品牌的 SPIN 座標等由 AI 在 `calibrate` 模式自己探出，寫到本機 `brands/<brand>.yaml`（gitignored）。
+- **品牌無預設** — repo 不存任何品牌參數；每個品牌的 SPIN 座標等由 AI 在 `calibrate` 模式自己探出，寫到本機 `brands/<brand>.yaml`（gitignored；本機快取，座標類只當提示、run 時現場驗證）。
 - **站點無預設** — repo 不存帳號/網址；**使用者自己開瀏覽器、登入、建議停在該品牌遊戲大廳**（另開好後台投注報表分頁），Skill 從當前頁接手。**Skill 不跨站、不登入**；品牌內選款/進入/退出遊戲由 AI 操作，同站停錯品牌 AI 會宣告後自行切換，做「批次驅動 + 餘額驗證 + 報告產出」。
 
 ---
@@ -135,9 +135,9 @@ bash scripts/secret-scan.sh --all      # 想手動全庫體檢時
 
 | Mode | 你要先停在哪 | Skill 做什麼 |
 |------|-------------|-------------|
-| `calibrate <brand>` | 停在該品牌遊戲大廳 | AI 自挑大廳第一款進入當 sample → 探出 SPIN 座標 / 介紹頁 / bet / OOPS pattern → 寫 `brands/<brand>.yaml` |
+| `calibrate <brand>` | 停在該品牌遊戲大廳 | AI 自挑大廳第一款進入當 sample → 探出 SPIN 座標 / 介紹頁 / bet / OOPS pattern → 寫本機快取 `brands/<brand>.yaml`（座標等只當提示，run 時現場驗證） |
 | `run <brand>` | 停在該品牌的遊戲列表頁 | 讀當前 URL（記為 lobby）→ 抓遊戲清單 → 切批 → 跑 → 驗餘額 → 出報告 |
-| `post <brand>` | 開後台 bet-report、篩好條件 | 讀當前頁 → 對帳 `games.jsonl` → 寫 `reconcile.md` |
+| `post <brand>` | 開後台 bet-report、篩好條件 | 讀當前頁 → 對帳 `games.jsonl` → 寫 `reconcile.md` → 釘回注單號並自動重產報告 |
 
 擴充 flag：`--range a-b`（指清單序 `list_idx`）、`--resume-from g042`（NNN 指 `list_idx`）、`--dry-run`。games.jsonl 欄位規格見 [`docs/games-jsonl-schema.md`](docs/games-jsonl-schema.md)。
 
@@ -155,19 +155,20 @@ flowchart TD
     Q -- "否（已有參數）" --> RUN["/test-game-brand run &lt;brand&gt;<br/>讀+比對 viewport · 抓清單 · 分批 · 逐款驗餘額"]
     CY --> RUN
     RUN --> RY[("games.jsonl · games.csv<br/>run-summary.md · run-meta.json")]
-    RY --> QA["/qa-report<br/>gen_qa_report.py 確定性產單檔 HTML"]
+    RY --> QA["/qa-report（run 結束兩版都產）<br/>gen_qa_report.py 確定性產單檔 HTML"]
     QA --> QY[("qa-report.html<br/>裁決 · 指標 · 時間投入 · 餘額鏈 · 逐款明細")]
     RY --> POST["👤 開後台 bet-report 篩好條件<br/>→ /test-game-brand post &lt;brand&gt;"]
-    POST --> PY[("reconcile.md<br/>對帳 missing / extra")]
+    POST --> PY[("reconcile.md<br/>對帳 missing / extra<br/>bo_betid 釘回 games.jsonl")]
+    PY --> RE["自動重產 run-summary / CSV / qa-report<br/>（帶入注單號）"]
 ```
 
-> 🔴 **貫穿全流程的鐵則**：① 驗到餘額變化才能 PASS（`delta==0` 不准）② 視窗滿版、全程不 `resize`，viewport 不符就 fail-fast ③ 卡住/60s 無回應就開新分頁從 lobby 重啟 ④ 品牌無預設、站點無預設，Skill 不導航不登入。詳見下方〈鐵則〉與 [`docs/architecture-plan.md`](docs/architecture-plan.md) 的詳細流程圖。
+> 🔴 **貫穿全流程的鐵則**以 [`CLAUDE.md`](CLAUDE.md)「核心不變量」為唯一真源（下注成立後派彩才能 PASS、滿版不 resize、卡住換新分頁、品牌與站點無預設）；詳細流程圖見 [`docs/architecture-plan.md`](docs/architecture-plan.md)。
 
 ---
 
 ## 鐵則
 
-**單一真源見 [`CLAUDE.md`](CLAUDE.md)「核心不變量」**（驗餘額才能 PASS／滿版不 resize／卡住換新分頁／品牌站點無預設…）。其中「不 resize」與「截圖歸位」已由 `.claude/settings.json` PreToolUse hook 機器強制。
+**單一真源見 [`CLAUDE.md`](CLAUDE.md)**（核心不變量、注額規則、判準設計原則）；此處不重複。其中「不 resize」與「截圖歸位」已由 `.claude/settings.json` PreToolUse hook 機器強制。
 
 ---
 

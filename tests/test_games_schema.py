@@ -39,13 +39,20 @@ def _load(path, name):
 genqa = _load(GEN_QA, "genqa_for_test")
 
 
+ABSENT = object()
+
+
 def nrow(idx, status="PASS", **kw):
     """new 規格下合法的一款一行。餘額鏈每款扣 10；spin_time 隨 idx 遞增。"""
     base = 1000.0 - 10 * idx
     g = {"idx": idx, "list_idx": idx, "code": f"C{idx}", "name": f"Game{idx}", "rounds": 1, "status": status,
          "before_bal": base, "after_bal": base - 10, "delta": -10.0, "bet": 10.0, "win": 0.0,
          "spin_time": f"2026-01-01 00:{idx // 60:02d}:{idx % 60:02d}", "note": ""}
+    if isinstance(status, str) and status.startswith("PASS"):    # new 規則：通過類列兩個證據欄必填（預設＝觀測到扣款、沒看紀錄）
+        g.update(bet_debited=True, bet_record_seen=None)
     g.update(kw)
+    for k in [k for k, v in g.items() if v is ABSENT]:    # kw 傳 ABSENT＝該欄整個不寫（測缺欄用）
+        del g[k]
     return g
 
 
@@ -268,6 +275,120 @@ class ValidatorChecks(Base):
         self.assertRed(self.v([nrow(1), nrow(2, round_id="R1", ingame_round_id="R2")]), "alias_conflict")
         self.assertClean(self.v([nrow(1), nrow(2, betid="A1", ingame_betid="A1", round_id="R1", ingame_round_id="R1")]))
         self.assertClean(self.v([nrow(1), nrow(2, betid="A1", bo_betid="B9")]))     # bo_betid 是另一個語義，不算別名衝突
+
+    def test_debit_fields_tristate_and_break_even_pass(self):
+        # 必綠：保本局（win==bet、淨 delta 0）帶完整扣款觀測欄，是零錯零警告的乾淨 PASS
+        be = nrow(2, delta=0.0, win=10.0, before_bal=990.0, immediate_bal=980.0, after_bal=990.0,
+                  bet_debited=True, win_equals_bet=True)
+        ok = self.v([nrow(1, before_bal=1000.0, after_bal=990.0), be])
+        self.assertClean(ok)
+        self.assertEqual(ok["warning_count"], 0, ok["checks"])
+        self.assertEqual(rc.classify_status("PASS"), rc.CLEAN_PASS)
+        # 必紅：三態欄放字串／數字（會被當成「有值」靜默通過）→ null_vs_zero
+        self.assertRed(self.v([nrow(1), nrow(2, bet_debited="true")]), "null_vs_zero")
+        self.assertRed(self.v([nrow(1), nrow(2, bet_debited=1)]), "null_vs_zero")
+        self.assertRed(self.v([nrow(1), nrow(2, win_equals_bet="yes")]), "null_vs_zero")
+        self.assertRed(self.v([nrow(1), nrow(2, immediate_bal="980")]), "null_vs_zero")
+        # 必綠：true／false／null 與缺欄（舊資料）都不報
+        for val in (True, False, None):
+            self.assertClean(self.v([nrow(1), nrow(2, bet_debited=val, bet_record_seen=True, win_equals_bet=False, immediate_bal=980.0)]))
+        self.assertClean(self.v([nrow(1), nrow(2)]))
+        # nrow 預設已補兩證據欄，故「缺欄不報」要用 ABSENT 明確讓欄位缺席，並以 legacy（meta=None）跑
+        lg = self.v([nrow(1, bet_debited=ABSENT, bet_record_seen=ABSENT, win_equals_bet=ABSENT, immediate_bal=ABSENT),
+                     nrow(2, bet_debited=ABSENT, bet_record_seen=ABSENT, win_equals_bet=ABSENT, immediate_bal=ABSENT)], meta=None)
+        self.assertEqual(self.errs(lg, "null_vs_zero"), 0)
+
+    def test_bet_record_seen_and_est_win_types(self):
+        # 必紅：新三態欄放字串／數字；est_win 放字串／布林
+        self.assertRed(self.v([nrow(1), nrow(2, bet_record_seen="true")]), "null_vs_zero")
+        self.assertRed(self.v([nrow(1), nrow(2, bet_record_seen=1)]), "null_vs_zero")
+        self.assertRed(self.v([nrow(1), nrow(2, est_win="5")]), "null_vs_zero")
+        self.assertRed(self.v([nrow(1), nrow(2, est_win=True)]), "null_vs_zero")
+        # 必綠：三態與 null／缺欄；est_win 0 合法（推估輸局）
+        for val in (True, False, None):
+            self.assertClean(self.v([nrow(1), nrow(2, bet_debited=True, bet_record_seen=val)]))
+        self.assertClean(self.v([nrow(1), nrow(2, win=None, est_win=0.0), nrow(3, win=None, est_win=12.5)]))
+        # nrow 預設已補兩證據欄；缺欄不報要用 ABSENT 讓 bet_record_seen／est_win 缺席，以 legacy（meta=None）跑
+        lg = self.v([nrow(1, bet_record_seen=ABSENT, est_win=ABSENT), nrow(2, bet_record_seen=ABSENT, est_win=ABSENT)], meta=None)
+        self.assertEqual(self.errs(lg, "null_vs_zero"), 0)
+
+    # ---- D1 機械防線：bet_evidence／win_consistency（每條必紅必綠；只在 new 計錯，legacy 只提醒）----
+    def test_bet_evidence_rule(self):
+        # 必紅：通過類、兩欄都存在、沒有任一為 true
+        for a, b in ((False, False), (False, None), (None, False), (None, None)):
+            res = self.v([nrow(1, bet_debited=True, bet_record_seen=None), nrow(2, bet_debited=a, bet_record_seen=b)])
+            self.assertRed(res, "bet_evidence")
+            self.assertEqual(self.errs(res, "bet_evidence"), 1, (a, b))
+        # 附條件通過類同樣適用
+        self.assertRed(self.v([nrow(1), nrow(2, "PASS_WITH_ANOMALY", bet_debited=False, bet_record_seen=False)]), "bet_evidence")
+        # 必綠：任一為 true；缺欄（舊資料）不報；非通過類不受此規則管
+        for a, b in ((True, None), (None, True), (True, False), (False, True), (True, True)):
+            self.assertClean(self.v([nrow(1), nrow(2, bet_debited=a, bet_record_seen=b)]))
+        # new profile：通過類列缺欄＝錯誤（兩欄必填，值可為 null）
+        for kw in (dict(bet_debited=None, bet_record_seen=ABSENT),      # PASS＋只寫 bet_debited:null
+                   dict(bet_debited=ABSENT, bet_record_seen=None),
+                   dict(bet_debited=ABSENT, bet_record_seen=ABSENT),    # 兩欄皆缺
+                   dict(bet_debited=True, bet_record_seen=ABSENT),      # 一 true 一缺欄也紅
+                   dict(bet_debited=ABSENT, bet_record_seen=True)):
+            res = self.v([nrow(1), nrow(2, **kw)])
+            self.assertRed(res, "bet_evidence")
+            self.assertEqual(self.errs(res, "bet_evidence"), 1, kw)
+        self.assertRed(self.v([nrow(1), nrow(2, "PASS_WITH_ANOMALY", bet_debited=ABSENT, bet_record_seen=ABSENT)]), "bet_evidence")
+        # 必綠：非通過類缺欄不受管
+        self.assertClean(self.v([nrow(1), nrow(2, "LOAD_FAIL", delta=None, before_bal=None, after_bal=None, bet=None, win=None)]))
+        # legacy：兩欄皆缺、只缺一欄都不報（也不當提醒）
+        for kw in (dict(bet_debited=ABSENT, bet_record_seen=ABSENT), dict(bet_debited=False, bet_record_seen=ABSENT)):
+            lg2 = self.v([nrow(1, bet_debited=ABSENT, bet_record_seen=ABSENT), nrow(2, **kw)], meta=None)
+            self.assertEqual(lg2["rc"], 0)
+            self.assertEqual(lg2["checks"]["bet_evidence"].get("errors", 0), 0)
+        ok = self.v([nrow(1), nrow(2, "BET_UNCONFIRMED", bet_debited=None, bet_record_seen=None)])
+        self.assertEqual(self.errs(ok, "bet_evidence"), 0)
+        # 缺欄時「未評估」要看得見（evaluated=0、skipped 計數），不是靜默當通過
+        legacy_shape = self.v([nrow(1, bet_debited=ABSENT, bet_record_seen=ABSENT),
+                               nrow(2, bet_debited=ABSENT, bet_record_seen=ABSENT)], meta=None)
+        self.assertEqual(legacy_shape["checks"]["bet_evidence"]["evaluated"], 0)
+        self.assertEqual(legacy_shape["checks"]["bet_evidence"]["skipped"], 2)
+        # legacy profile：同樣壞資料只當提醒，不擋
+        lg = self.v([nrow(1), nrow(2, bet_debited=False, bet_record_seen=False)], meta=None)
+        self.assertEqual(lg["rc"], 0)
+        self.assertEqual(lg["profile"], "legacy")
+        self.assertGreaterEqual(lg["reminder_count"], 1)
+
+    def test_win_consistency_rule(self):
+        # 必紅：win_equals_bet 與觀測值矛盾（兩個方向）
+        self.assertRed(self.v([nrow(1), nrow(2, win=10.0, win_equals_bet=False)]), "win_consistency")
+        self.assertRed(self.v([nrow(1), nrow(2, win=0.0, win_equals_bet=True)]), "win_consistency")
+        # 必紅：win 為 null 卻有 win_equals_bet 布林
+        self.assertRed(self.v([nrow(1), nrow(2, win=None, win_equals_bet=False)]), "win_consistency")
+        self.assertRed(self.v([nrow(1), nrow(2, win=None, win_equals_bet=True)]), "win_consistency")
+        # 必紅：win 與 est_win 同時非 null（含 0）
+        self.assertRed(self.v([nrow(1), nrow(2, win=5.0, est_win=5.0)]), "win_consistency")
+        self.assertRed(self.v([nrow(1), nrow(2, win=0.0, est_win=0.0)]), "win_consistency")
+        # 必綠：一致；容差 0.01；win null＋win_equals_bet null＋est_win；缺欄
+        self.assertClean(self.v([nrow(1), nrow(2, win=10.0, win_equals_bet=True)]))
+        self.assertClean(self.v([nrow(1), nrow(2, win=10.005, win_equals_bet=True)]))
+        self.assertClean(self.v([nrow(1), nrow(2, win=3.0, win_equals_bet=False)]))
+        self.assertClean(self.v([nrow(1), nrow(2, win=None, win_equals_bet=None, est_win=2.0)]))
+        self.assertClean(self.v([nrow(1), nrow(2, win=5.0, est_win=None)]))
+        self.assertClean(self.v([nrow(1), nrow(2)]))
+        # 型別錯（字串）由 null_vs_zero 報，不在這裡重複報
+        self.assertEqual(self.errs(self.v([nrow(1), nrow(2, win_equals_bet="yes")]), "win_consistency"), 0)
+        # legacy：只提醒
+        lg = self.v([nrow(1), nrow(2, win=5.0, est_win=5.0)], meta=None)
+        self.assertEqual(lg["rc"], 0)
+
+    def test_new_rules_report_through_generator(self):
+        # 合成 run：new profile＋清單＋PASS＋兩欄皆 false → all_green=false；一 true 一 null → 可全綠
+        bad = self.mk([nrow(1, bet_debited=True, bet_record_seen=None),
+                       nrow(2, bet_debited=False, bet_record_seen=False)], glist=gl(2))
+        good = self.mk([nrow(1, bet_debited=True, bet_record_seen=None),
+                        nrow(2, bet_debited=None, bet_record_seen=True)], glist=gl(2))
+        for variant in ("simple", "full"):
+            jb = json.loads(bad.qa(variant)[0].stdout.strip().splitlines()[-1])
+            self.assertFalse(jb["all_green"], variant)
+            self.assertEqual(jb["schema_errors"], 1)
+            jg = json.loads(good.qa(variant)[0].stdout.strip().splitlines()[-1])
+            self.assertTrue(jg["all_green"], variant)
 
     def test_null_vs_zero(self):
         res = self.v([nrow(1), nrow(2, bet="")])

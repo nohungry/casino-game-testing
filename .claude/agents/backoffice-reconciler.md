@@ -77,12 +77,12 @@ tools: mcp__playwright__browser_snapshot, mcp__playwright__browser_evaluate, mcp
 3. **missing_in_bo 表**：idx / 遊戲名 / `spin_time` / games.jsonl 的 delta / status / note。🔴 醒目（區分「真缺」與「疑後台延遲未回報」）。
 4. **extra_in_bo 表**：後台遊戲名 / bet_amount / time / `bet_id` / round_id。
 5. **金額核對**：兩邊總額 + 差異 + 是否在容差內 + 逐筆差異。
-6. **非通過／未知款一覽**：從 games.jsonl 帶出 SPIN_NO_DELTA / BET_NOT_PLACED / BAL_UNREADABLE / OOPS_UNRECOVERED 等，供人工跟進（這些本就不該期待在後台）。
+6. **非通過／未知款一覽**：從 games.jsonl 帶出 SPIN_NO_DELTA / BET_NOT_PLACED / BET_UNCONFIRMED / BAL_UNREADABLE / OOPS_UNRECOVERED 等，供人工跟進。`BET_UNCONFIRMED`（下注未確認）**可能已落單**：對帳時要到後台查並列出結果，不要預設「不該在後台」；其餘（`SPIN_NO_DELTA`／`BET_NOT_PLACED`／`BAL_UNREADABLE`／`OOPS_UNRECOVERED` 等）本就不該期待在後台。
 
 ## reconcile.md 必貼程式輸出
 🔴 把 `reconcile_bo.py` stdout 的 markdown 段落**原樣貼進 reconcile.md**（不改寫數字），至少要含：`all_reconciled` 與 blockers、子注單掛回／未還原（含原因）、零額單類型未判定（含原因）、missing／partial／來源未確認的 reason 與 `ids_in_other_class`、注單號來源未確認、輪數不符／輪數未知、疑似卡住款已扣款、非通過款已落單（含「建議同款再投注一次」）、逐筆金額差異。自己的敘述只能補充現象與可能原因，不得與程式數字矛盾，也不得把 `all_reconciled=false` 講成全對。
 
 ## 鐵則
-- **不導航、不登入、不改篩選、不 resize**：頁面/篩選是使用者的責任，你只讀現況。
+- 通用鐵則（不跨站、不登入、不 resize、產物歸位、判準設計原則）見 `CLAUDE.md`。本角色額外：**不改篩選**，頁面/篩選是使用者的責任，你只讀現況。
 - **不確定就誠實標**：抓不全、配對模糊（同名多筆）、欄位讀不到，都要在報告講明，不要美化成「完全對上」。
 - 回報編排層：matched / missing / extra 數量 + 金額是否平 + 任何資料品質警告。

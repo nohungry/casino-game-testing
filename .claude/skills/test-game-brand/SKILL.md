@@ -18,14 +18,14 @@ description: 批次測試第三方電子遊戲平台的某個品牌。三個 mod
 
 ---
 
-## Mode: `run`（Step 4-5，已實作）
+## Mode: `run`
 
 **前提**：使用者已登入、已停在該品牌的**遊戲列表頁（大廳）**，且**瀏覽器視窗已滿版**（座標靠滿版一致，跑前先提醒使用者維持滿版、過程中不要改視窗大小）。
 - 🔴 **雙分頁 pre-flight**：開跑前用 `browser_tabs list` 確認**同時存在**「站點品牌大廳分頁」與「後台投注報表分頁」。缺後台 → 提醒使用者先開好（提醒不硬擋 run，但講明之後 post 對帳一定要有）；兩分頁都在就記下各自 index，**跑批全程不碰後台分頁**。
-- 🔴 **確認該品牌遊戲錢包已有餘額**（不只是登入）：很多第三方電子品牌有**獨立遊戲錢包**，要先從主錢包轉帳進去才能下注。沒轉錢的症狀＝遊戲內餘額 0／下注點了不登錄／後台 0 筆。餘額為 0 就停下請使用者先儲值，不要硬跑（會整批 BET_NOT_PLACED）。實際驗證由下方「canary 先行」步驟做，不必只憑口頭提醒。
+- 🔴 **確認該品牌遊戲錢包已有餘額**（不只是登入）：很多第三方電子品牌有**獨立遊戲錢包**，要先從主錢包轉帳進去才能下注。沒轉錢的症狀＝遊戲內餘額 0／下注點了不登錄／後台 0 筆。餘額為 0 就停下請使用者先儲值，不要硬跑（會整批下注未成立，標 BET_UNCONFIRMED／BET_NOT_PLACED）。實際驗證由下方「canary 先行」步驟做，不必只憑口頭提醒。
 
 ### 1. 載入並驗證 brand 參數
-- 讀 `brands/<brand>.yaml`。不存在 → 停下，提示「先跑 `calibrate <brand>`」。
+- 讀 `brands/<brand>.yaml`。不存在 → 停下，提示「先跑 `calibrate <brand>`」。🔴 這份 yaml 是**本機快取**：機制類欄位可沿用；座標、注額、等待時間只當提示，交給 runner 現場驗證（欄位性質見 `brands/_schema.yaml`）。
 - `_calibration_gaps` 非空 → 停下，列出缺的欄位請使用者補，**不要硬跑**（防 default 偷渡）。
 
 ### 2. 確認品牌頁 + 記下 lobby_url
@@ -57,7 +57,7 @@ description: 批次測試第三方電子遊戲平台的某個品牌。三個 mod
   `run-meta.json` 內 `"calibration": {"started_at":...,"ended_at":...,"seconds":...,"viewport":[W,H],"source":"measured"}`。
 
 ### 5. 🐤 canary 先行（切批前，編排層自己跑第一款）
-- 派批前，編排層先自己開**大廳第一款**（低籌碼 1 注）驗四件事：**遊戲錢包有錢**（餘額非 0）、**遊戲開啟方式**（新分頁或同頁 iframe）、**餘額讀法**（DOM 文字或 canvas 截圖判讀、在畫面哪個位置）、**delta 可驗**（下注成立、餘額實變）。
+- 派批前，編排層先自己開**大廳第一款**（用該款當下最低注、下 1 注）驗四件事：**遊戲錢包有錢**（餘額非 0）、**遊戲開啟方式**（新分頁或同頁 iframe）、**餘額讀法**（DOM 文字或 canvas 截圖判讀、在畫面哪個位置）、**下注成立可驗**（點下注後餘額先扣款，或遊戲內投注紀錄／注單多一筆，擇一）。
 - canary 失敗＝錢包 0 → 停下請使用者儲值/轉帳，**不派批**。其餘三項的觀察寫進派批 prompt，讓每個 batch-runner 起跑就有現場情報。
 - canary 產生的注單，post 對帳時會多出現在後台 → 列 `extra_in_bo` 並註明「canary」，不是漏帳。
 - 測完關閉 canary 遊戲分頁回大廳，再開始切批。
@@ -70,8 +70,8 @@ description: 批次測試第三方電子遊戲平台的某個品牌。三個 mod
 
 ### 6.5 收尾重試一輪（LOAD_FAIL / STUCK）
 - 全批跑完後，收集 status 為 `LOAD_FAIL` / `STUCK_RECOVERED`（未完成驗證）的款，**重試一次**（款數少編排層自跑、多就再派一小批）。
-- 重試成功 → 該款在 games.jsonl **補一行新紀錄**：新 `idx`（執行序＝檔內最大值＋1）、同 `list_idx`、status 用重測類（`PASS_ON_RETEST`）、**必填 `retest_of`＝原列 idx**，note 記「重試後成功」；不得用巢狀 `retest` 物件。統計與覆蓋率「同款取最後一次」（由 `retest_of` 決定；沒有 `retest_of` 的同款重複執行取 `idx` 最大那一行，一輪一行則逐輪取最後一行再取最差），餘額鏈全部列都算。仍失敗 → 維持原狀態，summary 註明「已重試 1 次」。欄位規格見 `docs/games-jsonl-schema.md`。
-- `BET_NOT_PLACED` **不自動重試**（多半是環境未開放下注、重試昂貴），summary 建議人工/開發確認即可。
+- 重試成功 → 該款在 games.jsonl **補一行新紀錄**：新 `idx`（執行序＝檔內最大值＋1）、同 `list_idx`、status 用重測類（`PASS_ON_RETEST`）、**必填 `retest_of`＝原列 idx**，note 記「重試後成功」；**重測類（`PASS_ON_RETEST` 等）屬通過類，new profile 必須帶齊 `bet_debited`、`bet_record_seen`（值可 null、至少一 true，見 `docs/games-jsonl-schema.md` 的 `bet_evidence`），重試時要重新觀測，不得沿用原列的值**；不得用巢狀 `retest` 物件。統計與覆蓋率「同款取最後一次」（由 `retest_of` 決定；沒有 `retest_of` 的同款重複執行取 `idx` 最大那一行，一輪一行則逐輪取最後一行再取最差），餘額鏈全部列都算。仍失敗 → 維持原狀態，summary 註明「已重試 1 次」。欄位規格見 `docs/games-jsonl-schema.md`。
+- `BET_NOT_PLACED`／`BET_UNCONFIRMED` **不自動重試**；若人工或之後決定重試 `BET_UNCONFIRMED`，**重試前必須先查遊戲內投注紀錄／後台注單**（那一注可能已成立，直接再下注會重複下注），已有紀錄就補觀測而非重下（多半是環境未開放下注、重試昂貴），summary 建議人工/開發確認即可。
 
 ### 7. 彙整報告（腳本產出，不手刻）
 - 🕒 先用 Bash `date '+%Y-%m-%d %H:%M:%S'` 把 **`ended_at`** 寫回 `run-meta.json`（qa-report 執行耗時的 fallback 來源）。
@@ -88,14 +88,15 @@ description: 批次測試第三方電子遊戲平台的某個品牌。三個 mod
   - 清單項一律以 **`idx` 欄**存清單序（`run_idx`／`lobby_idx` 不當別名；偵測到時原因文字會點名欄名）。
   - 真人等**不可列舉**型態：`full-game-list.json` 寫成不可列舉標記檔——`games` 缺或為空，並帶任一標記：`"source":"unenumerable"`、`"enumerable":false`、`"unenumerable":true`（例：`{"source":"unenumerable","note":"…","games":[]}`）；覆蓋以 post 對帳為準，腳本顯示「不可列舉（以對帳為準）」、不擋全綠、**不用停下來問人**（但一列測試紀錄都沒有仍非全綠）。沒有標記的空清單走上面的 `empty_list`。
   開跑時已指定範圍且實跑＝預定範圍 → 腳本直接放行並提示「依指定範圍只跑 M/N 款」，不用問。
-- 腳本輸出的 JSON（各 status 計數、PASS 總 delta）拿來回報使用者；🔴 明確標示「乾淨通過」數（腳本 JSON `clean_pass`；附條件通過 `conditional_pass`、非通過 `fail`、未知 `unknown` 另列，`all_green` 為 false 不得說全綠）= 有確認餘額變化的款數，**不是只 click 成功的款數**。既有 `run-meta.json` 其他欄不動。
+- 🔴 **兩版報告都產**：彙整完成後，依 `/qa-report` 流程**只派一次** `qa-report-writer`（`variant=full`，草擬一次 `qa-report-input.json` 並產完整版）；精簡版**不再派 writer**（兩次草擬會互相覆蓋同一份輸入檔），由編排層直接用同一份輸入跑 `uv run .claude/skills/qa-report/gen_qa_report.py "<report_dir>" --input "<report_dir>/qa-report-input.json" --reviewer "<reviewer>" --variant simple`（無 uv 用 `python3`）。兩版：完整版 `qa-report.html` 與精簡核對版 `qa-report-simple.html` 兩份都要有；單獨手動叫 `/qa-report` 且不指定版型時只產完整版。
+- 腳本輸出的 JSON（各 status 計數、PASS 總 delta）拿來回報使用者；🔴 明確標示「乾淨通過」數（腳本 JSON `clean_pass`；附條件通過 `conditional_pass`、非通過 `fail`、未知 `unknown` 另列，`all_green` 為 false 不得說全綠）＝ 下注成立（立即扣款或投注紀錄多一筆）且結算算術成立（`win` 讀不到時以推估標記）的款數，**不是只 click 成功的款數**。既有 `run-meta.json` 其他欄不動。
 
 ### run mode 驗收（Test 2）
 歷史驗收基準（含具體品牌/數值）見 `docs/acceptance-fixtures.md`——具體值屬歷史紀錄、非預設，勿當校準參數用。
 
 ---
 
-## Mode: `calibrate`（Step 7，已實作 — 半互動）
+## Mode: `calibrate`（半互動）
 
 **前提**：使用者已登入、已停在該品牌的**遊戲列表頁（大廳）**（同站停錯品牌時 AI 宣告後自行切換，同 run mode 規則），且**瀏覽器已滿版**（calibrate 只讀當下 viewport，run 時要一致，所以校準當下就要是日後跑批的滿版狀態）。**sample 遊戲由 AI 自行挑選進入**：預設挑**大廳第一款**，點開等載入完成；載入失敗（卡 loading 超過 ~60s）自動換下一款，並把換款原因記進 calib-meta。使用者不必自己開遊戲。
 **互動模式：半互動** —— AI 自動探測，但關鍵欄位（尤其 spin.xy、balance 讀法）截圖給使用者確認後才寫 yaml；探不到的進 `_calibration_gaps`，不用 default 偷渡。
@@ -130,7 +131,7 @@ description: 批次測試第三方電子遊戲平台的某個品牌。三個 mod
 ### calibrate mode 驗收（Test 1）
 歷史驗收基準見 `docs/acceptance-fixtures.md`——內含的座標是**當年那台機器的實測值，絕非預設座標**，勿拿來校準。
 
-## Mode: `post`（Step 6，已實作）
+## Mode: `post`
 
 對帳：把某次 run 的 `games.jsonl` 跟後台 bet-report 比對，產 `reconcile.md`。
 
@@ -153,7 +154,7 @@ description: 批次測試第三方電子遊戲平台的某個品牌。三個 mod
 ### 4. 回報
 - 帶出 reconciler 的結果（數字以 `reconcile-calc.json` 為準；`all_reconciled=false` 時列出 `blockers`，不得講成全對）：matched（含每筆**後台注單單號已釘回 games.jsonl 的 `bo_betid` 欄**，多輪用 `bo_betids`；不覆寫遊戲端 `betid`）/ missing_in_bo / extra_in_bo 數、金額是否平、「遊戲內 delta == 後台輸贏」是否逐筆吻合、**遊戲名確認覆蓋率**（詳情彈窗掃了幾筆/全部幾筆）、資料品質警告（後台是否可能沒抓全/疑延遲未回報）。
 - 🔴 **特別點出 missing_in_bo**：games.jsonl 標 PASS 卻在後台找不到的款，是最該人工查的（假 PASS 或後台未涵蓋）；但要區分「真缺」與「後台延遲未回報」（後者 poll 後仍無才算缺）。
-- 🔴 **自動重產最終報告**：bo_betid/bo_gamename 釘回後，重跑 `gen_run_artifacts.py`（run-summary/CSV 帶入注單號），並重產 qa-report（report_dir 裡既有哪個版型就重產哪個；預設 full+simple 都產），最後向使用者宣告最終版路徑（沿用 qa-report 完成宣告規則）。
+- 🔴 **自動重產最終報告**：bo_betid/bo_gamename 釘回後，重跑 `gen_run_artifacts.py`（run-summary/CSV 帶入注單號），並重產 qa-report（report_dir 裡既有哪個版型就重產哪個；預設 full+simple 都產，同樣 writer 只派一次、簡版重用同一份 `qa-report-input.json`），最後向使用者宣告最終版路徑（沿用 qa-report 完成宣告規則）。
 
 ### post mode 驗收（Test 3）
 歷史驗收基準見 `docs/acceptance-fixtures.md`。通則：`reconcile.md` 全數對上、或誠實標出差異與原因。
@@ -161,14 +162,11 @@ description: 批次測試第三方電子遊戲平台的某個品牌。三個 mod
 ---
 
 ## 鐵則（貫穿所有 mode）
-- 🔴 **驗餘額才能 PASS**：`delta==0`/讀不到/不確定一律不准 PASS。這條焊死在 `game-batch-runner` 裡，編排層也要在 summary 誠實呈現。delta 對所有遊戲類型通用（拉霸/crash/keno…）：未中＝−bet、中獎＝+淨額。
-- 🔴 **下注前先確認下注成立**：下注鈕點了≠成立（crash 要在倒數窗口、keno 要先選號）。確認鈕狀態變/有「已下注」提示/餘額已扣，才讀 delta；否則重點，連續失敗記 `BET_NOT_PLACED`，不可標 PASS。
-- 🔴 **投注額 > 20 一律先請示使用者**：預設用低籌碼（如 3）跑。要調高 BET 前先算單注金額，>20 就停下問使用者（crash「兩注面板」同回合兩注合計也要算）。**絕不點「全押/all-in」**（會押整個餘額）。
+**單一真源是 `CLAUDE.md`**（核心不變量：下注成立後派彩才能 PASS、滿版不 resize、卡住換新分頁、品牌站點無預設；注額規則；判準設計原則；測試產物歸位）。本節只列編排層額外要做的事：
+- 🔴 **編排層在 summary 誠實呈現**：不是乾淨通過的款（含 `BET_UNCONFIRMED`、`BET_NOT_PLACED`、`BAL_UNREADABLE`、`PASS_WITH_ANOMALY` 等）不得講成通過；保本局（games.jsonl 的 `win_equals_bet` 為 `true`）算乾淨通過；產生器 JSON 不單獨統計它，要標出時從 games.jsonl 讀。
+- 🔴 **spawn subagent 時傳 `report_dir` 絕對路徑**，並要求「所有截圖／中繼檔用該路徑為前綴」（截圖 `filename` 給完整路徑：一般 `report_dir/screenshots/`、對帳頁 `report_dir/backoffice/`、校準圖 `calib_dir/`）。
 - 🔴 **遊戲品牌錢包要先有錢**：第三方品牌常有獨立遊戲錢包，需先轉帳；餘額 0 就停下請使用者儲值（見 run 前提）。
 - 🔴 **注單單號（後台 `bo_betid`）是對帳的唯一可靠鍵**：前台常看不到注單單號，對帳時由 `backoffice-reconciler` 從後台擷取每筆注單號釘回 games.jsonl（`bo_betid`（多輪 `bo_betids`）/`bo_winlose`，不覆寫遊戲端 `betid`），並交叉驗證「遊戲內 delta == 後台輸贏」。
-- 🔴 **卡住換新分頁**（CLAUDE.md 鐵則）：60s 無回應 → 新 tab 從 `lobby_url` 重啟，標 `STUCK_RECOVERED`，不在原頁 debug。
-- 🔴 **滿版、不 resize**（CLAUDE.md 鐵則；`browser_resize` 已被 PreToolUse hook 硬擋）：viewport 一律「讀+比對」，不一致 fail-fast。跑前提醒使用者把視窗滿版且過程中別動。
-- 🔴 **測試產物一律歸位 `report_dir/`**（CLAUDE.md 鐵則；裸檔名截圖已被 hook 硬擋）：截圖 `filename` 給完整路徑（一般 `report_dir/screenshots/`、對帳頁 `report_dir/backoffice/`、校準圖 `calib_dir/`）。編排層 spawn subagent 時務必傳入 `report_dir` **絕對路徑**，並要求「所有截圖/中繼檔用該路徑為前綴」。
 
 ## 邊界
 本 Skill **不**負責跨站導航、登入、開後台、選後台篩選條件 —— 那是使用者跑前的責任；**品牌內選款/進入/退出遊戲、同站內品牌切換則由 AI 操作**（切品牌前先宣告），使用者建議停在品牌大廳。頁面對不上（還在登入頁/不是目標站點/後台當前頁/多站分不清目標）就 fail-fast 提示，不要替使用者跨站操作。**post mode 尤其要先提醒使用者手動開好後台 bet-report 並篩好條件。**

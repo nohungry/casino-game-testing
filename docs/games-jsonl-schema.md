@@ -80,7 +80,7 @@ run-summary「覆蓋率」：未寫 `planned_list_idx` 時＝清單內跑過的�
 ## null 規則
 沒量到的值一律填 `null`，**不填 0、不填空字串**。
 
-驗證器只檢查這些量測欄：`bet`、`delta`、`win`、`before_bal`、`after_bal`。選擇理由與判定：
+驗證器只檢查這些量測欄：`bet`、`delta`、`win`、`est_win`、`before_bal`、`immediate_bal`、`after_bal`（外加三個三態欄 `bet_debited`、`bet_record_seen`、`win_equals_bet`，見下節）。選擇理由與判定：
 - 型別必須是數字或 null；空字串＝**錯誤**；字串數字／布林＝**錯誤**（報告會靜默當成沒值）。
 - `bet`、`before_bal`、`after_bal` 為 0＝**警告**（下注額 0、餘額 0 幾乎不可能是真實量測）。
 - NaN／Infinity（`json` 會讀進來）不是數值：`null_vs_zero` 報錯，`pass_needs_measure` 視為沒有數值 delta。
@@ -89,6 +89,26 @@ run-summary「覆蓋率」：未寫 `planned_list_idx` 時＝清單內跑過的�
 - 通過類（`PASS` 與附條件通過）的列 `delta` 應是數字：個別列缺＝**警告**（部分型態如真人／捕魚以遊戲內紀錄為閘門）；
   **所有**通過類列都沒有數值 `delta`＝**錯誤**（整檔沒有任何餘額變化證據，防全 null 假通過）（`pass_needs_measure`）。
 - 警告不影響結果碼與全綠；錯誤才會。
+
+## 下注成立證據欄（debit-then-credit，判準本文在 CLAUDE.md）
+| 欄 | 型別 | 意義 |
+|---|---|---|
+| `immediate_bal` | 數字或 null | 點下注後、結算動畫前讀到的餘額；沒讀到填 null。 |
+| `bet_debited` | `true`／`false`／null | 證據 (a)：是否**觀測到**點下注後立即扣款（`immediate_bal ≈ before_bal − bet`）。`true`＝觀測到；`false`＝明確觀測到沒扣；`null`＝沒觀測到、沒去看或無法判斷。**不得用推測填 `true`**（結構化欄位只放觀測值）。 |
+| `bet_record_seen` | `true`／`false`／null | 證據 (b)：是否**觀測到**遊戲內投注紀錄或平台注單筆數多了一筆。`true`＝觀測到多一筆；`false`＝明確看了紀錄、沒多；`null`＝沒去看或看不清。 |
+| `win_equals_bet` | `true`／`false`／null | 觀測到的 `win` 是否等於 `bet`（保本局）。`win` 沒讀到填 null。保本局淨 `delta` 為 0 是合法的乾淨 `PASS`，用這欄標記而不是只寫 `note`。 |
+| `est_win` | 數字或 null | **推估**中獎值（`after_bal − before_bal + bet`），僅在 `win` 讀不到（`win` 為 null）時填；報告一律標「推估」。`win` 有觀測值時填 null。 |
+
+- 下注成立證據**二擇一**：`bet_debited == true` 或 `bet_record_seen == true`。兩者皆未觀測到 → 不得 `PASS`：
+  - 兩欄皆為 `false`（有正面證據沒下注：餘額沒動且紀錄沒多一筆）→ `BET_NOT_PLACED`；
+  - 其餘（任一為 `null` 且另一個不是 `true`）→ `BET_UNCONFIRMED`（下注未確認；非通過類，不是「未下注」）。
+- `win` 有觀測值：PASS 要求 `after_bal == before_bal − bet + win`（容差 0.01），對不上＝`PASS_WITH_ANOMALY`。
+- `win` 讀不到（null）：下注成立證據已有＋結算讀值穩定即乾淨 `PASS`；`win` 留 null、`win_equals_bet` 留 null，推算值寫 `est_win`（報告標「推估」）。`est_win` 是專用推估欄，不得回填 `win`，兩者不得同時有值。
+- 驗證器除檢查型別外（`bet_debited`／`bet_record_seen`／`win_equals_bet` 必須是布林或 null，字串「true」＝錯誤；`est_win`、`immediate_bal` 與 `before_bal` 同為數字或 null，空字串／字串數字／布林＝錯誤；填 0 不警告），另有兩條機械規則（**只在 new profile 計入錯誤**；legacy 只當提醒、不擋全綠）：
+  - `bet_evidence`：通過類列（含附條件通過）的 `bet_debited` 與 `bet_record_seen` **兩欄必填**（值可為 null，代表沒觀測），且**至少一個為 `true`**。new profile 下：缺任一欄（含兩欄皆缺、只寫一欄）、或兩欄都沒有 `true`（含兩欄皆 null）→ 錯誤；一 true 一缺欄也是錯誤（缺欄＝沒交代另一證據的觀測狀態）。legacy profile（舊資料沒有這些欄）：缺欄不評估、不報；兩欄都在但無 true 仍只當提醒。真人／捕魚等以遊戲內或平台紀錄為閘門的型態同樣適用：通常 `bet_record_seen` 為 `true`，`bet_debited` 照實填 `true`／`false`／`null`，不得省略欄位。非通過類列（`BET_UNCONFIRMED` 等）不受此規則管。
+  - `win_consistency`：`win_equals_bet` 為布林但與觀測的 `win`／`bet` 矛盾（容差 0.01）→ 錯誤；`win` 為 null 卻 `win_equals_bet` 非 null → 錯誤；`win` 與 `est_win` 同時非 null → 錯誤。
+  限制：驗證器只能擋「欄位彼此矛盾」，擋不住「欄位本身是推測填的」（觀測真偽仍靠截圖與後台對帳）。
+- 真人／捕魚等以遊戲內或平台紀錄為閘門的型態，通過列 `delta` 可為 null 的既有規則（見「null 規則」）照舊。
 
 ## 統計口徑（四支工具一致）
 先套 `retest_of` 取代（`effective_rows`），再**逐款以最後一行為準**分級（`report_common.game_grades`／`summarize_games`；款的判定見最後一節的「同款」）：
@@ -101,9 +121,10 @@ run-summary「覆蓋率」：未寫 `planned_list_idx` 時＝清單內跑過的�
 
 ## 欄位清單
 <!-- fields:begin -->
-- 必填：`idx`、`name`、`status`、`rounds`（一款一行）或 `round`（一輪一行）
+- 必填：`idx`、`name`、`status`、`rounds`（一款一行）或 `round`（一輪一行）；通過類列在 new profile 下 `bet_debited`、`bet_record_seen` 也必填（值可 null，至少一 true，見 bet_evidence）
 - 建議：`list_idx`、`code`、`gid`
-- 量測：`bet`、`delta`、`win`、`before_bal`、`after_bal`
+- 量測：`bet`、`delta`、`win`、`est_win`、`before_bal`、`immediate_bal`、`after_bal`
+- 下注成立證據（三態布林或 null）：`bet_debited`、`bet_record_seen`、`win_equals_bet`；推估：`est_win`
 - 時間：`before_read_time`、`spin_time`、`after_read_time`
 - 注單號／局號：`betid`、`ingame_betid`、`ingame_bet_id`、`round_id`、`ingame_round_id`、`bo_betid`、`bo_betids`
 - 重測：`retest_of`（禁用：`retest`）
@@ -136,6 +157,8 @@ runner 文件 `.claude/agents/game-batch-runner.md` 的 status 清單區塊必�
 | `alias_conflict` | `betid` 與別名、`round_id` 與別名同列不同值 |
 | `null_vs_zero` | 見「null 規則」 |
 | `pass_needs_measure` | 通過類列 `delta` 應是數字（個別缺＝警告；全缺＝錯誤） |
+| `bet_evidence` | 通過類列兩證據欄皆存在且無 `true`＝錯誤（缺欄不報） |
+| `win_consistency` | `win_equals_bet` 與 `win`／`bet` 矛盾、`win` 為 null 而 `win_equals_bet` 非 null、`win` 與 `est_win` 並存＝錯誤 |
 
 legacy 時不評估 `required_fields`、`row_shape`、`shape_mix`（舊資料沒有這些欄），其餘當提醒。
 

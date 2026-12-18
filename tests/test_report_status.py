@@ -21,13 +21,20 @@ sys.path.insert(0, QA)
 import report_common as rc  # noqa: E402
 
 
+ABSENT = object()
+
+
 def row(idx, status="PASS", **kw):
     """合成一列：餘額鏈每款扣 10。"""
     base = 1000.0 - 10 * (idx if isinstance(idx, int) else 0)
     g = {"idx": idx, "code": f"C{idx}", "name": f"Game{idx}", "status": status,
          "before_bal": base, "after_bal": base - 10, "delta": -10.0, "bet": 10.0, "win": 0.0,
          "spin_time": "2026-01-01 00:00:00", "note": ""}
+    if isinstance(status, str) and status.startswith("PASS"):    # new 規則：通過類列兩個證據欄必填（預設＝觀測到扣款、沒看紀錄）
+        g.update(bet_debited=True, bet_record_seen=None)
     g.update(kw)
+    for k in [k for k, v in g.items() if v is ABSENT]:    # kw 傳 ABSENT＝該欄整個不寫（測缺欄用）
+        del g[k]
     return g
 
 
@@ -93,9 +100,16 @@ class ClassifyStatus(unittest.TestCase):
             self.assertEqual(rc.classify_status(s), rc.CONDITIONAL_PASS, s)
         for s in ("PASS_BET_NOT_MINIMUM", "PASS_MANUAL_RETEST", "PASS_UNSETTLED"):
             self.assertEqual(rc.classify_status(s), rc.CONDITIONAL_PASS, s)
-        for s in ("LOAD_FAIL", "SPIN_NO_DELTA", "BET_NOT_PLACED", "FAIL", "DRY_RUN", "LAUNCH_OK",
+        for s in ("LOAD_FAIL", "SPIN_NO_DELTA", "BET_NOT_PLACED", "BET_UNCONFIRMED", "FAIL", "DRY_RUN", "LAUNCH_OK",
                   "STUCK_RECOVERED"):
             self.assertEqual(rc.classify_status(s), rc.FAIL, s)
+
+    def test_bet_unconfirmed_is_non_pass_and_not_reconciler_source(self):
+        # 必紅：下注未確認不是通過類（不進對帳來源 A）、也不是未知；必綠：它進非通過
+        self.assertEqual(rc.classify_status("BET_UNCONFIRMED"), rc.FAIL)
+        self.assertFalse(rc.is_passing_family("BET_UNCONFIRMED"))
+        self.assertIn("BET_UNCONFIRMED", rc.FAIL_STATUSES)
+        self.assertNotIn("BET_UNCONFIRMED", rc.CONDITIONAL_PASS_STATUSES)
 
     def test_unknown_never_counts_as_pass(self):
         # 必紅樣本：舊邏輯 startswith("PASS") 會把這些全當通過
@@ -333,6 +347,84 @@ class GeneratorsStatus(unittest.TestCase):
         self.assertTrue(rc.is_passing_family("PASS_WITH_ANOMALY"))
         for s in ("LOAD_FAIL", "PASS（整句中文）；後台未結算", None):
             self.assertFalse(rc.is_passing_family(s), repr(s))
+
+
+def jl(p):
+    return json.loads(p.stdout.strip().splitlines()[-1])
+
+
+class BetEvidenceRuns(unittest.TestCase):
+    """合成 run：下注成立證據二擇一、win 讀不到的推估（D1）。"""
+
+    def _gen(self, rows, new_profile=False):
+        if new_profile:   # new 規則全綠需要列形標記、list_idx、run-meta（schema_version=2）與清單才算覆蓋
+            for g in rows:
+                g["list_idx"], g["rounds"] = g["idx"], 1
+        r = Run(rows)
+        self.addCleanup(r.close)
+        if new_profile:
+            _write(os.path.join(r.rd, "run-meta.json"), json.dumps({"schema_version": 2}))
+            _write(os.path.join(r.rd, "full-game-list.json"),
+                   json.dumps([{"idx": g["idx"], "name": g["name"]} for g in rows]))
+        p, html = r.qa()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return jl(p), html
+
+    def test_record_seen_without_immediate_debit_is_clean_pass(self):
+        # (i) 立即扣款看不到（null）但紀錄多一筆 → 乾淨 PASS、全綠
+        rows = [row(1, bet_debited=True, bet_record_seen=None),
+                row(2, bet_debited=None, bet_record_seen=True)]
+        j, _ = self._gen(rows)
+        self.assertTrue(j["all_green"], j)
+        self.assertEqual(j["pass"], 2)
+
+    def test_both_evidence_missing_is_unconfirmed_not_all_green(self):
+        # (ii-a) 兩者皆未觀測：status 必須是 BET_UNCONFIRMED（非通過），整批不全綠
+        rows = [row(1, bet_debited=True), row(2, "BET_UNCONFIRMED", bet_debited=None, bet_record_seen=None)]
+        j, html = self._gen(rows)
+        self.assertFalse(j["all_green"], j)
+        self.assertEqual(j["pass"], 1)
+        self.assertEqual(j["fail"], 1)
+        self.assertIn("BET_UNCONFIRMED", html)
+
+    def test_pass_with_both_evidence_false_is_blocked_in_new_profile(self):
+        # (ii-b) 有鑑別力：status=PASS 但兩欄皆 false（或 false／null）→ new profile 驗證器擋下，不得全綠
+        for bad in ((False, False), (False, None), (None, None)):
+            rows = [row(1, bet_debited=True, bet_record_seen=None),
+                    row(2, bet_debited=bad[0], bet_record_seen=bad[1])]
+            j, html = self._gen(rows, new_profile=True)
+            self.assertFalse(j["all_green"], (bad, j))
+            self.assertGreaterEqual(j["schema_errors"], 1, bad)
+            self.assertIn("bet_evidence", html)
+        # 必綠對照（同批、同 profile）：兩欄一 true 一 null／一 true 一 false → 可全綠
+        for ok in ((True, None), (None, True), (True, False), (False, True)):
+            rows = [row(1, bet_debited=True, bet_record_seen=None), row(2, bet_debited=ok[0], bet_record_seen=ok[1])]
+            j, _ = self._gen(rows, new_profile=True)
+            self.assertTrue(j["all_green"], (ok, j))
+            self.assertEqual(j["schema_errors"], 0, ok)
+        # legacy（無 run-meta）同樣資料不擋（舊資料與舊規則相容）
+        j, _ = self._gen([row(1, bet_debited=False, bet_record_seen=False)])
+        self.assertTrue(j["all_green"], j)
+
+    def test_new_profile_win_null_negative_est_win_with_evidence_is_clean_pass(self):
+        # 守住使用者否決的代決：win=null、est_win 為負、兩證據欄齊且有 true → 乾淨 PASS 全綠（不得被降級或要求補 win）
+        rows = [row(1, bet_debited=True, bet_record_seen=None, win=None, est_win=-3.0, win_equals_bet=None)]
+        j, _ = self._gen(rows, new_profile=True)
+        self.assertTrue(j["all_green"], j)
+        self.assertEqual(j.get("schema_profile"), "new")
+
+    def test_win_null_estimated_pass_is_green_and_report_marks_estimate(self):
+        # (iii) win 讀不到：乾淨 PASS、全綠；est_win 顯示且標「推估」；沒推估的列不出現該字樣
+        rows = [row(1, bet_debited=True, win=None, est_win=0.0, win_equals_bet=None)]
+        j, html = self._gen(rows)
+        self.assertTrue(j["all_green"], j)
+        self.assertIn('class="est"', html)
+        self.assertIn("推估", html)
+        j0, html0 = self._gen([row(1, bet_debited=True)])
+        self.assertNotIn('class="est"', html0)
+        # 觀測到 win 時不得被 est_win 蓋掉顯示
+        j1, html1 = self._gen([row(1, bet_debited=True, win=5.0, est_win=99.0)])
+        self.assertNotIn("99.00", html1)
 
 
 if __name__ == "__main__":

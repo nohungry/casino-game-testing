@@ -1,6 +1,8 @@
 # brands/_template.yaml  —  空白填空骨架（calibrate 模式複製此檔去填值）
-# 每欄意義/型別/合法值見 brands/_schema.yaml。填不出來的欄位寫進 _calibration_gaps，
-# 禁止用 default 偷渡（65 款翻車根因）。
+# 每欄意義、型別、合法值與「可快取／只當提示」性質見 brands/_schema.yaml。
+# 填不出來的欄位寫進 _calibration_gaps，禁止用猜測值偷渡。
+# 本檔產出的 brands/<brand>.yaml 是本機快取（gitignore）；座標、注額、等待時間類只當提示，run 時現場驗證。
+# 骨架之外的品牌特殊結構寫成 _ 開頭的自由註記欄（如 _notes），不要改動骨架欄位。
 
 schema_version: 1
 brand:                  # 小寫 slug，= 檔名
@@ -12,16 +14,16 @@ launch:
   use_nth:
   click_timeout_ms:
 
-load_timeout_ms:
-post_load_settle_ms:
+load_timeout_ms:        # 只當提示
+post_load_settle_ms:    # 只當提示
 
-intro:
+intro:                  # 只當提示
   clicks:
   click_xy:             # [x, y]
   interval_ms:
 
-spin:
-  xy:                   # [x, y]  ← 最關鍵
+spin:                   # 只當提示（viewport 為比對基準）
+  xy:                   # [x, y]  ← 最關鍵；點前現場驗證命中
   settle_ms:
   viewport:             # [w, h]  ← 校準 xy 時的 viewport，必填
 
@@ -30,7 +32,7 @@ balance:
   text_pattern:         # regex，capture group 1 = 金額
   retry_reads:
 
-bet:
+bet:                    # 只當提示；注額以現場最低注為準
   default:
   unit:
   step:
@@ -46,7 +48,7 @@ oops:
 exit:
   parent_trigger:
   modal_confirm:        # 無確認彈窗則 null
-  wait_after_ms:
+  wait_after_ms:        # 只當提示
 
 batch:
   size:
@@ -54,3 +56,6 @@ batch:
 
 # calibrate 探不到的欄位列在這，請使用者人工確認後補上；非空代表此 yaml 尚未可用於 run。
 _calibration_gaps: []
+
+# 自由註記（_ 開頭，runner 當情報不當權威）：
+# _notes:
