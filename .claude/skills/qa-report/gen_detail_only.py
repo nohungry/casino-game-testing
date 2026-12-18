@@ -4,7 +4,8 @@
 import argparse, html, json, os, sys
 
 from report_common import (CLEAN_PASS, CONDITIONAL_PASS, FAIL, UNKNOWN, betid_str, classify_status, idx_sort_key,
-                           load_games_ex, num, status_warnings_html, summarize_games, ambiguity_note, nonclean_note)
+                           load_games_ex, num, status_warnings_html, summarize_games, ambiguity_note, nonclean_note,
+                           coverage_check, final_all_green, gate_html, load_game_list_ex, load_run_meta)
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts"))
 import validate_games_jsonl as vg
@@ -39,19 +40,19 @@ games = sorted(games, key=idx_sort_key)   # idx 為 null/缺欄的列排最後
 vres = vg.safe_validate(rd)                           # 格式驗證（同 gen_qa_report 規則）
 summ = summarize_games(games, bad_lines)              # 同款取最後一次、逐款取最差分級（狀態分級唯一定義處：report_common）；明細仍列全部列
 rt_info = {"superseded": summ["superseded"]}
-all_green = summ["all_green"] and not vg.blocks_green(vres)
+# 站點/品牌/帳號一律「從資料帶入」，腳本本身不寫死任何具體值（站點無預設、帳號無預設）。
+meta = load_run_meta(os.path.join(rd, "run-meta.json"))   # 壞檔／非 object → {}（驗證器已判致命）
+try:
+    glist_raw, unenum = load_game_list_ex(os.path.join(rd, "full-game-list.json"))
+    glist = glist_raw or []
+except ValueError as e:
+    sys.exit(f"ERROR: {e}")
+cov = coverage_check(games, glist_raw, meta, vres.get("profile"), unenum)
+all_green = final_all_green(summ, vg.blocks_green(vres), cov)   # 與 gen_qa_report／gen_run_artifacts 同一判定
 _GREY = '<div style="background:#F0F1F3;border:1px solid #D3D6DB;border-left:4px solid #8A919B;color:#4a5058;padding:8px 14px;margin:10px 0;border-radius:4px;font-size:13px">'
 amb_html = "".join(_GREY + esc(t) + "</div>" for t in (nonclean_note(summ), ambiguity_note(summ)) if t)
 out = a.out or os.path.join(rd, "detail-only.html")
 
-# 站點/品牌/帳號一律「從資料帶入」，腳本本身不寫死任何具體值（站點無預設、帳號無預設）。
-meta = {}
-_mp = os.path.join(rd, "run-meta.json")
-if os.path.exists(_mp):
-    try:
-        meta = json.load(open(_mp, encoding="utf-8")) or {}
-    except Exception:
-        meta = {}
 if a.subtitle is not None:
     subtitle = a.subtitle
 else:
@@ -135,6 +136,7 @@ tbody tr:nth-child(even){{background:#f7f9fb}}
 <h1>{esc(a.title)}{('　·　' + esc(subtitle)) if subtitle else ''}</h1>
 <div class="sub">逐款下注前後餘額、後台輸贏、SPIN 時間與後台注單號，順序同 idx；可對照後台投注報表逐筆核對。多注單以換行分隔。</div>
 <div class="kpi">
+  <span>覆蓋率 <b>{esc(cov['text'])}</b></span>
   <span>總款數 <b>{summ['games']}</b> · 總列數 <b>{len(games)}</b>{(' · ' + str(rt_info['superseded']) + ' 列被重測取代，統計同款取最後一次') if rt_info['superseded'] else ''}</span>
   <span>乾淨通過 <b>{n_pass}</b></span>
   <span>附條件通過 <b>{summ[CONDITIONAL_PASS]}</b></span>
@@ -143,7 +145,7 @@ tbody tr:nth-child(even){{background:#f7f9fb}}
   <span>投注額合計 <b>{n_bet:,.2f}</b></span>
   <span>後台輸贏合計 <b class="{ 'pos' if n_wl>0 else 'neg' }">{signed(round(n_wl,2))}</b></span>
 </div>
-{vg.banner_html(vres)}{amb_html}{status_warnings_html(summ, bad_lines)}
+{vg.banner_html(vres)}{gate_html(cov)}{amb_html}{status_warnings_html(summ, bad_lines)}
 <table><thead><tr>
 <th class="n">編號</th><th class="n">代碼</th><th>遊戲名</th><th class="n">投注</th>
 <th class="n">進入前</th><th class="n">進入後</th><th class="n">delta</th><th class="n">後台輸贏</th>
@@ -157,6 +159,7 @@ with open(out, "w", encoding="utf-8") as f:
     f.write(doc)
 print(json.dumps({"out": out, "rows": len(games), "games": summ["games"], "pass": n_pass,
                   "conditional_pass": summ[CONDITIONAL_PASS], "fail": summ[FAIL],
-                  "unknown": summ[UNKNOWN], "all_green": all_green, "schema_profile": vres["profile"], "schema_rc": vres["rc"],
+                  "unknown": summ[UNKNOWN], "all_green": all_green, "coverage": cov["text"], "coverage_blocks": cov["blocks"], "coverage_reasons": cov["reasons"], "coverage_reason_codes": cov["reason_codes"],
+                  "bad_idx_rows": cov["bad_idx_rows"], "schema_profile": vres["profile"], "schema_rc": vres["rc"],
                   "schema_errors": vres["error_count"], "superseded_rows": rt_info["superseded"], "bad_lines": bad_lines,
                   "bet_total": round(n_bet, 2), "wl_total": round(n_wl, 2)}, ensure_ascii=False))

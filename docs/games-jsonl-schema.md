@@ -6,10 +6,34 @@
 
 ## 規則版本（schema_version）
 - `run-meta.json` 的 `schema_version`（整數）決定驗證器用哪套規則：**>=2 → new**（錯誤計入、報告頂端亮紅且不算全綠）；
-  **缺欄或 1 → legacy**（同樣檢查只當提醒，輸出明示「以舊版規則檢查」，不影響全綠判定）。
+  **缺欄或 `schema_version=1` → legacy**（同樣檢查只當提醒，輸出明示「以舊版規則檢查」，不影響全綠判定）。
 - `run-meta.json` 存在但壞掉、或 `schema_version` 是怪值（非整數、<1）＝致命，不會靜默降為 legacy。
 - 目前版本：**2**。run mode 建 `run-meta.json` 時一律寫 `"schema_version": 2`。
 - 舊 run 不回填；新規則沒有真實資料驗過，只靠合成樣本測試（見 `tests/test_games_schema.py`）。
+
+## run-meta 欄位（覆蓋判定用，PR-C2）
+`run-meta.json` 除 `schema_version` 外，下列欄位由 SKILL 編排層寫入，`report_common.coverage_check` 讀取（三支產生器共用）。
+| 欄 | 型別 | 說明 |
+|---|---|---|
+| `schema_version` | 整數 | 見上節；決定 new／legacy（缺欄與 `schema_version=1` 都屬 legacy）。**legacy 不擋全綠，覆蓋只提示**（用款數比：「清單 N 款只跑 M 款」；無清單提示「覆蓋率未知」）。 |
+| `planned_list_idx` | 非空整數 list | **預定要跑的清單序**（使用者指定，或依使用者指令由 AI 挑出）：指定範圍（1 款、抽樣、`--range`、`--resume-from`；`--resume-from K` ＝K 到清單尾）所含的 `list_idx`，或 AI 自挑款時「挑完、開跑前」寫入的清單序。換款時**只能追加、不能刪除**（原款須留失敗列）。**必須是 `full-game-list.json` idx 的子集**，否則擋綠。未指定範圍就**不寫**（預期＝全清單）；不可列舉清單不需要寫。canary 不寫進 games.jsonl，不算 planned。 |
+| `planned_source` | 字串 | 使用者指令原文（只用於報告提示，不參與判定）；有 `planned_list_idx` 卻缺或為空時只提示、不擋。 |
+| `partial_confirmed` | object | 測試人員確認：`missing_list_idx`（整數 list，**須與實際缺款完全相同**；對缺款、預期範圍內 0 款、有列缺 `list_idx` 都適用）、`no_list: true`（確認本次無清單）、`list_unusable`（字串，**值須等於當前原因碼** `"empty_list"` 或 `"list_idx_bad"`，確認清單不可用）；`note` 為說明。對不上＝未確認。 |
+
+覆蓋判定（new）：清單項的 `idx` 必須是互不重複的整數；缺、壞（小數、布林、非數字）或重複→擋綠並指出是哪些項，須 `list_unusable:"list_idx_bad"` 確認才放行（legacy 只提示）。空清單檔（`[]`／`{"games":[]}`，且無不可列舉標記）＝形狀錯，擋綠；`no_list` 不適用，須 `partial_confirmed.list_unusable` 確認（legacy 只提示）。已跑集合＝games 列的 `list_idx`（任何狀態都算跑過，不看 status）；預期集合＝`planned_list_idx`，無則＝清單全部 idx；
+缺款＝預期−已跑。缺款為空→放行（有 planned 且小於清單時提示「依指定範圍只跑 M/N 款」）；缺款非空→只有 `partial_confirmed.missing_list_idx` 與缺款集合完全相同才放行
+（提示「測試人員確認本次只跑 M/N 款」；有缺 `list_idx` 的列、預期範圍內實跑 0 款也一樣，確認吻合就放行），否則擋綠，原因「清單 N 款只跑 M 款，缺 list_idx …」。清單外的款只提示、不算覆蓋；缺 `list_idx` 的列無法歸位、不算覆蓋。
+無清單檔→擋綠「覆蓋率未知（無清單）」，`partial_confirmed.no_list: true` 才放行。上列欄位形狀錯（new）→擋綠並說明。
+`full-game-list.json` 可為頂層 list 或 `{"games":[…]}`；檔案存在但 JSON 壞／形狀不對＝產生器非零退出，不當作沒清單。
+**不可列舉清單**：頂層是 object、`games` 缺或為空 list、且帶任一標記（`source` 必須**完全等於小寫** `"unenumerable"`，大小寫或空白不同不算；`"source":"unenumerable"`、`"enumerable":false`、`"unenumerable":true`）的標記檔（真人等無法列出遊戲的型態；例 `{"source":"unenumerable","note":"…","games":[]}`）→ 覆蓋率顯示「不可列舉（以對帳為準）」，**不分 new／legacy 都不擋全綠、不需 `partial_confirmed`**；但 games 有效列數為 0 時判非全綠（原因「不可列舉清單且無任何測試紀錄」）。`games` 非空時有標記也照一般清單處理。沒有標記的空清單＝形狀錯；object 既無 `games` 也無標記＝形狀錯、非零退出。**例外**：不可列舉時 run-meta 的 `planned_list_idx`／`partial_confirmed` 形狀錯只提示、不擋全綠（沒有清單可比對，這些欄位不參與判定）。
+覆蓋率顯示字樣（run-summary「覆蓋率」與 qa 報告 KPI 一致，「總款數」在無法得知時也用同一字樣）：
+- `X/N`：清單內跑過 X 款／清單 N 款（未寫 `planned_list_idx`）；
+- `指定範圍 M/K；清單內跑過 X/N`：有 `planned_list_idx` 時；
+- `未知（無清單）`（沒有清單檔）、`未知（空清單）`（清單檔存在但 0 項）、`未知（清單 idx 有誤）`（清單項 idx 缺／壞／重複，legacy 同樣顯示但只提示）、`不可列舉（以對帳為準）`（不可列舉標記檔）。
+清單項必須用 `idx` 欄存清單序（`run_idx`／`lobby_idx` 不當別名；缺 `idx` 時 new 擋綠並提示偵測到的欄名）。清單 `idx` 接受整數或純數字字串（如 `"3"`）；games 列的 `list_idx` 必須是整數（字串不算、視為缺）。
+`partial_confirmed` 放行還要求預期範圍內實跑至少 1 款（有 `planned_list_idx` 看指定範圍內，沒有看清單內），否則擋綠。
+run-summary「覆蓋率」：未寫 `planned_list_idx` 時＝清單內跑過的款／清單款（X/N）；有 `planned_list_idx` 時分開顯示「指定範圍 M/K；清單內跑過 X/N」（M＝預期範圍內跑過、K＝預期款數、X＝清單內跑過、N＝清單款數；實跑超出指定範圍的款另以提示列出）。無清單時顯示「未知（無清單）」。qa 報告另保留「通過類款數」（乾淨＋附條件通過）。
+另：`idx` 不是整數的列（null、小數、布林、字串、缺欄）不進餘額鏈、報告註明列數，且**不分 profile 一律不算全綠**。
 
 ## 編號
 | 欄 | 意義 |
@@ -128,3 +152,13 @@ legacy 時不評估 `required_fields`、`row_shape`、`shape_mix`（舊資料沒
 - 重測類 status 集合：`PASS_ON_RETEST`、`PASS_MANUAL_RETEST`。
 - `list_idx` 在 new 為警告而非必填。
 - 0 值只對 `bet`／`before_bal`／`after_bal`（以及特定 status 下的 `delta`／`win`）警告，且不影響結果碼。
+
+**沒有可用清單時的 planned 比對**：無清單、空清單、清單 idx 有誤這三種情況下，若有 `planned_list_idx`，仍以 `缺款 = planned − 已跑 list_idx` 比對（planned 本身是整數集合，不需要清單）；缺款非空時另加一條 confirmable 原因（`missing`／`zero_ran`／`unplaced_rows`），須 `missing_list_idx` 吻合才放行，清單那條仍要 `no_list`／`list_unusable` 確認，兩條各自確認、都過才全綠。覆蓋文字附「；指定範圍 M/K」。清單不可用時無法判斷 planned 是否為清單子集，**不檢查**。`list_idx_bad` 原因文字附「清單有效 idx N 項、其中已跑 X 項」。不可列舉清單不參與（planned 不參與判定）。
+
+## 擋綠原因分類（`coverage_check` 的 `reason_codes`）
+`coverage_check` 回傳 `reasons`（字串 list）與一一對應的 `reason_codes`（`{code, kind, text}`；三支產生器 JSON 輸出 `coverage_reason_codes`）。`kind` 只有兩種，且**放行與 kind 完全一致**：`confirmable` 的原因，確認欄位寫對就一定放行；`data_fix` 的原因，寫任何確認都不能放行（有測試守住）。
+- `confirmable`（SKILL 編排層停下來問測試人員）：
+  - `missing`（有缺款）、`zero_ran`（預期範圍內實跑 0 款）、`unplaced_rows`（有列缺 `list_idx`）→ `partial_confirmed.missing_list_idx` ＝實際缺款；已寫但對不上＝未確認、要重問；
+  - `no_list`（無清單檔）→ `partial_confirmed.no_list: true`；
+  - `empty_list`（空清單檔）、`list_idx_bad`（清單項 idx 缺／壞／重複，含只有 `run_idx`／`lobby_idx`）→ `partial_confirmed.list_unusable` ＝當前原因碼；放行後提示「測試人員確認清單不可用：…」，覆蓋文字維持「未知（空清單）」／「未知（清單 idx 有誤）」；有 planned 時附「；指定範圍 M/K」後綴。
+- `data_fix`（需修正資料，不問人、不寫確認欄位）：`planned_not_subset`、`planned_shape`、`partial_confirmed_shape`（含 `list_unusable` 不是字串）、`bad_idx_rows`（games 有 `idx` 非整數的列；不分 profile、含不可列舉都加）、`unenumerable_no_rows`。

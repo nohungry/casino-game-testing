@@ -27,7 +27,7 @@ description: 把一次 run 的測試結果產成「QA Manager 視角」的單檔
    - 🔴 **明確向測試人員宣告「報告已產生完畢」**：逐份列出產出的**絕對路徑**，並註明「單檔、可離線用瀏覽器直接開」。產兩版就兩份路徑都列。**不自動複製到 repo 外**（如 Windows Downloads）——使用者開口要求時才複製。
    - 關鍵數字（總款數 / 乾淨通過 / 附條件通過 / 異常款 / 餘額鏈斷點 / 截圖數 / 淨 delta）—— 以腳本輸出為準。
    - 資料品質提醒（例：此 run 無 `spin_time`/`win` → 明細表該兩欄空白屬正常）。
-   - 🔴 腳本輸出 JSON 的 `pass` **只算乾淨通過**；另有 `conditional_pass`、`fail`、`unknown`、`all_green`、`bad_lines`。`all_green` 為 false（附條件通過／非通過／未知／壞行任一不為 0）時不得回報成全綠；未知狀態與壞行報告內會亮紅。
+   - 🔴 腳本輸出 JSON 的 `pass` **只算乾淨通過**；另有 `conditional_pass`、`fail`、`unknown`、`all_green`、`bad_lines`。`all_green` 為 false（附條件通過／非通過／未知／壞行任一不為 0，或覆蓋不足／有 idx 非整數的列；JSON 另有 `coverage`、`coverage_reasons`）時不得回報成全綠；敘述若與判定矛盾（非全綠卻寫全綠、或寫「無假 PASS」），報告頂端會亮紅警示；未知狀態與壞行報告內會亮紅。
    - 若有非乾淨通過款或餘額鏈斷點，**特別點出**，並說明已在報告 verdict／建議中標示。
 
 ## 產出內容

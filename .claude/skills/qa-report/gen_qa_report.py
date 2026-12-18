@@ -16,7 +16,9 @@ import argparse, json, os, re, sys
 from report_common import (CLEAN_PASS, CONDITIONAL_PASS, CONDITIONAL_PASS_STATUSES, FAIL, MINUS, UNKNOWN, betid_origin,
                            betid_str, bo_wl_of, classify_status, esc, idx_sort_key,
                            is_int, is_passing_family, load_games_ex, money, norm_name, num, signed,
-                           status_warnings_html, summarize_games, ambiguity_note, nonclean_note)
+                           status_warnings_html, summarize_games, ambiguity_note, nonclean_note,
+                           coverage_check, final_all_green, gate_html, load_game_list_ex, load_run_meta, lkey,
+                           narrative_conflicts, narrative_conflicts_html)
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts"))
 import validate_games_jsonl as vg  # noqa: E402
@@ -73,15 +75,6 @@ def fmt_dur(sec):
     return f"{s}s"
 
 
-def _lkey(v):
-    """清單 idx／list_idx 的查表鍵：整數或純數字字串 → int；其餘 None（型別不一致不致查不到）。"""
-    if is_int(v):
-        return v
-    if isinstance(v, str) and v.strip().isdigit():
-        return int(v.strip())
-    return None
-
-
 def code_of(g, glist_by_idx, rejects=None):
     """代碼欄：該列自己的 code 優先；否則查 full-game-list（list_idx 優先，無 list_idx 才用 idx）。
 
@@ -92,7 +85,7 @@ def code_of(g, glist_by_idx, rejects=None):
     """
     if g.get("code") not in (None, ""):
         return str(g["code"])
-    key = _lkey(g["list_idx"]) if g.get("list_idx") is not None else _lkey(g.get("idx"))
+    key = lkey(g["list_idx"]) if g.get("list_idx") is not None else lkey(g.get("idx"))
     e = glist_by_idx.get(key) if key is not None else None
     if e and e.get("code"):
         ln, gn = norm_name(e.get("name")), norm_name(g.get("name"))
@@ -265,10 +258,14 @@ def main():
     summ = summarize_games(games, bad_lines)  # 統計／覆蓋率：同款取最後一次（retest_of 鏈）、逐款取最差分級；餘額鏈與明細用全部列
     eff = summ["eff"]
     rt_info = {"superseded": summ["superseded"]}
-    meta = load_json(os.path.join(rd, "run-meta.json"), {}) or {}
-    glist_raw = load_json(os.path.join(rd, "full-game-list.json"), {}) or {}
-    glist = (glist_raw.get("games") if isinstance(glist_raw, dict) else glist_raw) or []
-    glist_by_idx = {_lkey(g.get("idx")): g for g in glist if isinstance(g, dict) and _lkey(g.get("idx")) is not None}
+    meta = load_run_meta(os.path.join(rd, "run-meta.json"))   # 壞檔／非 object → {}（驗證器已判致命）
+    try:
+        glist_raw, unenum = load_game_list_ex(os.path.join(rd, "full-game-list.json"))
+        glist = glist_raw or []
+    except ValueError as e:
+        sys.exit(f"ERROR: {e}")
+    glist_by_idx = {lkey(g.get("idx")): g for g in glist if lkey(g.get("idx")) is not None}
+    covg = coverage_check(games, glist_raw, meta, vres.get("profile"), unenum)
     if a.input is None:
         nar = {}
     else:
@@ -321,7 +318,8 @@ def main():
     nfail = summ[FAIL]
     nunk = summ[UNKNOWN]
     abnormal = nfail + nunk            # 異常＝非通過＋未知；附條件通過另列、不算異常
-    all_green = summ["all_green"] and not vg.blocks_green(vres)   # 格式驗證 new 有錯／致命 → 不算全綠
+    all_green = final_all_green(summ, vg.blocks_green(vres), covg)   # 狀態全綠 ∧ 驗證器不擋 ∧ 覆蓋不擋 ∧ 無非整數 idx
+    narr_conflicts = narrative_conflicts(nar, all_green)             # N3：敘述與判定矛盾→頂端紅警示（不影響 all_green）
     code_rejects = {}
     for g in games:
         code_of(g, glist_by_idx, code_rejects)
@@ -340,7 +338,8 @@ def main():
         extra_html += ('<div style="background:#F0F1F3;border:1px solid #D3D6DB;border-left:4px solid #8A919B;color:#4a5058;padding:8px 14px;margin:10px 0;border-radius:4px;font-size:13px">' + esc(nonclean_note(summ)) + '</div>')
     if ambiguity_note(summ):
         extra_html += ('<div style="background:#F0F1F3;border:1px solid #D3D6DB;border-left:4px solid #8A919B;color:#4a5058;padding:8px 14px;margin:10px 0;border-radius:4px;font-size:13px">' + esc(ambiguity_note(summ)) + '</div>')
-    warn_html = vg.banner_html(vres) + extra_html + status_warnings_html(summ, bad_lines)
+    warn_html = (narrative_conflicts_html(narr_conflicts) + vg.banner_html(vres) + gate_html(covg)
+                 + extra_html + status_warnings_html(summ, bad_lines))
     deltas = [g["delta"] for g in games if num(g.get("delta"))]
     net = round(sum(deltas), 2) if deltas else None
 
@@ -365,7 +364,9 @@ def main():
     anchor = None          # 最後一個可用的 after_bal
     anchor_idx = None
     spanned = 0            # 自錨點以來跨過幾列（沒有可用 after_bal 的列）
-    for g in games:
+    # N4：idx 非整數（null／float／bool／字串／缺）的列不進餘額鏈（已排序，整數 idx 列保持 idx 序）
+    chain_games = [g for g in games if is_int(g.get("idx"))]
+    for g in chain_games:
         b1 = g.get("before_bal")
         if anchor is not None and num(b1) and abs(b1 - anchor) > 0.001:
             breaks.append(g.get("idx"))
@@ -385,8 +386,8 @@ def main():
     nshots = len([f for f in os.listdir(shots_dir)]) if os.path.isdir(shots_dir) else \
         sum(len(g.get("screenshots", []) or []) for g in games)
 
-    start_bal = next((g["before_bal"] for g in games if num(g.get("before_bal"))), None)
-    end_bal = next((g["after_bal"] for g in reversed(games) if num(g.get("after_bal"))), None)
+    start_bal = next((g["before_bal"] for g in chain_games if num(g.get("before_bal"))), None)
+    end_bal = next((g["after_bal"] for g in reversed(chain_games) if num(g.get("after_bal"))), None)
     total_bet = round(sum(g["bet"] for g in games if num(g.get("bet"))), 2)
 
     spins = sorted(g["spin_time"] for g in games if g.get("spin_time"))
@@ -473,7 +474,7 @@ def main():
                 f'<td class="note">{esc(g.get("note") or "")}</td>'
                 "</tr>")
         sub_bits = " · ".join(esc(b) for b in (host, account, date_s, time_range, reviewer) if b)
-        kpis = ([(("通過類款數（含附條件）·全庫" if lib_total else "通過類款數（含附條件）"),
+        kpis = [("覆蓋率（跑過款/清單款）", esc(covg["text"]), "neg" if covg["blocks"] else "")] + ([(("通過類款數（含附條件）·全庫" if lib_total else "通過類款數（含附條件）"),
                    (f"{games_covered}/{lib_total}" if lib_total else str(games_covered)), "")]
                 if games_covered is not None else []) + [
             ("執行列", (f"{total}（含 {n_retry_rows} 列重試）" if n_retry_rows
@@ -551,6 +552,8 @@ def main():
         print(json.dumps({
             "out": out_path, "variant": "simple", "total": total, "effective_total": n_eff, "pass": npass,
             "conditional_pass": ncond, "fail": nfail, "unknown": nunk, "all_green": all_green,
+            "coverage": covg["text"], "coverage_blocks": covg["blocks"], "coverage_reasons": covg["reasons"], "coverage_reason_codes": covg["reason_codes"],
+            "bad_idx_rows": covg["bad_idx_rows"], "narrative_conflicts": len(narr_conflicts),
             "bad_lines": bad_lines, "schema_profile": vres["profile"], "schema_rc": vres["rc"],
             "schema_errors": vres["error_count"], "schema_reminders": vres["reminder_count"],
             "code_rejected": len(code_rejects), "superseded_rows": rt_info["superseded"], "abnormal": abnormal, "net_delta": net, "total_bet": total_bet,
@@ -610,6 +613,7 @@ def main():
         ("", str(wins), "觀察到中獎的執行列"),
         ("neg" if num(net) and net < 0 else "ok", (signed(net) if num(net) else "—"), f"全部 {total} 列淨 delta"),
         ("ok" if abnormal == 0 else "neg", str(abnormal), "異常款（非通過＋未知狀態）"),
+        ("ok" if not covg["blocks"] else "neg", esc(covg["text"]), "覆蓋率 · 跑過款（任何狀態）/ 清單款"),
     ] + ([("", (f"{games_covered}<small>/{lib_total}</small>" if lib_total else str(games_covered)),
            ("通過類款數（含附條件）· 全庫" if lib_total else "通過類款數（含附條件）"))]
          if games_covered is not None else [])
@@ -683,7 +687,7 @@ def main():
         f'<div class="callout">{callout_time}</div>')
 
     # ---- 區塊：curve ----
-    curve = build_curve_svg(games)
+    curve = build_curve_svg(chain_games)
     if curve:
         legend = (f'<span><i class="swatch" style="background:#0E7A57"></i>餘額（after_bal）</span>'
                   f'<span><i class="swatch" style="background:#13212B;width:9px;height:9px;border-radius:50%"></i>首點 {money(curve["start"])}</span>'
@@ -866,6 +870,8 @@ def main():
     print(json.dumps({
         "out": out_path, "total": total, "effective_total": n_eff, "pass": npass, "conditional_pass": ncond,
         "fail": nfail, "unknown": nunk, "all_green": all_green, "bad_lines": bad_lines,
+        "coverage": covg["text"], "coverage_blocks": covg["blocks"], "coverage_reasons": covg["reasons"], "coverage_reason_codes": covg["reason_codes"],
+        "bad_idx_rows": covg["bad_idx_rows"], "narrative_conflicts": len(narr_conflicts),
         "schema_profile": vres["profile"], "schema_rc": vres["rc"], "schema_errors": vres["error_count"],
         "schema_reminders": vres["reminder_count"], "code_rejected": len(code_rejects),
         "superseded_rows": rt_info["superseded"],
