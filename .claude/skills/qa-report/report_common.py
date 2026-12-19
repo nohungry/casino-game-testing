@@ -669,7 +669,8 @@ def _coverage_core(rows, glist, meta, profile, unenumerable=False):
     reasons, notes, reason_codes = [], [], []
     out = {"blocks": False, "reasons": reasons, "notes": notes, "reason_codes": reason_codes, "ran": None, "listed": None, "text": "",
            "missing": [], "unplaced": 0, "outside": [], "planned": None,
-           "bad_idx_rows": sum(1 for g in rows if not is_int(g.get("idx")))}
+           "bad_idx_rows": sum(1 for g in rows if not is_int(g.get("idx"))),
+           "list_idx_bad": False}      # 清單項 idx 缺／壞／重複（不分 profile、不看是否已確認）：報告不顯示「款數/清單款數」分母
 
     def add(code, kind, text):   # 擋綠原因：reasons 與 reason_codes 一一對應；kind＝confirmable（可請測試人員確認）｜data_fix（需修正資料）
         reasons.append(text)
@@ -793,6 +794,7 @@ def _coverage_core(rows, glist, meta, profile, unenumerable=False):
     if dup_keys:
         idx_msgs.append(f"清單 idx 重複：{_fmt_ids(dup_keys)}，無法比對覆蓋" + valid_sfx)
     IDX_BAD_TEXT = "未知（清單 idx 有誤）"
+    out["list_idx_bad"] = bool(idx_msgs)
 
     # ---- legacy：永遠不擋，只提示（用款數比；list_idx 常缺） ----
     if legacy:
@@ -881,7 +883,13 @@ def _coverage_core(rows, glist, meta, profile, unenumerable=False):
 
 
 def final_all_green(summ, vres_blocks, cov):
-    """三支產生器共用的全綠判定：狀態全綠 ∧ 驗證器不擋 ∧ 覆蓋不擋 ∧ 沒有 idx 非整數的列（N4，不分 profile）。"""
+    """三支產生器共用的全綠判定：狀態全綠 ∧ 驗證器不擋 ∧ 覆蓋不擋 ∧ 沒有 idx 非整數的列（N4，不分 profile）。
+
+    注意 `not cov["bad_idx_rows"]` 目前是冗餘：coverage_check 已把 bad_idx_rows>0 轉成一條 data_fix 擋綠原因，
+    cov["blocks"] 因此已為真。刻意保留這一項當第二道防線——日後若有人改動 coverage_check 而漏掉該原因，
+    idx 非整數的列仍不會被放行（不要因為「冗餘」而刪掉）。
+    驗證器的 warning（arith_settle／immediate_debit／schema_version_hint）不進 vres_blocks：呼叫端傳的是
+    vg.blocks_green(vres)，只看 rc（1／2），warning 不影響 rc。"""
     return bool(summ["all_green"] and not vres_blocks and not cov["blocks"] and not cov["bad_idx_rows"])
 
 
@@ -912,6 +920,99 @@ def gate_md(cov):
     L = [f"- **[警示] {gate_title(cov)}**：{r}" for r in cov["reasons"]]
     L.extend(f"- [提醒] {n}" for n in cov["notes"])
     return L
+
+
+# ---------- 報告內嵌的判準摘要（N5，D2a）----------
+# 報告讀者打不開 repo 內的 runner 定義檔，所以判準摘要直接寫進報告。權威定義仍是專案 CLAUDE.md（本摘要只限電子型態）。
+PASS_CRITERIA_SUMMARY = ("電子遊戲的通過判準：下注成立證據二擇一（結算前先扣一注，或投注紀錄多一筆）；結算讀兩次一致；"
+                         "after == before − bet + win（推估款金額待後台對帳）。"
+                         "真人／捕魚以遊戲內或平台紀錄為閘門。")
+
+
+# ---------- 推估與中獎呈現（D2a）----------
+def win_is_estimated(g):
+    """這列的中獎值是推估或來源不明：est_win 有值（含與 win 並存），或自標 win_is_estimate=true。
+    報告的推估款數、中獎分類、驗證器 arith_settle 的略過都用這一個述詞，三個數字才對得上。"""
+    return g.get("est_win") is not None or g.get("win_is_estimate") is True
+
+
+def win_kind(g):
+    """中獎分類 → (kind, 依據句)。kind：
+      "observed"：win 是觀測值（非推估）且 > 0（只看 win，不看餘額）；
+      "inferred"：win 讀不到（null）或來源不明（win 與 est_win 並存／win_is_estimate）時，依餘額推定：
+                  結算後 > 下注前 − 注額（依據句附上三個數字；缺餘額時退回淨變動 delta > −注額，與舊版口徑一致）；
+      None：沒有中獎（含「win 觀測為 0」——即使餘額看似增加，也可能是前一款派彩晚入帳；以及非通過類列的推定——
+            下注沒成立的列沒有「中獎」可言）。"""
+    w = g.get("win")
+    if num(w) and not win_is_estimated(g):
+        return ("observed", None) if w > 0 else (None, None)
+    if classify_status(g.get("status")) not in (CLEAN_PASS, CONDITIONAL_PASS):
+        return None, None       # 沒有成立下注的列（BET_NOT_PLACED、LOAD_FAIL…）不推定中獎：餘額沒動時「結算後 > 下注前 − 注」恆成立，會把沒下注誤報成中獎
+    a, b, bet = g.get("after_bal"), g.get("before_bal"), g.get("bet")
+    if num(a) and num(b) and num(bet):
+        if a > b - bet + 1e-6:
+            return "inferred", f"結算後 {money(a)} > 下注前 {money(b)} − 注 {money(bet)}"
+        return None, None
+    d = g.get("delta")
+    if num(d) and num(bet) and d > -bet + 1e-6:
+        return "inferred", f"淨變動 {signed(d)} > −注 {money(bet)}（餘額缺值，改用 delta）"
+    return None, None
+
+
+# ---------- writer 敘述欄位的 HTML 白名單（D2a）----------
+# writer 十個欄位在產生器裡是「原樣插入 HTML」（刻意允許 <b>、<code>）。輸入邊界統一處理：
+# 先整段 html.escape，再只還原無屬性的 <b></b>、<code></code>、<i></i>、<br>。其餘標籤與屬性（<script>、
+# <img onerror=…>、<b onclick=…>、<a href=…>）一律變成可見文字。套在「載入 qa-report-input.json」之後、
+# 不套在插入點：產生器自己組的 HTML（<b>、<small>…）不會被跳脫。其他欄位（title、sub、defects 的 id／title…）
+# 在插入點已各自 esc，不在此處理（否則雙重跳脫）。
+_SAFE_TAG_RE = re.compile(r"&lt;(/?)(b|code|i)&gt;|&lt;(br)&gt;", re.I)
+
+
+def sanitize_html_fragment(s):
+    """字串 → 只保留無屬性 b／code／i／br 標籤的安全片段。非字串原樣回傳。"""
+    if not isinstance(s, str):
+        return s
+    return _SAFE_TAG_RE.sub(lambda m: f"<{m.group(1) or ''}{m.group(2) or m.group(3)}>", html.escape(s))
+
+
+_DEFECT_HTML_KEYS = ("observed", "repro", "evidence", "control", "excluded", "note")
+
+
+def sanitize_narrative(nar):
+    """回傳 nar 的深拷貝，其中 writer 十個 HTML 欄位已過白名單；其餘欄位與非預期型別原樣保留。
+    欄位：alerts、defects_note、defects[].observed/repro/evidence/control/excluded/note、verdict.paragraphs、
+    method.pass_def、method.flow[].d、summary.manual_confirms[].text、summary.win_note、evidence_note、recommendations[].body。"""
+    import copy
+    out = copy.deepcopy(nar)
+    if not isinstance(out, dict):
+        return out
+    S = sanitize_html_fragment
+
+    def fix_key(d, k):
+        if isinstance(d, dict) and k in d:
+            d[k] = S(d[k])
+
+    def fix_list(d, k):
+        if isinstance(d, dict) and isinstance(d.get(k), list):
+            d[k] = [S(x) for x in d[k]]
+
+    def fix_items(d, k, sub_keys):
+        if isinstance(d, dict) and isinstance(d.get(k), list):
+            for it in d[k]:
+                for sk in sub_keys:
+                    fix_key(it, sk)
+
+    fix_list(out, "alerts")
+    fix_key(out, "defects_note")
+    fix_items(out, "defects", _DEFECT_HTML_KEYS)
+    fix_list(out.get("verdict"), "paragraphs")
+    fix_key(out.get("method"), "pass_def")
+    fix_items((out.get("method") if isinstance(out.get("method"), dict) else {}), "flow", ("d",))
+    fix_items(out.get("summary"), "manual_confirms", ("text",))
+    fix_key(out.get("summary"), "win_note")
+    fix_key(out, "evidence_note")
+    fix_items(out, "recommendations", ("body",))
+    return out
 
 
 # ---------- 敘述自相矛盾偵測（N3）----------

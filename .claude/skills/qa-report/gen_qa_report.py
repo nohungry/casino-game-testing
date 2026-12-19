@@ -18,7 +18,8 @@ from report_common import (CLEAN_PASS, CONDITIONAL_PASS, CONDITIONAL_PASS_STATUS
                            is_int, is_passing_family, load_games_ex, money, norm_name, num, signed,
                            status_warnings_html, summarize_games, ambiguity_note, nonclean_note,
                            coverage_check, final_all_green, gate_html, load_game_list_ex, load_run_meta, lkey,
-                           narrative_conflicts, narrative_conflicts_html)
+                           narrative_conflicts, narrative_conflicts_html, sanitize_narrative,
+                           PASS_CRITERIA_SUMMARY, win_is_estimated, win_kind, game_groups_ex)
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts"))
 import validate_games_jsonl as vg  # noqa: E402
@@ -273,6 +274,7 @@ def main():
         nar = load_json(a.input, strict=True)
         if not isinstance(nar, dict):
             sys.exit(f"ERROR: --input {a.input!r} 頂層必須是 JSON object，實際是 {type(nar).__name__}")
+        nar = sanitize_narrative(nar)    # 輸入邊界：writer 十個 HTML 欄位只留無屬性 b／code／i／br（見 report_common）
     tpl_path = a.template or os.path.join(os.path.dirname(os.path.abspath(__file__)), "qa-report-template.html")
     template = open(tpl_path, encoding="utf-8").read()
     reviewer = a.reviewer or nar.get("reviewer") or "QA"
@@ -307,6 +309,8 @@ def main():
     #   而報告顯示「1,307」⇒ 讀者會以為那就是遊戲總數。三個分母必須分開命名。
     total = len(games)
     lib_total = len(glist)                                   # 全庫款數（full-game-list.json）；缺則 0
+    list_idx_bad = bool(covg.get("list_idx_bad"))            # 清單項 idx 缺／壞／重複：分母不可信，報告不顯示「/清單款數」
+    lib_show = 0 if list_idx_bad else lib_total             # 顯示用：不可信時當作沒有清單（JSON 的 library_total 仍給原值）
     n_eff = summ["games"]                                    # 統計比率的分子分母同一集合：不重複款數（重測取代後、逐款取最差）
     sup_note = f"（{rt_info['superseded']} 列被重測取代）" if rt_info["superseded"] else ""
     # 🔴 X-134：`total` 是**執行列數**不是款數；款數一律是 summ["games"]（game_key 去重，四支工具同口徑）。
@@ -330,6 +334,11 @@ def main():
                        'padding:10px 14px;margin:10px 0;border-radius:4px;font-size:13.5px">'
                        f'<b>{len(code_rejects)} 列的清單代碼因遊戲名稱不符未採用（代碼欄留空）</b>：{sample}'
                        f'{"…" if len(code_rejects) > 5 else ""}。清單與本次紀錄的編號可能不是同一套。</div>')
+    if list_idx_bad:
+        extra_html += ('<div style="background:#F0F1F3;border:1px solid #D3D6DB;border-left:4px solid #8A919B;color:#4a5058;'
+                       'padding:8px 14px;margin:10px 0;border-radius:4px;font-size:13px">'
+                       '<b>清單編號有誤，分母不可信</b>：全庫清單的 idx 有缺／壞／重複，本報告不顯示「款數/清單款數」分母，'
+                       '覆蓋率亦不可信（見上方覆蓋提示）。</div>')
     if rt_info["superseded"]:
         extra_html += ('<div style="background:#F0F1F3;border:1px solid #D3D6DB;border-left:4px solid #8A919B;color:#4a5058;'
                        'padding:8px 14px;margin:10px 0;border-radius:4px;font-size:13px">'
@@ -343,13 +352,17 @@ def main():
     deltas = [g["delta"] for g in games if num(g.get("delta"))]
     net = round(sum(deltas), 2) if deltas else None
 
-    def is_win(g):
-        if num(g.get("win")) and g["win"] > 0:
-            return True
-        if num(g.get("delta")) and num(g.get("bet")):
-            return g["delta"] > -g["bet"] + 1e-6
-        return False
-    wins = sum(1 for g in games if is_win(g))
+    # 中獎分兩類（不得把推定寫成「觀察到」）：畫面讀到（win 為觀測值且 >0）／依餘額推定（win 讀不到或來源不明，
+    # 結算後 > 下注前 − 注額）。分類規則與依據句見 report_common.win_kind。
+    kinds = [win_kind(g) for g in games]
+    wins_observed = sum(1 for k, _ in kinds if k == "observed")
+    wins_inferred = sum(1 for k, _ in kinds if k == "inferred")
+    wins = wins_observed + wins_inferred           # JSON 舊鍵 wins 保留（兩類合計）；新鍵分開給
+    basis_of = {id(g): b for g, (k, b) in zip(games, kinds) if k == "inferred"}
+    # 中獎值為推估的款數（est_win 有值／win 與 est_win 並存／自標 win_is_estimate）：以「款」計（同款多列只算一次），不影響全綠
+    _grp, _amb = game_groups_ex(games)
+    est_win_games = sum(1 for ps in _grp if any(win_is_estimated(games[p]) for p in ps))
+    est_win_text = f"{est_win_games} 款中獎值為推估（待後台對帳）"
 
     # ---- 餘額鏈斷點（X-141：往前帶錨點，不再對 null 列靜默跳過）----
     # 🔴 舊版比對「嚴格相鄰兩列」，任一列的 after_bal/before_bal 非數就跳過。
@@ -447,9 +460,13 @@ def main():
             + f"，<b>{npass} 款乾淨通過</b>"
             + (f"、附條件通過 {ncond} 款" if ncond else "")
             + f"、異常 {abnormal} 款；"
-            f"各列判定依據見 runner 定義檔與下方明細表"
+            f"判定依據：{PASS_CRITERIA_SUMMARY}逐列見下方明細表"
             + (f"，其中 {n_betid} 列已記後台注單號可逐筆對單" if n_betid else "") + "。"])[0]
         srows = []
+
+        def infer_div(g):
+            b_ = basis_of.get(id(g))
+            return f'<div class="est">推定中獎：{esc(b_)}</div>' if b_ else ""
         for g in games:
             st = g.get("status", "?")
             st_cls = _st_cls(st, fail_cls="fail")
@@ -471,11 +488,11 @@ def main():
                 f'<td class="t">{esc(g.get("spin_time") or "")}</td>'
                 f'<td class="bid">{esc(betid_str(g))}</td>'
                 f'<td><span class="st {st_cls}">{esc(st)}</span></td>'
-                f'<td class="note">{esc(g.get("note") or "")}</td>'
+                f'<td class="note">{esc(g.get("note") or "")}{infer_div(g)}</td>'
                 "</tr>")
         sub_bits = " · ".join(esc(b) for b in (host, account, date_s, time_range, reviewer) if b)
-        kpis = [("覆蓋率（跑過款/清單款）", esc(covg["text"]), "neg" if covg["blocks"] else "")] + ([(("通過類款數（含附條件）·全庫" if lib_total else "通過類款數（含附條件）"),
-                   (f"{games_covered}/{lib_total}" if lib_total else str(games_covered)), "")]
+        kpis = [("覆蓋率（跑過款/清單款）", esc(covg["text"]), "neg" if covg["blocks"] else "")] + ([(("通過類款數（含附條件）·全庫" if lib_show else "通過類款數（含附條件）"),
+                   (f"{games_covered}/{lib_show}" if lib_show else str(games_covered)), "")]
                 if games_covered is not None else []) + [
             ("執行列", (f"{total}（含 {n_retry_rows} 列重試）" if n_retry_rows
                       else f"{total}（同款重複執行 {summ['dup_rows']} 列，以最後一次為準）" if summ["dup_rows"] else str(total)), ""),
@@ -534,6 +551,7 @@ def main():
             f"<h1>{esc(stitle)}</h1>"
             f'<div class="sub">{sub_bits}</div>'
             f'<div class="kpi">{kpi_html}</div>'
+            f'<div class="sub">中獎：畫面讀到 {wins_observed} 列／依餘額推定 {wins_inferred} 列（推定列於備註附依據）；{esc(est_win_text)}</div>'
             f'<div class="concl">{concl}</div>'
             + warn_html
             + (f'<div class="alerts"><ul>{alerts_html}</ul></div>' if alerts_html else "")
@@ -560,6 +578,8 @@ def main():
             "code_rejected": len(code_rejects), "superseded_rows": rt_info["superseded"], "abnormal": abnormal, "net_delta": net, "total_bet": total_bet,
             "library_total": lib_total, "games_distinct": games_distinct,
             "games_covered": games_covered, "retry_rows": n_retry_rows, "dup_rows": summ["dup_rows"],
+            "wins": wins, "wins_observed": wins_observed, "wins_inferred": wins_inferred, "est_win_games": est_win_games,
+            "list_idx_bad": list_idx_bad,
             "betid_rows": n_betid, "bo_id_rows": n_bo_id, "ingame_id_rows": n_ingame_id,
             "bo_winlose_total": wl_total, "alerts": len(alerts),
         }, ensure_ascii=False))
@@ -588,12 +608,12 @@ def main():
         paras = [
             f"本次測試對 <b>{esc(brand_disp)}</b> 執行 <b>{total} 列</b>"
             + (f"（涵蓋 {games_distinct} 款"
-               + (f"，全庫 {lib_total} 款" if lib_total else "") + "）"
+               + (f"，全庫 {lib_show} 款" if lib_show else "") + "）"
                if games_distinct is not None and games_distinct != total else "")
             + "，結果 "
             f"<b>{npass} 款乾淨通過</b>" + (f"（{npass/n_eff*100:.0f}%）" if n_eff else "") + sup_note +
             (f"、<b>{ncond} 款附條件通過</b>" if ncond else "") +
-            "。各列判定依據見 runner 定義檔（.claude/agents/game-batch-runner.md）與下方明細表。",
+            f"。判定依據：{PASS_CRITERIA_SUMMARY}逐列見下方明細表。",
             f"餘額鏈<b>斷點 {nbreak}</b>" + ("（相鄰兩列的下注前／後餘額金額相接）。"
              if nbreak == 0 else "（有斷點，需人工查驗下列明細表）。"),
         ]
@@ -611,12 +631,14 @@ def main():
         ("ok" if ncond == 0 else "warn", str(ncond), "附條件通過列（不算全綠）"),
         ("ok" if nbreak == 0 else "neg", str(nbreak), "餘額鏈斷點 · 相鄰列金額相接"),
         ("", str(nshots), "證據截圖張數"),
-        ("", str(wins), "觀察到中獎的執行列"),
+        ("", str(wins_observed), "畫面讀到中獎的執行列（讀到的中獎值 > 0）"),
+        ("", str(wins_inferred), "依餘額推定中獎的執行列（讀不到中獎值或來源不明；待後台對帳）"),
+        ("", str(est_win_games), "款中獎值為推估（待後台對帳）"),
         ("neg" if num(net) and net < 0 else "ok", (signed(net) if num(net) else "—"), f"全部 {total} 列淨 delta"),
         ("ok" if abnormal == 0 else "neg", str(abnormal), "異常款（非通過＋未知狀態）"),
         ("ok" if not covg["blocks"] else "neg", esc(covg["text"]), "覆蓋率 · 跑過款（任何狀態）/ 清單款"),
-    ] + ([("", (f"{games_covered}<small>/{lib_total}</small>" if lib_total else str(games_covered)),
-           ("通過類款數（含附條件）· 全庫" if lib_total else "通過類款數（含附條件）"))]
+    ] + ([("", (f"{games_covered}<small>/{lib_show}</small>" if lib_show else str(games_covered)),
+           ("通過類款數（含附條件）· 全庫" if lib_show else "通過類款數（含附條件）"))]
          if games_covered is not None else [])
     metrics_inner = "".join(
         f'<div class="metric {c}"><div class="num">{v}</div><div class="lab">{esc(l)}</div></div>'
@@ -718,14 +740,13 @@ def main():
                        for k, v in cov.items())
     pass_def = nar.get("method", {}).get("pass_def") or (
         "狀態分級：乾淨通過（PASS）／附條件通過（" + "、".join(sorted(CONDITIONAL_PASS_STATUSES)) +
-        "）／非通過／未知（見 report_common.py）。"
-        "各款通過的具體判準以 runner 定義檔（.claude/agents/game-batch-runner.md）為準，本報告不另行宣稱。")
+        "）／非通過／未知。" + PASS_CRITERIA_SUMMARY)
     flow = nar.get("method", {}).get("flow") or [
         {"t": "開遊戲", "d": "於 lobby 以遊戲名定位 tile 啟動該款，依站點型態（新分頁／iframe）切入。"},
         {"t": "過 intro", "d": "進可玩畫面；若仍在介紹頁則補點，截圖確認已進場。"},
         {"t": "截 bal-before", "d": "SPIN 前餘額區截圖，目視判讀讀兩次一致，記 before_read_time。"},
         {"t": "SPIN", "d": "點 SPIN 並記 spin_time（貼近點擊瞬間）。"},
-        {"t": "截 bal-after & 驗下注成立", "d": "再截餘額，驗證下注成立與先扣款後派彩（扣款、結算讀值穩定、餘額算式），並依 runner 定義檔的判準判定狀態。"},
+        {"t": "截 bal-after & 驗下注成立", "d": "再截餘額，驗證下注成立與先扣款後派彩（扣款、結算讀值穩定、餘額算式），並依本節「狀態判定」的判準判定狀態。"},
         {"t": "退出", "d": "回 lobby 開下一款，全程 viewport 未 resize。"},
     ]
     steps = "".join(f'<div class="step"><div><div class="s-t">{esc(s["t"])}</div><div class="s-d">{s["d"]}</div></div></div>' for s in flow)
@@ -747,8 +768,10 @@ def main():
         for g in games if (g.get("retries") or 0) > 0][:6]
     mc_html = "".join(f'<li><b>{esc(x.get("id",""))} {esc(x.get("name",""))}</b>：{x.get("text","")}</li>' for x in mc) or \
         '<li style="color:var(--muted)">本批無加轉／重試案例</li>'
-    win_note = nar.get("summary", {}).get("win_note") or \
-        f"{total} 列中 <b>{wins} 列觀察到中獎</b>（派彩抵注或淨增）；其餘列未觀察到中獎。最大幾筆："
+    win_note = nar.get("summary", {}).get("win_note") or (
+        f"{total} 列中 <b>{wins_observed} 列畫面讀到中獎</b>（讀到的中獎值 > 0）、<b>{wins_inferred} 列依餘額推定中獎</b>"
+        "（讀不到中獎值或來源不明，由「結算後餘額 > 下注前餘額 − 注額」推定，可能受前一款派彩晚入帳影響，明細表附依據句）；"
+        f"其餘列未見中獎。<b>{est_win_text}</b>。最大幾筆：")
     summary_inner = (
         '<div class="grid2" style="margin-bottom:16px">'
         '<div class="panel"><h3>帳戶層級</h3><table style="border:none"><tbody>'
@@ -766,11 +789,14 @@ def main():
     full_has_bo_gn = any(g.get("bo_gamename") for g in games)  # 對帳釘回的後台遊戲名（舊 run 無此欄→整欄隱藏）
     def win_cell(g):
         # win 有觀測值就顯示；沒有時若有推估值（est_win）就顯示並明標「推估」（不冒充觀測值）
+        # 依餘額推定中獎的列另附可見的依據句（推定≠畫面讀到）
+        b_ = basis_of.get(id(g))
+        sfx = f'<div class="est">推定中獎：{esc(b_)}</div>' if b_ else ""
         if num(g.get("win")):
-            return money(g.get("win"))
+            return money(g.get("win")) + sfx
         if num(g.get("est_win")):
-            return f'{money(g.get("est_win"))}<span class="est" title="win 讀不到，由前後餘額推算"> 推估</span>'
-        return ""
+            return f'{money(g.get("est_win"))}<span class="est" title="win 讀不到，由前後餘額推算"> 推估</span>' + sfx
+        return sfx
 
     drows = []
     for g in games:
@@ -886,6 +912,8 @@ def main():
         "superseded_rows": rt_info["superseded"],
         "abnormal": abnormal,
         "chain_breaks": nbreak, "screenshots": nshots, "wins": wins,
+        "wins_observed": wins_observed, "wins_inferred": wins_inferred, "est_win_games": est_win_games,
+        "list_idx_bad": list_idx_bad,
         "net_delta": net, "start_bal": start_bal, "end_bal": end_bal,
         "library_total": lib_total, "games_distinct": games_distinct,
         "games_covered": games_covered, "retry_rows": n_retry_rows, "dup_rows": summ["dup_rows"],

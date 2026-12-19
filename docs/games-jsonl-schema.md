@@ -104,6 +104,9 @@ run-summary「覆蓋率」：未寫 `planned_list_idx` 時＝清單內跑過的�
   - 其餘（任一為 `null` 且另一個不是 `true`）→ `BET_UNCONFIRMED`（下注未確認；非通過類，不是「未下注」）。
 - `win` 有觀測值：PASS 要求 `after_bal == before_bal − bet + win`（容差 0.01），對不上＝`PASS_WITH_ANOMALY`。
 - `win` 讀不到（null）：下注成立證據已有＋結算讀值穩定即乾淨 `PASS`；`win` 留 null、`win_equals_bet` 留 null，推算值寫 `est_win`（報告標「推估」）。`est_win` 是專用推估欄，不得回填 `win`，兩者不得同時有值。
+- 報告呈現（D2a）：摘要列「N 款中獎值為推估（待後台對帳）」（`est_win` 有值、`win` 與 `est_win` 並存、或 `win_is_estimate` 為 true 的款；只統計，不影響全綠）。
+  「中獎」分兩類：**畫面讀到**（`win` 為觀測值且 >0，只看 `win`）／**依餘額推定**（`win` 為 null 或來源不明時，結算後 > 下注前 − 注額；明細附依據句，
+  可能受前一款派彩晚入帳影響；**只對通過類列推定**——下注沒成立的列〔`BET_NOT_PLACED`、`LOAD_FAIL` 等〕餘額沒動時這個不等式恆成立，推定會把沒下注誤報成中獎）。`win` 觀測為 0 就不算中獎，即使餘額看似增加。報告不得把推定寫成「觀察到中獎」。
 - 驗證器除檢查型別外（`bet_debited`／`bet_record_seen`／`win_equals_bet` 必須是布林或 null，字串「true」＝錯誤；`est_win`、`immediate_bal` 與 `before_bal` 同為數字或 null，空字串／字串數字／布林＝錯誤；填 0 不警告），另有兩條機械規則（**只在 new profile 計入錯誤**；legacy 只當提醒、不擋全綠）：
   - `bet_evidence`：通過類列（含附條件通過）的 `bet_debited` 與 `bet_record_seen` **兩欄必填**（值可為 null，代表沒觀測），且**至少一個為 `true`**。new profile 下：缺任一欄（含兩欄皆缺、只寫一欄）、或兩欄都沒有 `true`（含兩欄皆 null）→ 錯誤；一 true 一缺欄也是錯誤（缺欄＝沒交代另一證據的觀測狀態）。legacy profile（舊資料沒有這些欄）：缺欄不評估、不報；兩欄都在但無 true 仍只當提醒。真人／捕魚等以遊戲內或平台紀錄為閘門的型態同樣適用：通常 `bet_record_seen` 為 `true`，`bet_debited` 照實填 `true`／`false`／`null`，不得省略欄位。非通過類列（`BET_UNCONFIRMED` 等）不受此規則管。
   - `win_consistency`：`win_equals_bet` 為布林但與觀測的 `win`／`bet` 矛盾（容差 0.01）→ 錯誤；`win` 為 null 卻 `win_equals_bet` 非 null → 錯誤；`win` 與 `est_win` 同時非 null → 錯誤。
@@ -159,8 +162,18 @@ runner 文件 `.claude/agents/game-batch-runner.md` 的 status 清單區塊必�
 | `pass_needs_measure` | 通過類列 `delta` 應是數字（個別缺＝警告；全缺＝錯誤） |
 | `bet_evidence` | 通過類列兩證據欄皆存在且無 `true`＝錯誤（缺欄不報） |
 | `win_consistency` | `win_equals_bet` 與 `win`／`bet` 矛盾、`win` 為 null 而 `win_equals_bet` 非 null、`win` 與 `est_win` 並存＝錯誤 |
+| `arith_settle` | 通過類列 `after_bal == before_bal − bet + win`（容差 0.01），對不上＝**警告**（只提醒）；略過：`win` 為 null、`est_win` 有值或 `win_is_estimate` 為 true（推估款，算式由 `after−before+bet` 反推、恆成立）、`delta` 為 null 的型態、`PASS_WITH_ANOMALY`、缺任一數值 |
+| `immediate_debit` | 觀測到 `bet_debited` 為 true 時，若 `immediate_bal`、`before_bal`、`bet` 都有值，要求 `immediate_bal ≈ before_bal − bet`（容差 0.01），對不上＝**警告**（只提醒） |
+| `schema_version_hint` | 僅 legacy：任一列含 `bet_debited` 或 `bet_record_seen` 欄＝警告「疑似新資料漏標 schema_version」；new 不適用（標 `skipped_new`） |
 
 legacy 時不評估 `required_fields`、`row_shape`、`shape_mix`（舊資料沒有這些欄），其餘當提醒。
+
+**提醒類檢查（`arith_settle`、`immediate_debit`、`schema_version_hint`）一律只產生 warning**：不改 rc、不改 status、不進全綠的阻擋條件
+（全綠只看 `blocks_green` ＝ rc 為 1／2）。報告頂端另有**黃色提醒框**列出對不上的 `idx`（兩種 profile 都顯示；超過 30 筆標「顯示 N/M」）。
+容差 0.01 沿用「`win_equals_bet`／PASS 公式」的既有定義；比較前先取 6 位小數，避免浮點雜訊誤報。`arith_settle` 與 `immediate_debit`
+的「略過」要計入 `skipped`，沒有任何可驗列時標「未評估」而不是通過。
+**新產出必標 `schema_version`**（runner 與批次工具一律寫 `"schema_version": 2`）：舊報告缺版本號是合法的 legacy（不提醒、照舊跳過證據檢查），
+但 legacy 資料若已出現 `bet_debited`／`bet_record_seen` 欄，代表新 run 忘了標版本，`schema_version_hint` 會提醒。
 
 ## 本規格自行選定的細節（請人確認）
 - 「同款」分組（唯一定義是 `report_common.game_groups_ex` 的演算法，下列是它的描述；不是逐對規則）：

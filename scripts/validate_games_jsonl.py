@@ -12,6 +12,7 @@ profile：
   run-meta.json 存在但壞掉／schema_version 是怪值＝致命（rc 2），不會靜默降成 legacy。
 rc：0 無錯（或 legacy）、1 new 有錯、2 致命（讀不到 games.jsonl／run-meta 壞掉／目錄不存在）。
 
+提醒類檢查（arith_settle／immediate_debit／schema_version_hint）只產生 warning：不改 rc、不擋全綠，報告以黃色提醒框列出 idx。
 防假通過：每條檢查都輸出 evaluated／skipped／violations 三個數；evaluated==0 標「未評估」而不是通過；
 壞行／疑似截斷／無任何有效列都是明確錯誤；範例清單被截斷時標 examples_truncated 並給總數。
 """
@@ -24,7 +25,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".claude", "skills", "qa-report"))
 from report_common import (CLEAN_PASS, CONDITIONAL_PASS, FAIL, RETEST_STATUSES, UNKNOWN,  # noqa: E402
-                           classify_status, esc, game_groups_ex, is_int, is_retest_status, retest_links)
+                           classify_status, esc, game_groups_ex, is_int, is_retest_status, retest_links, win_is_estimated)
 
 KNOWN_SCHEMA_VERSION = 2
 MAX_EXAMPLES = 10           # 每條檢查最多保留幾筆範例（總數另計，截斷會標示）
@@ -45,9 +46,16 @@ ALIAS_GROUPS = {"betid": ("betid", "ingame_betid", "ingame_bet_id"),
 
 CHECK_IDS = ("parse", "status_vocab", "required_fields", "row_shape", "shape_mix", "idx_order",
              "idx_vs_spin_time", "retest_nested", "retest_of", "alias_conflict", "null_vs_zero",
-             "pass_needs_measure", "bet_evidence", "win_consistency")
+             "pass_needs_measure", "bet_evidence", "win_consistency",
+             "arith_settle", "immediate_debit", "schema_version_hint")
 # legacy 時不評估的檢查（舊資料沒有這些欄；強行要求只會製造一片噪音）
 LEGACY_SKIP = frozenset({"required_fields", "row_shape", "shape_mix"})
+# new 時不適用的檢查（schema_version_hint 只在 legacy 判斷「是不是漏標版本」；new 已有版本號，不適用≠未評估）
+NEW_SKIP = frozenset({"schema_version_hint"})
+# 只產生 warning 的提醒類檢查：永不改 rc、永不擋全綠；報告以黃色提醒框列出 idx
+YELLOW_CHECKS = ("arith_settle", "immediate_debit", "schema_version_hint")
+ARITH_TOL = 0.01            # arith_settle／immediate_debit 的容差（文件定案：0.01）
+YELLOW_MAX_IDX = 30         # 黃色提醒框最多列幾個 idx（其餘標「顯示 N/M」）
 
 CHECK_TITLES = {
     "parse": "檔案可解析（無壞行／截斷／空檔）",
@@ -64,6 +72,9 @@ CHECK_TITLES = {
     "pass_needs_measure": "通過類列應有數值 delta（個別缺＝警告；全缺＝錯誤）",
     "bet_evidence": "通過類列的 bet_debited／bet_record_seen 兩欄必填（可為 null）且至少一個為 true（下注成立證據二擇一；new 缺欄或無 true＝錯誤；legacy 缺欄不報）",
     "win_consistency": "win_equals_bet 須與觀測的 win／bet 一致（容差 0.01）；win 為 null 時 win_equals_bet 須為 null；win 與 est_win 不得同時有值",
+    "arith_settle": "通過類列 after_bal == before_bal − bet + win（容差 0.01）；推估款、delta 為 null 型態、PASS_WITH_ANOMALY 略過；對不上只提醒（warning）",
+    "immediate_debit": "bet_debited 為 true 時 immediate_bal ≈ before_bal − bet（容差 0.01）；對不上只提醒（warning）",
+    "schema_version_hint": "legacy profile 下任一列含 bet_debited／bet_record_seen 欄＝疑似新資料漏標 schema_version（只提醒；new 不適用）",
 }
 
 
@@ -151,10 +162,13 @@ class Check:
             status = "warning"
         else:
             status = "ok"
-        return {"title": CHECK_TITLES[self.id], "status": status, "evaluated": self.evaluated,
-                "skipped": self.skipped, "errors": n_err, "warnings": n_warn,
-                "examples": self.violations[:MAX_EXAMPLES],
-                "examples_truncated": len(self.violations) > MAX_EXAMPLES, "note": self.note}
+        j = {"title": CHECK_TITLES[self.id], "status": status, "evaluated": self.evaluated,
+             "skipped": self.skipped, "errors": n_err, "warnings": n_warn,
+             "examples": self.violations[:MAX_EXAMPLES],
+             "examples_truncated": len(self.violations) > MAX_EXAMPLES, "note": self.note}
+        if self.id in YELLOW_CHECKS:    # 黃色提醒框要列「全部」違規列的 idx（examples 只留前 MAX_EXAMPLES 筆）
+            j["violation_idxs"] = [v["idx"] for v in self.violations if v["idx"] is not None]
+        return j
 
 
 def _empty(v):
@@ -415,6 +429,50 @@ def run_checks(items, bad, truncated_tail, nonblank, profile="new"):
             c.evaluated += 1
             if g.get("win") is not None:
                 c.viol(lines[i], idx_of(i), "win 與 est_win 同時有值：est_win 只在 win 讀不到時填，不得與觀測值並存（也不得回填 win）")
+
+    # arith_settle：通過類列的核心算式 after == before − bet + win（容差 0.01）。對不上只提醒，不改狀態、不擋全綠。
+    # 略過（記 skipped，不算通過）：推估款（win 為 null、est_win 有值、或自標 win_is_estimate＝win 本身就是由這條算式反推，
+    # 恆成立＝零鑑別力）、delta 為 null 的型態（真人／捕魚以紀錄為閘門）、PASS_WITH_ANOMALY（已知對不上）、缺任一數值。
+    c = C["arith_settle"]
+    for i, g in enumerate(rows):
+        if classify_status(g.get("status")) not in (CLEAN_PASS, CONDITIONAL_PASS):
+            continue
+        b, a, bet, w = g.get("before_bal"), g.get("after_bal"), g.get("bet"), g.get("win")
+        if (str(g.get("status")).strip() == "PASS_WITH_ANOMALY" or not _isnum(g.get("delta"))
+                or win_is_estimated(g)
+                or not (_isnum(b) and _isnum(a) and _isnum(bet) and _isnum(w))):
+            c.skipped += 1
+            continue
+        c.evaluated += 1
+        diff = a - (b - bet + w)
+        if round(abs(diff), 6) > ARITH_TOL:
+            c.viol(lines[i], idx_of(i), f"結算後 {a:g} ≠ 下注前 {b:g} − 注 {bet:g} + 中獎 {w:g}（差 {diff:+.2f}，容差 {ARITH_TOL}）："
+                   "對照畫面截圖確認 win 或餘額是否讀錯／派彩晚入帳（只提醒，不改狀態）", "warn")
+
+    # immediate_debit：觀測到先扣款（bet_debited 為 true）時，immediate_bal 應約等於 before_bal − bet（容差 0.01）
+    c = C["immediate_debit"]
+    for i, g in enumerate(rows):
+        if g.get("bet_debited") is not True:
+            continue
+        im, b, bet = g.get("immediate_bal"), g.get("before_bal"), g.get("bet")
+        if not (_isnum(im) and _isnum(b) and _isnum(bet)):
+            c.skipped += 1
+            continue
+        c.evaluated += 1
+        diff = im - (b - bet)
+        if round(abs(diff), 6) > ARITH_TOL:
+            c.viol(lines[i], idx_of(i), f"bet_debited=true 但 immediate_bal {im:g} ≠ 下注前 {b:g} − 注 {bet:g}（差 {diff:+.2f}，容差 {ARITH_TOL}）："
+                   "可能是晚入帳／預扣／分次扣款，請對照畫面（只提醒，不改狀態）", "warn")
+
+    # schema_version_hint：legacy 下若有列已帶新規格才有的證據欄＝新 run 忘了寫 schema_version，會被當舊格式而繞過證據檢查
+    c = C["schema_version_hint"]
+    if profile == "legacy":
+        for i, g in enumerate(rows):
+            c.evaluated += 1
+            if "bet_debited" in g or "bet_record_seen" in g:
+                c.viol(lines[i], idx_of(i), "疑似新資料漏標 schema_version：run-meta.json 缺 schema_version（或為 1）卻已有 "
+                       "bet_debited／bet_record_seen 欄；新產出必標版本，否則下注證據檢查被當舊格式靜默繞過", "warn")
+                break          # 一份資料提醒一次即可（列出第一個含該欄的列）
     return C
 
 
@@ -471,8 +529,11 @@ def validate(report_dir, profile="auto"):
         if legacy and cid in LEGACY_SKIP:
             j = {**j, "status": "skipped_legacy", "errors": 0, "warnings": 0, "examples": [],
                  "examples_truncated": False}
+        elif not legacy and cid in NEW_SKIP:
+            j = {**j, "status": "skipped_new", "errors": 0, "warnings": 0, "examples": [],
+                 "examples_truncated": False, "violation_idxs": []}
         res["checks"][cid] = j
-        if j["status"] == "skipped_legacy":
+        if j["status"] in ("skipped_legacy", "skipped_new"):
             continue
         if legacy:
             res["reminder_count"] += j["errors"] + j["warnings"]
@@ -522,7 +583,7 @@ def render_text(v):
                 else f"錯誤 {v['error_count']}　警告 {v['warning_count']}"))
     for cid, j in v["checks"].items():
         tag = {"ok": "OK", "violation": "錯誤", "warning": "警告", "not_evaluated": "未評估（0 筆可驗，不算通過）",
-               "skipped_legacy": "legacy 不檢查"}[j["status"]]
+               "skipped_legacy": "legacy 不檢查", "skipped_new": "new 不適用"}[j["status"]]
         extra = f"　{j['note']}" if j.get("note") else ""
         L.append(f"- {cid}：{tag}（驗 {j['evaluated']}／略過 {j['skipped']}／錯 {j['errors']}／警 {j['warnings']}）"
                  f"{extra}　{j['title']}")
@@ -539,8 +600,57 @@ _GREY = ('background:#F0F1F3;border:1px solid #D3D6DB;border-left:4px solid #8A9
          'padding:8px 14px;margin:10px 0;border-radius:4px;font-size:13px')
 
 
+_YELLOW = ('background:#FBF0DC;border:1px solid #EBCF92;border-left:4px solid #A8650A;color:#6e430a;'
+           'padding:10px 14px;margin:10px 0;border-radius:4px;font-size:13.5px')
+_YELLOW_TITLES = {
+    "arith_settle": "結算算式對不上（結算後 ≠ 下注前 − 注額 + 中獎，容差 0.01）",
+    "immediate_debit": "點下注後餘額與「下注前 − 注額」不符（bet_debited=true 但 immediate_bal 差 > 0.01）",
+    "schema_version_hint": "疑似新資料漏標 schema_version（run-meta.json 缺版本號，卻已有下注證據欄）",
+}
+
+
+def yellow_items(v):
+    """黃色提醒（arith_settle／immediate_debit／schema_version_hint 的 warning）：[(check_id, 標題, 總數, [idx…顯示用], 是否截斷)]。
+    idx 取自完整違規清單（不是前 MAX_EXAMPLES 筆範例）；沒有違規的檢查不出現。只提醒，不影響 rc／全綠。"""
+    if v.get("fatal"):
+        return []
+    out = []
+    for cid in YELLOW_CHECKS:
+        j = v["checks"].get(cid) or {}
+        n = j.get("warnings", 0)
+        if not n:
+            continue
+        idxs = j.get("violation_idxs") or []
+        out.append((cid, _YELLOW_TITLES[cid], n, idxs[:YELLOW_MAX_IDX], len(idxs) > YELLOW_MAX_IDX))
+    return out
+
+
+def yellow_html(v):
+    parts = []
+    for cid, title, n, idxs, trunc in yellow_items(v):
+        ids = "、".join(f"idx {esc(i)}" for i in idxs)
+        shown = f"（顯示 {len(idxs)}/{len(v['checks'][cid]['violation_idxs'])}）" if trunc else ""
+        parts.append(f'<div style="{_YELLOW}"><b>{esc(title)}</b>：{n} 項{shown}'
+                     + (f"；{ids}" if ids else "") + "。只提醒，不改狀態、不影響全綠判定，請對照畫面截圖與後台。</div>")
+    return "".join(parts)
+
+
+def yellow_md(v):
+    L = []
+    for cid, title, n, idxs, trunc in yellow_items(v):
+        shown = f"（顯示 {len(idxs)}/{len(v['checks'][cid]['violation_idxs'])}）" if trunc else ""
+        L.append(f"- [提醒] {title}：{n} 項{shown}" + (f"；{'、'.join('idx ' + str(i) for i in idxs)}" if idxs else "")
+                 + "（只提醒，不影響全綠）")
+    return L
+
+
 def banner_html(v, max_items=8):
-    """報告頂端區塊。new 有錯／致命＝紅；legacy＝灰色提醒（含「以舊版規則檢查」）；new 全過且無警告＝空字串。"""
+    """報告頂端區塊。new 有錯／致命＝紅；legacy＝灰色提醒（含「以舊版規則檢查」）；new 全過且無警告＝空字串。
+    另附黃色提醒框（算術／即時扣款／漏標版本；兩種 profile 都顯示，永不擋全綠）。"""
+    return _banner_core(v, max_items) + yellow_html(v)
+
+
+def _banner_core(v, max_items):
     if v["fatal"]:
         return f'<div style="{_RED}"><b>games.jsonl 格式驗證失敗（致命，不算全綠）</b>：{esc(v["fatal"])}</div>'
     if v["profile"] == "legacy":
@@ -582,6 +692,10 @@ def not_evaluated(v):
 
 def banner_md(v, max_items=8):
     """banner_html 的 markdown 版（run-summary.md 用）。"""
+    return _banner_md_core(v, max_items) + yellow_md(v)
+
+
+def _banner_md_core(v, max_items):
     if v["fatal"]:
         return [f"- **[警示] games.jsonl 格式驗證失敗（致命，不算全綠）**：{v['fatal']}"]
     if v["profile"] == "legacy":
