@@ -1,0 +1,65 @@
+# 批次腳本通用骨架
+
+某家供應商的遊戲是否能用通用做法跑，常常要臨時寫一支瀏覽器端批次腳本（`browser_run_code_unsafe` 執行的 .js），一次跑一批款。本檔定義**所有這類腳本**必須遵守的介面與流程骨架；站台／供應商細節（選擇器、座標、開啟方式、退出方式、讀值方式）不屬於這裡，每次現場判斷。
+
+腳本寫好後、開跑前先跑 `python3 scripts/known_defects_check.py <腳本>`（見 `docs/known-defects-check.md`），非 0 不得開跑。
+
+## 工具鏈
+```
+make_batch.py   清單檔＋結果檔＋樣板 → 本批腳本（只自動重跑「確定沒下注」的款）
+  ↓ 在瀏覽器執行本批腳本，回傳 JSON 陣列
+append_batch.py 把回傳併進 games.jsonl（idx＝最大＋1、補證據欄、缺證據降級、晚入帳校正）
+```
+```bash
+python3 scripts/batch/make_batch.py --list <report_dir>/full-game-list.json --results <report_dir>/games.jsonl \
+    --template <樣板.js> --out <本批腳本.js> -n 8
+python3 scripts/batch/append_batch.py --report-dir <report_dir> <批次回傳.json>
+```
+樣板裡放一個佔位字串（預設 `__CODES__`），make_batch 會換成 `[[code, name, list_idx], …]`（`list_idx`＝清單序）。
+
+## 每款必須回傳的欄位
+回傳是 JSON 陣列，每款一個物件。**沒觀測到的值一律填 `null`（不填 0、不填空字串、不用推測值）**——結構化欄位只放觀測值。
+
+| 欄位 | 型別 | 說明 |
+|---|---|---|
+| `list_idx` | 整數，必填 | 清單序（樣板收到的第三個元素）。缺則 append 整批報錯、不寫任何東西。不要回傳成 `idx`：`idx` 是執行序，由 append 決定 |
+| `code` | 字串或 null | 遊戲代碼（對帳 join 鍵） |
+| `status` | 字串，必填 | 合法值見 `.claude/agents/game-batch-runner.md` 的 status 清單；append 不改寫、不壓縮，未知值會原樣保留並警告 |
+| `name`／`game_name`／`list_name` | 字串 | 遊戲名（遊戲內讀到的優先，其次清單名） |
+| `before_bal` | 數字或 null | 下注前餘額（接受 `"$1,000.00"` 這種帶幣別與千分位的字串，空字串視為 null） |
+| `bet` | 數字或 null | 本款實際注額（現場最低注，見 CLAUDE.md 注額規則） |
+| `immediate_bal` | 數字或 null | 點下注後、結算動畫前讀到的餘額 |
+| `bet_debited` | `true`／`false`／`null` | 是否**觀測到**立即扣款（`immediate_bal ≈ before_bal − bet`，容差 0.01）。沒去看或讀不到＝`null`，不是 `false` |
+| `rec_count_before`／`rec_count_after` | 整數或 null | 遊戲內投注紀錄（或平台注單）下注前後筆數，可選 |
+| `bet_record_seen` | `true`／`false`／`null` | 是否**觀測到**紀錄／注單多一筆。沒去看＝`null` |
+| `after_bal` | 數字或 null | 結算後餘額（讀兩次一致才可填） |
+| `win` | 數字或 null | 畫面讀到的中獎金額。**讀不到就是 `null`**；畫面空白代表「沒中獎」時，腳本若確實觀測到「結算完成且中獎欄為空」可回傳 `0`，不確定就回傳 `null`（append 會用餘額差算 `est_win` 並在報告標「推估」） |
+| `delta` | 數字或 null | 可省略；省略且 before／after 都有時由 append 算 |
+| `betid` | 陣列或 null | 遊戲端注單號。**僅供對帳參考，append 不會用它推斷下注證據**；沒拿到填 `null` 或 `[]` |
+| `spin_time` | 字串或 null | `YYYY-MM-DD HH:MM:SS`（與後台同時區）或 ISO-8601，貼近點下注瞬間 |
+| `note` | 字串 | 異常細節。**不要寫餘額數字**：晚入帳校正會改餘額，說明裡的舊數字不會被改寫 |
+
+其餘欄位（耗時、手勢、重試次數等任何診斷資訊）可以自由多帶，append 會原樣寫進該列，不做硬編。
+
+append 對回傳做的事（腳本作者要知道）：
+- `status` 是 `PASS` 但 `bet_debited`、`bet_record_seen` 都不是 `true`（含兩個都沒回傳）→ 降級為 `BET_UNCONFIRMED` 並印出款數。**腳本漏回傳證據欄不會被靜默當成通過。**
+- `win` 為 `null` → 寫 `win=null`、`win_equals_bet=null`，`est_win＝after − before + bet`；絕不把推估填進 `win`。
+- 相鄰兩款都是 `PASS` 且上一款 `after_bal` 與下一款 `before_bal` 差 > 0.001 → 視為晚入帳，只改上一款的 `after_bal`／`delta`（`win` 為 null 時一併改 `est_win`；觀測的 `win` 不動）。
+
+## 流程骨架（每款）
+順序是固定的；站台細節在各步驟內臨場判斷。
+
+1. **進場**：從大廳開啟該款（新分頁或同頁，現場看）。卡住 60 秒 → 開新分頁從大廳 URL 重來，標 `STUCK_RECOVERED`。
+2. **就緒閘門**：餘額已載入且非零、下注鈕存在且可點。畫面靜止、網路靜默都不是完成證據（靜止同時相容「完成」與「根本沒動」）；要搭配正面事件。逾時 → `LOAD_FAIL`（此時尚未下注）。
+3. **讀 before**：讀餘額與（若有）投注紀錄筆數，**並真的看一眼截圖**確認讀值與畫面一致。
+4. **確認注額**：當下可選的最低注；調注逐格截圖確認，防回捲；絕不點全押。
+5. **下注**：點下注。座標點擊要先驗落點命中的是目標元素。
+6. **結算前讀 immediate**：點下注後、結算動畫開始前讀一次餘額 → `immediate_bal`，與 `before_bal − bet` 比（容差 0.01）決定 `bet_debited`。扣款可能延後，沒看到扣款不等於沒下注，所以此欄只填觀測。
+7. **等結算完**：等中獎動畫結束，**讀兩次一致**才算穩定。不得只用「值不再變」判完成。
+8. **讀 after 與 win**：讀 `after_bal`；畫面讀得到中獎金額就填 `win`，讀不到填 `null`。
+9. **讀紀錄筆數**：開遊戲內投注紀錄（或平台注單），看筆數是否多一筆 → `bet_record_seen`、`rec_count_after`；能取到注單號就填 `betid`。
+10. **截圖**：成功與失敗都截（路徑一律在 `report_dir/screenshots/` 下，完整路徑，不用裸檔名）。
+11. **退出**：回大廳，確認回得去再處理下一款。
+12. **回傳**：該款物件加進陣列；整批結束回傳陣列。批次中途失敗要回傳「已完成款的陣列」與錯誤說明，不要整批丟掉（已下注的款不補回來就對不上帳）。
+
+判準與不可違反的規則以專案 `CLAUDE.md` 為準，本檔只定義腳本與工具之間的介面。
