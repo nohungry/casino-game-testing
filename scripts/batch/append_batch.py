@@ -7,7 +7,7 @@
 
 輸入是批次腳本回傳的 JSON 陣列（也接受「被再編碼成字串的 JSON」，瀏覽器工具常這樣回傳）；
 每個元素要有哪些欄位見 docs/batch-script-skeleton.md。欄位定義見 docs/games-jsonl-schema.md。
-重跑只能由使用者以 make_batch --rerun 指定款號（AI 編排層不得自行帶 --rerun）；本工具只負責把重跑的結果誠實併進結果檔。
+重跑由 make_batch 自動排回（符合條件者）或使用者以 --rerun 指定（AI 編排層不得自行帶 --rerun）；本工具只負責把重跑的結果誠實併進結果檔。
 列上有沒有下注跡象的標記（_rerun.py）是參考、不是資金閘門；歷史腳本的 bet=0、rounds_attempted=1 等值不帶資訊。
 
 做的事（全部先驗後寫：任何一項驗證失敗就整批不寫、不建 run-meta、不動結果檔）：
@@ -18,14 +18,14 @@
      status 為 PASS 但兩證據都不是 true → 降級為 BET_UNCONFIRMED，並印出款數與清單（降級要大聲）。
      status 為 BET_NOT_PLACED 但沒有「兩欄皆 false」（含 null／缺／有 true）→ 降級為 BET_UNCONFIRMED（大聲）。
      乾淨 PASS 缺 before_bal／after_bal／bet 任一 → 降級為 BAL_UNREADABLE（大聲；不得靠缺值寫成通過）。
-     「列上有沒有下注跡象」是鍵白名單的參考標記（scripts/batch/_rerun.py，與 make_batch 共用；不是資金閘門，自動重跑已關閉）：
+     「列上有沒有下注跡象」是鍵白名單的參考標記（scripts/batch/_rerun.py，與 make_batch 共用；不是資金閘門）：
      BET_NOT_PLACED 有任何允許集合外的非空鍵（含注單號別名）→ 降級 BET_UNCONFIRMED（印鍵名，狀態誠實性）；LOAD_FAIL 同樣有跡象 → 警告（印鍵名）。
      乾淨 PASS 的 before_bal／after_bal／bet 必須是正數；bet_debited=true 卻與 immediate_bal／紀錄筆數矛盾（沒看到餘額下降且紀錄證據
      不成立）→ 降級 BET_UNCONFIRMED（大聲）；bet_record_seen=true 但兩個筆數都有值且沒增加、又沒有撐得住的扣款證據，同樣降級；
      扣款延後但 bet_record_seen 成立且筆數增加則維持。
      runner 自帶重測類 status（PASS_ON_RETEST 等）→ 整批拒收；PASS_ON_RETEST 只由本工具依同款前次產生。
      金額字串：逗號只收嚴格千分位；括號負數、Unicode 負號、K／M 尾綴、小數逗號整批拒收（不猜）。
-     非通過類卻有 true 證據或注單號 → 大聲警告（可能已下注；重跑只能由使用者以 make_batch --rerun 指定，先查遊戲內紀錄），不改狀態。
+     非通過類卻有 true 證據或注單號 → 大聲警告（可能已下注；重跑前先查遊戲內紀錄，--rerun 只能由使用者指定），不改狀態。
   4. win 只放觀測值：讀不到 → win=null、win_equals_bet=null，est_win＝after − before + bet（通過類才算；報告會標「推估」）。
   5. 不壓狀態：status 原樣寫入；不在分級表內的未知狀態原樣保留並警告。
   6. 晚入帳校正：本批第一款（或本批內相鄰款）的起手餘額與上一款的結算後餘額差 > 0.001，且兩款都是 PASS →
@@ -320,7 +320,7 @@ def finalize(row, warnings, downgraded, other_downgrades):
         pr = rerun_problem(_view(row), st, True)
         if pr:
             warnings.append(f"{where}：LOAD_FAIL 列上有下注跡象或無法判斷：{pr[2]}，可能已下注；"
-                            f"重跑只能由使用者以 make_batch --rerun 指定，且重跑前先查遊戲內投注紀錄／後台")
+                            f"make_batch 不會自動重跑它；要重跑由使用者以 --rerun 指定，且重跑前先查遊戲內投注紀錄／後台")
     win = row["win"]
     if win is not None and row["bet"] is not None:
         row["win_equals_bet"] = abs(win - row["bet"]) <= EQ_TOL

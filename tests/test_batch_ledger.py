@@ -28,7 +28,7 @@ def run(*args):
 
 class Run:
     """一個 run 目錄：清單、樣板、結果檔、（可選）run-meta、出批帳本。"""
-    def __init__(self, n_games=6, rows=None, meta=None, state="auto", codes=True, tpl="const CODES = __CODES__;\n"):
+    def __init__(self, n_games=6, rows=None, meta=None, state="auto", codes=True, tpl="const CODES = __CODES__;\n", counts=None):
         self.tmp = tempfile.TemporaryDirectory()
         self.rd = os.path.realpath(self.tmp.name)
         self.list = os.path.join(self.rd, "list.json")
@@ -45,9 +45,9 @@ class Run:
         if rows is not None:
             self.write_rows(rows)
             if state == "auto":
-                self.write_state(sorted({r["list_idx"] for r in rows if isinstance(r.get("list_idx"), int)}))
+                self.write_state(sorted({r["list_idx"] for r in rows if isinstance(r.get("list_idx"), int)}), counts)
         if isinstance(state, list):
-            self.write_state(state)
+            self.write_state(state, counts)
 
     def close(self):
         self.tmp.cleanup()
@@ -63,13 +63,18 @@ class Run:
         games = json.load(open(self.list))["games"]
         return make_batch.list_fingerprint(games)
 
-    def write_state(self, issued, **kw):
-        d = {"results": "games.jsonl", "list_fingerprint": self.fp(), "issued_list_idx": issued}
+    def write_state(self, issued, counts=None, **kw):
+        c = {str(k): 1 for k in issued}
+        c.update({str(k): v for k, v in (counts or {}).items()})
+        d = {"results": "games.jsonl", "list_fingerprint": self.fp(), "issued_list_idx": issued, "issued_count": c}
         d.update(kw)
         json.dump(d, open(self.state, "w"))
 
     def issued(self):
         return json.load(open(self.state))["issued_list_idx"]
+
+    def counts(self):
+        return {int(k): v for k, v in json.load(open(self.state))["issued_count"].items()}
 
     def mk(self, *extra, n="3", results=None, lst=None, out=None):
         return run(MAKE, "--list", lst or self.list, "--results", results or self.games, "--template", self.tpl,
@@ -108,15 +113,81 @@ class Ledger(Base):
         self.assertEqual(st["results"], "games.jsonl")
         self.assertTrue(st["list_fingerprint"])
 
-    def test_issued_games_never_return_automatically_whatever_the_rows_say(self):
-        """出過批的款：LOAD_FAIL、BET_NOT_PLACED（兩欄 false）、沒有列、全都不會自動回到批次。"""
-        rows = [row(1, "LOAD_FAIL"), row(2, "BET_NOT_PLACED", bet_debited=False, bet_record_seen=False)]
-        d = self.run_dir(rows=rows, meta={"schema_version": 2}, state=[1, 2, 3])        # 3 出過批但沒有列
+    def test_auto_rerun_only_for_clean_rows_and_never_for_lost_batches(self):
+        """兩態：乾淨 LOAD_FAIL／兩欄 false 的 BNP 被自動排回；沒有列的款、有跡象的款不會。"""
+        rows = [row(1, "LOAD_FAIL"), row(2, "BET_NOT_PLACED", bet_debited=False, bet_record_seen=False),
+                row(4, "LOAD_FAIL", retries=2), row(5, "LOAD_FAIL", bo_gamename="X")]
+        d = self.run_dir(rows=rows, meta={"schema_version": 2}, state=[1, 2, 3, 4, 5])        # 3 出過批但沒有列
         r = d.mk(n="10")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(d.batch(), [4, 5, 6])
-        self.assertNotIn("確定沒下注", r.stdout)
+        self.assertEqual(d.batch(), [6, 1, 2])                                             # 待跑優先，自動重跑在後
+        self.assertEqual(d.counts(), {1: 2, 2: 2, 3: 1, 4: 1, 5: 1, 6: 1})
+        self.assertIn("自動重跑 [1, 2]", r.stdout)
+        self.assertIn("只代表結果檔的列上未見下注跡象", r.stdout)
+        self.assertIn("list_idx [3]", r.stdout)                                           # 沒有列：大聲列出
+        self.assertIn("列上有下注跡象或無法判斷：retries", r.stdout)
+        self.assertIn("列上有下注跡象或無法判斷：bo_gamename", r.stdout)
+        self.assertNotIn("確定沒下注", r.stdout.replace("不代表確定沒下注", ""))
         self.assertNotIn("可重跑", r.stdout)
+
+    def test_auto_rerun_shares_n_with_pending_pending_first(self):
+        d = self.run_dir(n_games=6, rows=[row(1, "LOAD_FAIL"), row(2, "LOAD_FAIL")], state=[1, 2])
+        r = d.mk(n="3")
+        self.assertEqual(d.batch(), [3, 4, 5])                                             # 待跑已佔滿 -n
+        self.assertIn("其餘留待下一批", r.stdout)
+        d.write_rows([row(3, idx=3), row(4, idx=4), row(5, idx=5)], mode="a")
+        r = d.mk(n="3")
+        self.assertEqual(d.batch(), [6, 1, 2])
+
+    def test_retry_cap_counts_ledger_not_rows(self):
+        d = self.run_dir(n_games=1, rows=[row(1, "LOAD_FAIL")], state=[1], counts={1: 2})  # 帳本記 2 次、結果檔只有 1 列
+        r = d.mk(n="1")
+        self.assertNotIn(1, d.batch() or [])
+        self.assertIn("已達重試上限", r.stdout)
+        d2 = self.run_dir(n_games=1, rows=[row(1, "LOAD_FAIL"), row(1, "LOAD_FAIL", idx=2), row(1, "LOAD_FAIL", idx=3)], state=[1], counts={1: 1})
+        d2.mk(n="1")                                                                        # 帳本記 1 次、結果檔 3 列：仍可重試
+        self.assertIn(1, d2.batch())
+
+    def test_rerun_counts_toward_the_cap(self):
+        d = self.run_dir(n_games=1, rows=[row(1, "LOAD_FAIL")], state=[1])
+        d.mk("--rerun", "1", n="1")                                                         # 使用者指定重跑，帳本 1→2
+        self.assertEqual(d.counts()[1], 2)
+        d.write_rows([row(1, "LOAD_FAIL", idx=2)], mode="a")
+        r = d.mk(n="1")
+        self.assertNotIn(1, d.batch() or [])
+        self.assertIn("已達重試上限", r.stdout)
+
+    def test_last_row_status_decides_and_every_row_must_be_clean(self):
+        d = self.run_dir(n_games=3, rows=[row(1, "LOAD_FAIL", idx=1), row(1, "STUCK_RECOVERED", idx=2),
+                                         row(2, "STUCK_RECOVERED", idx=3), row(2, "LOAD_FAIL", idx=4),
+                                         row(3, "BET_UNCONFIRMED", idx=5)], state=[1, 2, 3])
+        r = d.mk(n="5")
+        self.assertIsNone(d.batch())                                                       # 1 最後狀態不在範圍；2 的舊列不乾淨；3 狀態不在範圍
+        self.assertIn("ALL_DONE", r.stdout)
+
+    def test_old_format_load_fail_rows_are_not_auto_rerun(self):
+        """歷史腳本寫死的欄位（retries／rounds_attempted／bet）可能代表下注回合：不自動重跑。"""
+        old = [row(1, "LOAD_FAIL", rounds_attempted=1, rounds_count=1, bet=0),
+               row(2, "LOAD_FAIL", rounds_attempted=3, rounds_count=0, retries=2, after_read_time="2026-01-01 00:00:00"),
+               row(3, "LOAD_FAIL", bet=0, bet_debited=None, bet_record_seen=None)]          # 3 只有「bet=0」：視為沒下注值，可重跑
+        d = self.run_dir(n_games=3, rows=old, state=[1, 2, 3])
+        d.mk(n="5")
+        self.assertEqual(d.batch(), [3])
+
+    def test_success_after_auto_rerun_closes_the_game(self):
+        d = self.run_dir(n_games=1, meta={"schema_version": 2}, state=None)
+        d.mk("--first-batch", n="1")
+        p = os.path.join(d.rd, "r1.json")
+        json.dump([{"list_idx": 1, "code": "C1", "status": "LOAD_FAIL"}], open(p, "w"))
+        self.assertEqual(run(APPEND, "--report-dir", d.rd, p).returncode, 0)
+        d.mk(n="1")
+        self.assertEqual(d.batch(), [1])                                                   # 自動重跑
+        json.dump([{"list_idx": 1, "code": "C1", "status": "PASS", "before_bal": 100.0, "after_bal": 90.0, "bet": 10.0,
+                    "win": 0, "bet_debited": True, "spin_time": "2026-01-01 00:00:02"}], open(p, "w"))
+        self.assertEqual(run(APPEND, "--report-dir", d.rd, p).returncode, 0)
+        rows = [json.loads(x) for x in open(d.games)]
+        self.assertEqual(rows[-1]["status"], "PASS_ON_RETEST")
+        self.assertIn("ALL_DONE", d.mk(n="1").stdout)
 
     def test_issued_without_rows_is_listed_loudly_every_time(self):
         d = self.run_dir(rows=[row(1)], state=[1, 2, 3])
@@ -132,16 +203,16 @@ class Ledger(Base):
         d.mk(n="10")
         self.assertEqual(d.batch(), [2, 3, 4, 5, 6])
 
-    def test_all_done_when_every_game_issued_and_prints_nonpass(self):
-        rows = [row(1, "LOAD_FAIL"), row(2), row(3, "STUCK_RECOVERED")]
+    def test_all_done_when_every_game_issued_and_prints_held(self):
+        rows = [row(1, "LOAD_FAIL", retries=1), row(2), row(3, "STUCK_RECOVERED")]
         d = self.run_dir(n_games=3, rows=rows)
         open(d.out, "w").write("old")
         r = d.mk(n="5")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("ALL_DONE", r.stdout)
         self.assertFalse(os.path.exists(d.out))                             # 舊腳本被刪
-        self.assertIn("[LOAD_FAIL｜列上未見下注跡象（僅供參考）] 1 款：list_idx [1]", r.stdout)
-        self.assertIn("[STUCK_RECOVERED｜不在參考範圍", r.stdout)
+        self.assertIn("[LOAD_FAIL｜列上有下注跡象或無法判斷：retries", r.stdout)
+        self.assertIn("[STUCK_RECOVERED｜最後狀態 STUCK_RECOVERED 不在自動重跑範圍", r.stdout)
         self.assertIn("--rerun", r.stdout)
 
     def test_all_done_with_nothing_wrong_is_plain(self):
@@ -157,14 +228,16 @@ class Ledger(Base):
         d = self.run_dir(n_games=5, rows=rows, meta={"schema_version": 2})
         r = d.mk()
         out = r.stdout
-        self.assertIn("列上未見下注跡象（僅供參考）", out)
+        self.assertIn("自動重跑候選（只代表結果檔的列上未見下注跡象，不代表確定沒下注）共 2 款：list_idx [1, 4]", out)
         self.assertIn("列上有下注跡象或無法判斷：betid", out)
         self.assertIn("列上有下注跡象或無法判斷：bo_gamename", out)
         self.assertIn("列上有下注跡象或無法判斷：bet_debited", out)
-        for banned in ("確定沒下注", "可重跑", "自動重跑"):
-            self.assertNotIn(banned, out)
+        self.assertNotIn("確定沒下注", out.replace("不代表確定沒下注", ""))
+        self.assertNotIn("可重跑", out)
         old = self.run_dir(n_games=1, rows=[row(1, "BET_NOT_PLACED", bet_debited=False, bet_record_seen=False)])   # 無 run-meta
-        self.assertIn("無法判斷", old.mk().stdout)
+        o = old.mk().stdout
+        self.assertIn("無法判斷", o)
+        self.assertIsNone(old.batch())                                                      # 舊資料的 BNP 不自動重跑
 
     # ---- --rerun ----
     def test_rerun_appends_user_named_games_without_using_n(self):
@@ -226,8 +299,14 @@ class Ledger(Base):
         for label, content, msg in (("壞檔", "{oops", "無法解析"),
                                     ("舊格式", json.dumps({"results": "games.jsonl", "list_fingerprint": d.fp(), "max_idx": 0,
                                                          "list_idx": [1]}), "舊格式"),
+                                    ("上一版格式（沒有 issued_count）", json.dumps({"results": "games.jsonl", "list_fingerprint": d.fp(),
+                                                                                  "issued_list_idx": [1]}), "舊格式"),
                                     ("型別錯", json.dumps({"results": "games.jsonl", "list_fingerprint": d.fp(),
-                                                         "issued_list_idx": ["a"]}), "無法解析")):
+                                                         "issued_list_idx": ["a"], "issued_count": {"a": 1}}), "無法解析"),
+                                    ("次數與帳本不一致", json.dumps({"results": "games.jsonl", "list_fingerprint": d.fp(),
+                                                                    "issued_list_idx": [1, 2], "issued_count": {"1": 1}}), "無法解析"),
+                                    ("次數 0", json.dumps({"results": "games.jsonl", "list_fingerprint": d.fp(),
+                                                         "issued_list_idx": [1], "issued_count": {"1": 0}}), "無法解析")):
             with self.subTest(label):
                 open(d.state, "w").write(content)
                 r = d.mk()
@@ -478,80 +557,149 @@ class R5Leftovers(Base):
         self.assertIn("🔴 出過批但結果檔沒有列", r.stdout)
         self.assertIn("list_idx [1, 2, 3]", r.stdout)
 
-    def test_b6_repeated_load_fail_never_returns_without_user_rerun(self):
+    def test_b6_repeated_load_fail_is_capped_and_ack_cannot_bypass(self):
         d = self.run_dir(n_games=1)
         d.mk(n="1")
         d.write_rows([row(1, "LOAD_FAIL")])
-        for _ in range(3):                                                         # 原先靠 ack 繞過重試上限
+        r = d.mk(n="1")
+        self.assertEqual(d.batch(), [1])                                           # 自動重試上限 1：回來一次
+        d.write_rows([row(1, "LOAD_FAIL", idx=2)], mode="a")
+        for _ in range(3):                                                         # 原先靠 ack 繞過；旗標已不存在
             r = d.mk(n="1")
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIsNone(d.batch())
-            self.assertIn("ALL_DONE", r.stdout)
-        r = d.mk("--rerun", "1")
+            self.assertIn("已達重試上限", r.stdout)
+        self.assertEqual(d.mk("--ack-missing-batch", "1").returncode, 2)
+        d.mk("--rerun", "1")
         self.assertEqual(d.batch(), [1])                                           # 使用者指定才回到批次
 
 
 class RandomOperations(Base):
-    """固定 seed 的隨機操作序列。模型只追蹤「出過批」的款；斷言：
-    ① 任何曾出過批的款出現在新批 ⇒ 該款在本次 --rerun 內；
-    ② 無法保證時（沒有帳本卻有結果列）必須退出 2，且舊 --out 已刪；
-    ③ 帳本只增不減。"""
-    OPS = ["make", "make", "make_rerun", "append_all", "append_partial", "append_none", "late_old_append", "rename_results",
-           "clear_results", "restore_backup", "delete_state", "copy_results_to_new_dir"]
+    """固定 seed 的隨機操作序列。測試自帶獨立的預期模型（不呼叫工具的判斷函式）：
+    ① 非 --rerun 的批次成員必須精確等於「待跑前 n 款＋符合自動重跑條件①-④的款（補滿 n）」；
+    ② 出過批的款出現在新批 ⇒ 在本次 --rerun 內，或符合 ①-④；
+    ③ 退出 2 當且僅當模型預測會拒絕（無帳本卻有結果列、--first-batch 衝突、--rerun 指到已通過的款），且舊 --out 已刪；
+    ④ 帳本只增不減，出批次數與模型逐款相等。"""
+    OPS = ["make", "make", "make", "make_rerun", "append_all", "append_all", "append_partial", "append_none", "late_old_append",
+           "rename_results", "clear_results", "restore_backup", "delete_state", "copy_results_to_new_dir"]
+    KINDS = ["PASS", "LF_CLEAN", "LF_CLEAN", "LF_CLEAN", "LF_DIRTY", "BNP_CLEAN", "BNP_CLEAN", "BNP_DIRTY", "STUCK"]
+    AUTO = ("LOAD_FAIL", "BET_NOT_PLACED")
+    CLEAN_KEYS = {"idx", "list_idx", "status", "code"}
+
+    @staticmethod
+    def mkrow(k, kind, idx):
+        r = row(k, {"PASS": "PASS", "LF_CLEAN": "LOAD_FAIL", "LF_DIRTY": "LOAD_FAIL", "BNP_CLEAN": "BET_NOT_PLACED",
+                    "BNP_DIRTY": "BET_NOT_PLACED", "STUCK": "STUCK_RECOVERED"}[kind], idx=idx)
+        if kind == "LF_DIRTY":
+            r["retries"] = 2
+        if kind.startswith("BNP"):
+            r.update(bet_debited=False, bet_record_seen=(False if kind == "BNP_CLEAN" else None))
+        return r
+
+    def oracle_clean(self, r):
+        st = r.get("status")
+        if st == "LOAD_FAIL":
+            return set(r) <= self.CLEAN_KEYS
+        if st == "BET_NOT_PLACED":
+            return set(r) <= self.CLEAN_KEYS | {"bet_debited", "bet_record_seen"} and r.get("bet_debited") is False \
+                and r.get("bet_record_seen") is False
+        return False
+
+    def read_rows(self, d):
+        if not os.path.exists(d.games):
+            return {}
+        out = {}
+        for ln in open(d.games):
+            if ln.strip():
+                r = json.loads(ln)
+                out.setdefault(r["list_idx"], []).append(r)
+        return out
 
     def test_random_sequences(self):
-        total_make = total_batches = total_refused = total_rerun = total_flag_refused = 0
-        for seed in range(12):
+        stats = dict(batches=0, auto=0, rerun=0, refused=0, flag_refused=0, held_dirty=0, held_cap=0, lost=0, rerun_refused=0)
+        for seed in range(60):
             rnd = random.Random(1000 + seed)
-            d = Run(n_games=rnd.randint(4, 9))
+            d = Run(n_games=rnd.randint(4, 9), meta={"schema_version": 2})
+            os.unlink(os.path.join(d.rd, "run-meta.json"))      # 一開始是全新目錄；run-meta 由下面的 first-batch 情形覆蓋
+            json.dump({"schema_version": 2}, open(os.path.join(d.rd, "run-meta.json"), "w"))
             self.addCleanup(d.close)
-            issued, batches, snapshot, idx = set(), [], None, 0
-            for step in range(14):
+            count, batches, snapshot, idx = {}, [], None, 0
+            for step in range(16):
                 op = rnd.choice(self.OPS)
                 if op in ("make", "make_rerun"):
                     had_state = os.path.exists(d.state)
-                    has_rows = os.path.exists(d.games) and os.path.getsize(d.games) > 0
+                    rows_now = self.read_rows(d)
+                    has_rows = any(rows_now.values())
                     if not had_state and not has_rows:
-                        issued = set()          # 帳本與結果檔都不在＝等同新的 run（已知限制，工具無從得知）
+                        count = {}                              # 帳本與結果檔都不在＝等同新的 run（已知限制）
                     rerun = []
-                    if op == "make_rerun" and issued:
-                        rerun = sorted(rnd.sample(sorted(issued), rnd.randint(1, min(2, len(issued)))))
-                    args = ("--rerun", ",".join(map(str, rerun))) if rerun else ()
-                    if rnd.random() < 0.4:
-                        args += ("--first-batch",)
-                    r = d.mk(*args, n=str(rnd.randint(1, 3)))
-                    total_make += 1
-                    if "--first-batch" in args and (had_state or has_rows):
-                        self.assertEqual(r.returncode, 2, "有帳本或結果列時帶 --first-batch 必須退出 2")
-                        total_flag_refused += 1
-                    if r.returncode == 2:
-                        total_refused += 1
+                    if op == "make_rerun" and count:
+                        rerun = sorted(rnd.sample(sorted(count), rnd.randint(1, min(2, len(count)))))
+                    flag = rnd.random() < 0.4
+                    args = (("--rerun", ",".join(map(str, rerun))) if rerun else ()) + (("--first-batch",) if flag else ())
+                    n = rnd.randint(2, 6)
+                    # ---- 預期 ----
+                    passed = {k for k, rs in rows_now.items() if any(r["status"] == "PASS" for r in rs)}
+                    expect_2 = (not had_state and has_rows) or (not had_state and not flag) \
+                        or (flag and (had_state or has_rows)) or bool(set(rerun) & passed)
+                    if not had_state and not has_rows and not flag:
+                        expect_2 = True                          # 有 run-meta、無帳本、沒帶 --first-batch
+                    r = d.mk(*args, n=str(n))
+                    if expect_2:
+                        stats["refused"] += 1
+                        stats["flag_refused"] += int(flag and (had_state or has_rows))
+                        stats["rerun_refused"] += int(bool(set(rerun) & passed))
+                        self.assertEqual(r.returncode, 2, f"seed={seed} step={step} 應拒絕：{r.stdout}{r.stderr}")
                         self.assertFalse(os.path.exists(d.out), "退出 2 後舊 --out 必須已刪除")
                         continue
-                    self.assertEqual(r.returncode, 0, r.stderr)
-                    if not had_state and has_rows:
-                        self.fail("沒有帳本卻有結果列，必須退出 2")
-                    b = d.batch()
+                    self.assertEqual(r.returncode, 0, f"seed={seed} step={step}：{r.stderr}")
+                    all_games = list(range(1, d.n_games + 1))
+                    issued_eff = set(count) | {k for k, rs in rows_now.items() if rs}
+                    for k in issued_eff:
+                        count.setdefault(k, 1)
+                    pending = [k for k in all_games if k not in issued_eff]
+                    elig = []
+                    for k in all_games:
+                        rs = rows_now.get(k)
+                        if k not in issued_eff or not rs or k in passed:
+                            continue
+                        last = max(rs, key=lambda x: x["idx"])
+                        if last["status"] in self.AUTO and all(self.oracle_clean(x) for x in rs) and count[k] < 2 \
+                                and not any(x["status"] == "PASS_ON_RETEST" for x in rs):
+                            elig.append(k)
+                        elif k in issued_eff and last["status"] in self.AUTO and count[k] >= 2 and all(self.oracle_clean(x) for x in rs):
+                            stats["held_cap"] += 1
+                        elif last["status"] in self.AUTO:
+                            stats["held_dirty"] += 1
+                    stats["lost"] += len([k for k in issued_eff if not rows_now.get(k)])
+                    exp_pending = pending[:n]
+                    exp_auto = elig[:max(0, n - len(exp_pending))]
+                    exp = exp_pending + exp_auto + [k for k in rerun if k not in exp_pending and k not in exp_auto]
+                    b = d.batch() if exp else None
+                    self.assertEqual(b, exp if exp else None, f"seed={seed} step={step} 批次與模型不符")
+                    for k in (b or []):
+                        self.assertTrue(k not in issued_eff or k in rerun or k in elig,
+                                        f"seed={seed} step={step}：款 {k} 出過批卻不符 --rerun 或 ①-④")
+                    stats["batches"] += bool(b)
+                    stats["auto"] += len(exp_auto)
+                    stats["rerun"] += len(rerun)
+                    for k in (b or []):
+                        count[k] = count.get(k, 0) + 1
                     if b:
-                        total_batches += 1
-                        total_rerun += len(rerun)
-                        for k in b:
-                            self.assertTrue(k not in issued or k in rerun,
-                                            f"seed={seed} step={step}：款 {k} 出過批卻沒被 --rerun 指定就回到批次")
                         batches.append(list(b))
-                        issued |= set(b)
-                    self.assertTrue(issued <= set(d.issued()), "帳本只增不減")
+                    st = {int(k): v for k, v in json.load(open(d.state))["issued_count"].items()}
+                    self.assertEqual(st, count, f"seed={seed} step={step} 帳本次數與模型不符（或帳本減少）")
                 elif op in ("append_all", "append_partial") and batches:
-                    b = batches[-1]
-                    ks = b if op == "append_all" else b[: max(1, len(b) // 2)]
+                    bt = batches[-1]
+                    ks = bt if op == "append_all" else bt[: max(1, len(bt) // 2)]
                     rows = []
                     for k in ks:
                         idx += 1
-                        rows.append(row(k, rnd.choice(["PASS", "LOAD_FAIL", "BET_NOT_PLACED"]), idx=idx))
+                        rows.append(self.mkrow(k, rnd.choice(self.KINDS), idx))
                     d.write_rows(rows, mode="a")
                 elif op == "late_old_append" and len(batches) > 1:
                     idx += 1
-                    d.write_rows([row(batches[0][0], "PASS", idx=idx)], mode="a")
+                    d.write_rows([self.mkrow(batches[0][0], rnd.choice(self.KINDS), idx)], mode="a")
                 elif op == "rename_results" and os.path.exists(d.games):
                     snapshot = open(d.games).read()
                     os.rename(d.games, d.games + ".old")
@@ -567,11 +715,16 @@ class RandomOperations(Base):
                     shutil.copy(d.games, nd.games)
                     json.dump(json.load(open(d.list)), open(nd.list, "w"))
                     self.assertEqual(nd.mk().returncode, 2, "只複製結果檔到新目錄（沒有帳本）必須退出 2")
-        # 正對照：序列確實涵蓋了出批、--rerun、退出 2 三種情況
-        self.assertGreater(total_batches, 20)
-        self.assertGreater(total_rerun, 3)
-        self.assertGreater(total_refused, 3)
-        self.assertGreater(total_flag_refused, 1)
+        # 正對照：兩態都量到
+        self.assertGreater(stats["batches"], 25, stats)
+        self.assertGreater(stats["auto"], 5, stats)           # 乾淨列真的被自動重跑
+        self.assertGreater(stats["held_dirty"], 2, stats)     # 有跡象的列沒被重跑
+        self.assertGreater(stats["held_cap"], 1, stats)       # 達上限的款沒被重跑
+        self.assertGreater(stats["lost"], 2, stats)           # 出過批沒有列的款沒被重跑
+        self.assertGreater(stats["rerun"], 2, stats)
+        self.assertGreater(stats["flag_refused"], 1, stats)
+        self.assertGreater(stats["refused"], 3, stats)
+        self.assertGreater(stats["rerun_refused"], 0, stats)
 
 
 class RealAppendInterop(Base):
@@ -587,10 +740,9 @@ class RealAppendInterop(Base):
         self.assertEqual(r.returncode, 0, r.stderr)
         r = d.mk(n="3")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("ALL_DONE", r.stdout)                                 # 3 出過批但沒列：不重派，只大聲列出
+        self.assertEqual(d.batch(), [1])                                    # 1 乾淨 LOAD_FAIL：自動重跑；3 沒有列：不重派
         self.assertIn("list_idx [3]", r.stdout)
-        r = d.mk("--rerun", "1")
-        self.assertEqual(d.batch(), [1])
+        self.assertIn("🔴 出過批但結果檔沒有列", r.stdout)
 
 
 if __name__ == "__main__":

@@ -764,7 +764,8 @@ class SecondReviewAppend(Base):
         self.assertIn("偵測不到", sk)
         self.assertIn("被拒收", sk)
         self.assertNotIn("--ack-missing-batch", sk)
-        for must in ("issued_list_idx", "AI 編排層不得自行帶 `--rerun`", "帳本與結果檔一起消失等同新的 run", "歷史腳本的 `bet=0`"):
+        for must in ("issued_list_idx", "issued_count", "AI 編排層不得自行帶 `--rerun`", "帳本與結果檔一起消失等同新的 run", "歷史腳本的 `bet=0`",
+                     "`LOAD_FAIL` 列只回身分、狀態、說明", "舊格式列", "不要手動刪除、還原或編輯 `make_batch.state.json`"):
             self.assertIn(must, sk)
 
 
@@ -1160,7 +1161,7 @@ class DocsStateKnownRisks(unittest.TestCase):
     def test_skeleton_states_one_round_per_row_and_lost_return_rule(self):
         with open(os.path.join(ROOT, "docs/batch-script-skeleton.md"), encoding="utf-8") as f:
             txt = f.read()
-        for must in ("一輪一列", "永遠不會自動回到批次", "after ≈ before − bet", "錯誤說明另放"):
+        for must in ("一輪一列", "永不自動回來", "after ≈ before − bet", "錯誤說明另放"):
             self.assertIn(must, txt)
 
     def test_skill_6_5_matches_tool_policy(self):
@@ -1171,21 +1172,27 @@ class DocsStateKnownRisks(unittest.TestCase):
         self.assertIn("`STUCK_RECOVERED` **不自動重試**", sec)
         self.assertNotIn("`LOAD_FAIL` / `STUCK_RECOVERED`", sec)
         self.assertIn("retest_of", sec)
-        self.assertIn("自動重跑已關閉", sec)
+        self.assertIn("自動重跑由 `scripts/batch/make_batch.py` 依出批帳本執行", sec)
+        self.assertIn("不代表確定沒下注", sec)
+        self.assertIn("舊格式列不會自動重跑", sec)
+        self.assertIn("不要手動刪除、還原或編輯 `make_batch.state.json`", sec)
         self.assertIn("--first-batch", sec)
         self.assertIn("編排層（AI）不得自行帶 `--rerun`", sec)
         self.assertNotIn("--ack-missing-batch", sec)
-        self.assertNotIn("確定沒下注", sec)
+        self.assertNotIn("確定沒下注", sec.replace("不代表確定沒下注", ""))
 
     def test_runner_agent_doc_says_no_auto_rerun_and_headers_state_the_rule(self):
         runner = open(os.path.join(ROOT, ".claude/agents/game-batch-runner.md"), encoding="utf-8").read()
-        self.assertIn("不得自行重跑", runner)
+        self.assertIn("runner 不得自行重跑", runner)
+        self.assertIn("`LOAD_FAIL` 列只回身分、狀態、說明", runner)
         self.assertIn("--rerun", runner)
         for rel in ("scripts/batch/make_batch.py", "scripts/batch/_rerun.py", "scripts/batch/append_batch.py"):
             txt = open(os.path.join(ROOT, rel), encoding="utf-8").read()
             with self.subTest(rel):
                 self.assertIn("AI 編排層不得自行帶", txt)
                 self.assertIn("不是資金閘門", txt)
+                if rel.endswith("make_batch.py"):
+                    self.assertIn("不要手動刪除、還原或編輯 make_batch.state.json", txt)
                 self.assertIn("rounds_attempted=1", txt)
 
 
