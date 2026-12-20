@@ -12,13 +12,21 @@
   done        任何一列是乾淨通過（PASS）                            → 不再跑
   conditional 沒有乾淨通過，但有附條件通過（未結算、等後台確認、異常備註、補測後才過…）
                                                                     → 不重跑（下注已成立），逐 status 印出清單與款數
-  rerun       所有列的 status 都在「確定沒下注」白名單內            → 排進待跑（會重跑）
-  excluded    其餘（含下注未確認、卡住重開、讀不到餘額、未知狀態…）→ 不自動重跑，逐 status 印出清單與排除數
-  pending     完全沒有該款的列                                      → 排進待跑
-重跑會再下一次注，所以白名單只放「有明確定義、確定沒下注」的 status（見 RERUN_SAFE_STATUSES）。
+  rerun       所有列都是白名單 status「且證據欄相符」、且白名單列少於 2 筆   → 排進待跑（會重跑）
+  excluded    其餘（含下注未確認、卡住重開、讀不到餘額、未知狀態、證據不符、已達重試上限…）
+                                                                    → 不自動重跑，逐 status 與原因印出清單與排除數
+  pending     完全沒有該款的列                                      → 排進待跑（排在 rerun 前面）
+重跑會再下一次注，所以白名單只放「有明確定義、確定沒下注」的 status（見 RERUN_SAFE_STATUSES），且每一列都要有證據：
+  BET_NOT_PLACED  bet_debited is False 且 bet_record_seen is False（任一欄 null／缺／true 都不行）；
+                  run-meta schema_version 不是 2（舊資料，舊語意不保證兩欄皆有觀測）→ 一律不自動重跑
+  LOAD_FAIL       bet_debited、bet_record_seen 都不是 true，且 betid 為空（不用 delta 判斷）
+重試上限：同一款白名單列達 2 筆（原跑＋1 次重試）就不再自動重跑，歸「不自動重跑」並列清單，由人決定。
 任何一列落在白名單之外，整款就不自動重跑——可能已扣錢，重跑＝重複下注，要由人看過再決定。
+run-meta.json 讀 --results 所在目錄；不存在視同舊資料。
 
-資料不完整時一律拒絕（不猜）：結果檔有壞行、或有列缺整數 list_idx（無法歸屬，可能讓已下注的款被當成沒跑）→ 退出碼 2。
+資料不完整時一律拒絕（不猜）：結果檔有壞行、或有列缺整數 list_idx（無法歸屬，可能讓已下注的款被當成沒跑）、
+結果檔有不在清單內的 list_idx、或同 list_idx 的 code 與清單不符（清單換過）→ 退出碼 2。
+ALL_DONE 時若 --out 檔已存在（上一批腳本），會刪除並印出，避免誤重跑。
 退出碼：0 正常（含 ALL_DONE）；2 參數／輸入錯誤。
 """
 import argparse
@@ -41,8 +49,35 @@ from report_common import CLEAN_PASS, CONDITIONAL_PASS, classify_status, lkey, l
 RERUN_SAFE_STATUSES = frozenset({"LOAD_FAIL", "BET_NOT_PLACED"})
 
 
-def read_results(path):
-    """回傳 {list_idx: [status, …]}。壞行或缺 list_idx 的列＝無法保證覆蓋判定，拒絕。"""
+REPEAT_CAP = 2     # 同款白名單列達此數（原跑＋1 次重試）就不再自動重跑
+
+
+def _empty_betid(b):
+    return b is None or b == [] or b == "" or (isinstance(b, list) and all(x in (None, "") for x in b))
+
+
+def rerun_evidence_problem(row, schema2):
+    """白名單 status 的這一列證據是否相符。回傳 None＝相符（可重跑）；否則回傳不符原因（給人看）。"""
+    st = row.get("status")
+    st = st.strip() if isinstance(st, str) else st
+    deb, rec = row.get("bet_debited"), row.get("bet_record_seen")
+    if st == "BET_NOT_PLACED":
+        if not schema2:
+            return "舊資料（run-meta 的 schema_version 不是 2 或缺）BET_NOT_PLACED 不保證兩欄皆有觀測"
+        if deb is False and rec is False:
+            return None
+        return f"證據不符：BET_NOT_PLACED 須 bet_debited 與 bet_record_seen 皆 false（現為 {deb!r}／{rec!r}）"
+    if st == "LOAD_FAIL":
+        if deb is True or rec is True:
+            return f"證據不符：LOAD_FAIL 但有下注成立證據（bet_debited={deb!r}、bet_record_seen={rec!r}）"
+        if not _empty_betid(row.get("betid")):
+            return "證據不符：LOAD_FAIL 但有注單號"
+        return None
+    return "status 不在白名單"
+
+
+def read_results(path, games=None):
+    """回傳 {list_idx: [整列, …]}。壞行、缺 list_idx、不在清單內、code 與清單不符＝無法保證覆蓋判定，拒絕。"""
     if not os.path.exists(path):
         return {}
     rows, bad = load_jsonl_ex(path)
@@ -55,44 +90,81 @@ def read_results(path):
         if k is None:
             orphan.append((r.get("idx"), r.get("status")))
             continue
-        out.setdefault(k, []).append(r.get("status"))
+        out.setdefault(k, []).append(r)
     if orphan:
         raise ValueError(f"結果檔有 {len(orphan)} 列缺整數 list_idx（無法歸屬到清單，例：idx/status={orphan[:3]}）；"
                          f"這些款可能已下注，先補 list_idx 再執行，否則會被當成沒跑而重複下注。")
+    if games is not None:
+        by = {lkey(g.get("idx")): g for g in games}
+        stray = sorted(set(out) - set(by))
+        if stray:
+            raise ValueError(f"結果檔有 {len(stray)} 個 list_idx 不在清單內：{stray[:10]}；清單可能換過，"
+                             f"已跑判定會張冠李戴，先確認清單與結果檔是否同一批再執行。")
+        for k, rs in out.items():
+            lc = by[k].get("code")
+            for r in rs:
+                rcde = r.get("code")
+                if lc is not None and rcde is not None and str(lc) != str(rcde):
+                    raise ValueError(f"list_idx={k} 的 code 不符：結果檔 idx={r.get('idx')} 是 {rcde!r}、清單是 {lc!r}；"
+                                     f"清單可能換過，先確認再執行。")
     return out
 
 
-def classify_game(statuses):
-    """statuses＝該款所有列的 status。回傳 'pending'｜'done'｜'conditional'｜'rerun'｜'excluded'。"""
-    if not statuses:
-        return "pending"
-    if any(classify_status(s) == CLEAN_PASS for s in statuses):
-        return "done"
-    if any(classify_status(s) == CONDITIONAL_PASS for s in statuses):
-        return "conditional"
-    if all(isinstance(s, str) and s.strip() in RERUN_SAFE_STATUSES for s in statuses):
-        return "rerun"
-    return "excluded"
+def read_schema2(results_path):
+    """run-meta.json（與結果檔同目錄）是否 schema_version==2；不存在、壞檔、版本不符＝False（舊資料）。"""
+    mp = os.path.join(os.path.dirname(os.path.abspath(results_path)), "run-meta.json")
+    try:
+        with open(mp, encoding="utf-8") as f:
+            v = json.load(f).get("schema_version")
+    except Exception:  # noqa: BLE001
+        return False
+    return v == 2 and not isinstance(v, bool)
 
 
-def plan(games, results, n):
-    """回傳 dict：todo（本批）、counts、excluded（{status: [idx…]}）、remaining（尚未做完且可自動做的款數）。"""
+def classify_game(rows, schema2):
+    """rows＝該款所有列（dict）。回傳 (bucket, reason)；bucket：'pending'｜'done'｜'conditional'｜'rerun'｜'excluded'。
+    reason 只在 excluded 且屬「白名單 status 但被擋下」時有值。"""
+    if not rows:
+        return "pending", None
+    sts = [r.get("status") for r in rows]
+    if any(classify_status(s) == CLEAN_PASS for s in sts):
+        return "done", None
+    if any(classify_status(s) == CONDITIONAL_PASS for s in sts):
+        return "conditional", None
+    if not all(isinstance(s, str) and s.strip() in RERUN_SAFE_STATUSES for s in sts):
+        return "excluded", None
+    problems = [p for p in (rerun_evidence_problem(r, schema2) for r in rows) if p]
+    if problems:
+        return "excluded", problems[0]
+    if len(rows) >= REPEAT_CAP:
+        return "excluded", f"已達重試上限（白名單列 {len(rows)} 筆，原跑＋1 次重試）"
+    return "rerun", None
+
+
+def plan(games, results, n, schema2=True):
+    """回傳 dict：todo（本批）、buckets、excluded／conditional（{標籤: [idx…]}）、queue_len。待跑排在重跑前面。"""
     buckets = {"pending": [], "done": [], "conditional": [], "rerun": [], "excluded": []}
+    reasons = {}
     for g in games:
         k = lkey(g.get("idx"))
-        buckets[classify_game(results.get(k, []))].append(g)
-    queue = buckets["pending"] + buckets["rerun"]
-    queue.sort(key=lambda g: lkey(g.get("idx")))     # 依清單序，重跑不插隊也不被遺忘
+        b, why = classify_game(results.get(k, []), schema2)
+        buckets[b].append(g)
+        if why:
+            reasons[k] = why
+    key = lambda g: lkey(g.get("idx"))
+    queue = sorted(buckets["pending"], key=key) + sorted(buckets["rerun"], key=key)   # 沒跑過的先，重跑殿後
     todo = queue[:n]
     def by_status(bucket):
         out = {}
         for g in buckets[bucket]:
             k = lkey(g.get("idx"))
-            sts = sorted({str(s).strip() if isinstance(s, str) else repr(s) for s in results.get(k, [])})
-            out.setdefault("/".join(sts), []).append(k)
+            sts = sorted({str(r.get("status")).strip() if isinstance(r.get("status"), str) else repr(r.get("status"))
+                          for r in results.get(k, [])})
+            label = "/".join(sts) + (f"｜{reasons[k].split('：')[0]}" if k in reasons else "")
+            out.setdefault(label, []).append(k)
         return out
     return {"todo": todo, "buckets": buckets, "excluded": by_status("excluded"),
-            "conditional": by_status("conditional"), "queue_len": len(queue)}
+            "conditional": by_status("conditional"), "queue_len": len(queue), "reasons": reasons}
 
 
 def main(argv=None):
@@ -116,7 +188,7 @@ def main(argv=None):
         idxs = [lkey(g.get("idx")) for g in games]
         if len(set(idxs)) != len(idxs):
             print("清單 idx 有重複，無法判定已跑與否；先修清單。", file=sys.stderr); return 2
-        results = read_results(a.results)
+        results = read_results(a.results, games)
         with open(a.template, encoding="utf-8") as f:
             tpl = f.read()
     except (ValueError, OSError) as e:
@@ -124,8 +196,8 @@ def main(argv=None):
     if a.placeholder not in tpl:
         print(f"樣板裡找不到佔位字串 {a.placeholder!r}；沒寫出任何檔。", file=sys.stderr); return 2
 
-    p = plan(games, results, a.count)
-    stray = sorted(set(results) - set(idxs))
+    schema2 = read_schema2(a.results)
+    p = plan(games, results, a.count, schema2)
     todo = p["todo"]
     nb = {k: len(v) for k, v in p["buckets"].items()}
     ex_total = sum(len(v) for v in p["excluded"].values())
@@ -140,9 +212,16 @@ def main(argv=None):
         print(f"🔴 不自動重跑（可能已扣錢，重跑＝重複下注，需人判斷）共 {ex_total} 款：")
         for sts, ids in sorted(p["excluded"].items()):
             print(f"   [{sts}] {len(ids)} 款：list_idx {sorted(ids)}")
-    if stray:
-        print(f"⚠ 結果檔有 {len(stray)} 個 list_idx 不在清單內：{stray[:10]}（不影響本批，請確認清單是否換過）")
+    if p["reasons"]:
+        print("🔴 這些款有白名單 status、卻因下列原因不自動重跑（不是「可能已扣錢」，是證據不符／舊資料／已達上限）：")
+        for k, why in sorted(p["reasons"].items()):
+            print(f"   list_idx {k}：{why}")
+    if not schema2 and any(r.get("status") == "BET_NOT_PLACED" for rs in results.values() for r in rs):
+        print("⚠ run-meta 不是 schema_version=2（舊資料）：BET_NOT_PLACED 一律不自動重跑（舊語意，需人看過）")
     if not todo:
+        if os.path.exists(a.out):
+            os.unlink(a.out)
+            print(f"已刪除舊的批次腳本 {a.out}（避免誤重跑上一批）")
         print("ALL_DONE" + ("（但仍有不自動重跑的款，見上）" if ex_total else ""))
         return 0
     rr = [lkey(g["idx"]) for g in todo if results.get(lkey(g["idx"]))]

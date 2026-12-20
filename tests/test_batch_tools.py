@@ -425,9 +425,17 @@ class ValidatorAcceptsOutput(Base):
         self.assertEqual(rc_, 1)
 
 
+def load_make():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("make_batch_t", MAKE)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
 class MakeBatch(Base):
-    def setup_make(self, results, n_games=6, tpl="const CODES = __CODES__;\n"):
-        d = self.mk()
+    def setup_make(self, results, n_games=6, tpl="const CODES = __CODES__;\n", meta=None):
+        d = self.mk(meta=meta)
         self.glist = os.path.join(d.rd, "list.json")
         json.dump({"games": [{"idx": i, "name": f"G{i}", "code": f"C{i}"} for i in range(1, n_games + 1)]},
                   open(self.glist, "w"))
@@ -455,31 +463,31 @@ class MakeBatch(Base):
         self.assertIn("剩餘可自動執行 3 款", r.stdout)         # 分母來自清單，不是寫死的款數
 
     def test_rerun_classification_matrix(self):
-        """逐 status 斷言：只有 LOAD_FAIL／BET_NOT_PLACED 會被重跑；通過類算已跑；其餘（含未知）排除。"""
+        """逐 status 斷言：只有證據相符的 LOAD_FAIL／BET_NOT_PLACED 會被重跑；通過類算已跑；其餘（含未知）排除。"""
         rerun = {"LOAD_FAIL", "BET_NOT_PLACED"}
         clean = set(rc.CLEAN_PASS_STATUSES)
         conditional = set(rc.CONDITIONAL_PASS_STATUSES)
         others = (set(rc.FAIL_STATUSES) - rerun) | {"TOTALLY_UNKNOWN", "", None, 7}
         self.assertEqual(rerun, {"LOAD_FAIL", "BET_NOT_PLACED"})
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("make_batch_t", MAKE)
-        m = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(m)
+        m = load_make()
+        def g(s):
+            return [{"status": s, "bet_debited": False, "bet_record_seen": False}]
         for s in sorted(rerun):
-            self.assertEqual(m.classify_game([s]), "rerun", s)
+            self.assertEqual(m.classify_game(g(s), True)[0], "rerun", s)
         for s in sorted(clean):
-            self.assertEqual(m.classify_game([s]), "done", s)
+            self.assertEqual(m.classify_game(g(s), True)[0], "done", s)
         for s in sorted(conditional):                      # 下注已成立：不重跑，但要另列出來，不能只算進「已通過」
-            self.assertEqual(m.classify_game([s]), "conditional", s)
+            self.assertEqual(m.classify_game(g(s), True)[0], "conditional", s)
         for s in sorted(others, key=repr):
-            self.assertEqual(m.classify_game([s]), "excluded", repr(s))
-        self.assertEqual(m.classify_game([]), "pending")
+            self.assertEqual(m.classify_game(g(s), True)[0], "excluded", repr(s))
+        self.assertEqual(m.classify_game([], True)[0], "pending")
         # 多列：任一列可能已下注 → 不重跑；任一列通過 → 已跑
-        self.assertEqual(m.classify_game(["LOAD_FAIL", "BET_UNCONFIRMED"]), "excluded")
-        self.assertEqual(m.classify_game(["BET_UNCONFIRMED", "LOAD_FAIL"]), "excluded")
-        self.assertEqual(m.classify_game(["LOAD_FAIL", "LOAD_FAIL"]), "rerun")
-        self.assertEqual(m.classify_game(["LOAD_FAIL", "PASS_ON_RETEST"]), "conditional")
-        self.assertEqual(m.classify_game(["PASS_UNSETTLED", "PASS"]), "done")
+        lf = {"status": "LOAD_FAIL"}
+        self.assertEqual(m.classify_game([lf, {"status": "BET_UNCONFIRMED"}], True)[0], "excluded")
+        self.assertEqual(m.classify_game([{"status": "BET_UNCONFIRMED"}, lf], True)[0], "excluded")
+        self.assertEqual(m.classify_game([lf], True)[0], "rerun")
+        self.assertEqual(m.classify_game([lf, {"status": "PASS_ON_RETEST"}], True)[0], "conditional")
+        self.assertEqual(m.classify_game([{"status": "PASS_UNSETTLED"}, {"status": "PASS"}], True)[0], "done")
 
     def test_end_to_end_selection_and_excluded_report(self):
         results = [
@@ -487,15 +495,15 @@ class MakeBatch(Base):
             {"idx": 2, "list_idx": 2, "status": "LOAD_FAIL"},
             {"idx": 3, "list_idx": 3, "status": "BET_UNCONFIRMED"},
             {"idx": 4, "list_idx": 4, "status": "PASS_UNSETTLED"},
-            {"idx": 5, "list_idx": 5, "status": "BET_NOT_PLACED"},
+            {"idx": 5, "list_idx": 5, "status": "BET_NOT_PLACED", "bet_debited": False, "bet_record_seen": False},
             {"idx": 6, "list_idx": 6, "status": "PASS_PENDING_BO"},
             {"idx": 7, "list_idx": 7, "status": "STUCK_RECOVERED"},
             {"idx": 8, "list_idx": 8, "status": "BRAND_NEW_STATUS"},
         ]
-        d = self.setup_make(results, n_games=10)
+        d = self.setup_make(results, n_games=10, meta={"schema_version": 2})
         r = self.make(d, "-n", "10")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual([c[2] for c in self.codes()], [2, 5, 9, 10])     # 重跑 2、5；未跑 9、10；其餘一律不重跑
+        self.assertEqual([c[2] for c in self.codes()], [9, 10, 2, 5])     # 未跑 9、10 排前；重跑 2、5；其餘一律不重跑
         out = r.stdout
         self.assertIn("不自動重跑", out)
         self.assertIn("共 3 款", out)                                       # 3、7、8
@@ -510,8 +518,8 @@ class MakeBatch(Base):
     def test_a_row_existing_does_not_mean_covered(self):
         """有列但狀態是可重跑的 → 要排進待跑（舊工具會因為『有這列』而永遠跳過）。"""
         d = self.setup_make([{"idx": 1, "list_idx": 1, "status": "LOAD_FAIL"}], n_games=2)
-        self.make(d, "-n", "1")
-        self.assertEqual([c[2] for c in self.codes()], [1])
+        self.make(d, "-n", "2")
+        self.assertEqual([c[2] for c in self.codes()], [2, 1])          # 待跑 2 排前；有列但可重跑的 1 仍排進來
 
     def test_all_done_writes_nothing(self):
         d = self.setup_make([{"idx": i, "list_idx": i, "status": "PASS"} for i in (1, 2)], n_games=2)
@@ -548,6 +556,132 @@ class MakeBatch(Base):
         r = self.make(d, "-n", "1", "--placeholder", "@@LIST@@")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.codes(), [["C1", "G1", 1]])
+
+
+    # ---- 重跑白名單的證據條件（雙審必修 1）----
+    def rerun_ids(self, results, n_games=3, meta=None, args=("-n", "10")):
+        d = self.setup_make(results, n_games=n_games, meta=meta)
+        r = self.make(d, *args)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = [c[2] for c in self.codes()] if os.path.exists(self.out) else []
+        return got, r
+
+    def test_red_contradicting_evidence_rows_never_rerun(self):
+        """Fable 實測的三種列：有證據矛盾，必須不進重跑，且印出原因。"""
+        results = [
+            {"idx": 1, "list_idx": 1, "status": "BET_NOT_PLACED", "bet_debited": False,
+             "bet_record_seen": True, "betid": ["5001"]},
+            {"idx": 2, "list_idx": 2, "status": "LOAD_FAIL", "bet_debited": True, "bet_record_seen": None,
+             "betid": ["5002"]},
+            {"idx": 3, "list_idx": 3, "status": "BET_NOT_PLACED"},               # 兩欄缺
+        ]
+        got, r = self.rerun_ids(results, meta={"schema_version": 2})
+        self.assertEqual(got, [])
+        self.assertIn("ALL_DONE", r.stdout)
+        self.assertIn("證據", r.stdout)                                          # 大聲說原因
+        for k in (1, 2, 3):
+            self.assertIn(str(k), r.stdout)
+
+    def test_bet_not_placed_needs_both_fields_false_on_every_row(self):
+        ok = {"status": "BET_NOT_PLACED", "bet_debited": False, "bet_record_seen": False}
+        for label, row in (("debited null", dict(ok, bet_debited=None)), ("record null", dict(ok, bet_record_seen=None)),
+                           ("debited true", dict(ok, bet_debited=True)), ("record true", dict(ok, bet_record_seen=True)),
+                           ("字串 false", dict(ok, bet_debited="false")), ("缺欄", {"status": "BET_NOT_PLACED"})):
+            with self.subTest(label):
+                got, _ = self.rerun_ids([dict(row, idx=1, list_idx=1)], n_games=1, meta={"schema_version": 2})
+                self.assertEqual(got, [])
+        got, _ = self.rerun_ids([dict(ok, idx=1, list_idx=1)], n_games=1, meta={"schema_version": 2})
+        self.assertEqual(got, [1])                                               # 正對照：兩欄皆 false 才重跑
+
+    def test_load_fail_needs_no_true_evidence_and_empty_betid(self):
+        base = {"status": "LOAD_FAIL", "bet_debited": None, "bet_record_seen": None, "betid": None}
+        for label, row in (("debited true", dict(base, bet_debited=True)), ("record true", dict(base, bet_record_seen=True)),
+                           ("betid", dict(base, betid=["5001"])), ("betid 純量", dict(base, betid="5001"))):
+            with self.subTest(label):
+                got, _ = self.rerun_ids([dict(row, idx=1, list_idx=1)], n_games=1, meta={"schema_version": 2})
+                self.assertEqual(got, [])
+        for label, row in (("全 null", base), ("betid 空陣列", dict(base, betid=[])), ("欄位全缺", {"status": "LOAD_FAIL"}),
+                           ("兩欄 false", dict(base, bet_debited=False, bet_record_seen=False))):
+            with self.subTest(label):
+                got, _ = self.rerun_ids([dict(row, idx=1, list_idx=1)], n_games=1, meta={"schema_version": 2})
+                self.assertEqual(got, [1])
+
+    def test_load_fail_ignores_delta(self):
+        got, _ = self.rerun_ids([{"idx": 1, "list_idx": 1, "status": "LOAD_FAIL", "delta": -10.0}], n_games=1,
+                                meta={"schema_version": 2})
+        self.assertEqual(got, [1])        # 判斷用證據欄，不用 delta
+
+    def test_old_schema_bet_not_placed_is_never_rerun(self):
+        row = {"idx": 1, "list_idx": 1, "status": "BET_NOT_PLACED", "bet_debited": False, "bet_record_seen": False}
+        for meta in (None, {"schema_version": 1}, {"brand": "x"}):
+            with self.subTest(meta=meta):
+                got, r = self.rerun_ids([row], n_games=1, meta=meta)
+                self.assertEqual(got, [])
+                self.assertIn("舊", r.stdout)
+        got, _ = self.rerun_ids([row], n_games=1, meta={"schema_version": 2})
+        self.assertEqual(got, [1])
+
+    # ---- 重跑上限、待跑優先（雙審必修 2）----
+    def test_retry_cap_and_pending_first(self):
+        lf = lambda i, k: {"idx": i, "list_idx": k, "status": "LOAD_FAIL"}
+        results = [lf(1, 1), lf(2, 2), lf(3, 3), lf(4, 1), lf(5, 2), lf(6, 3)]
+        d = self.setup_make(results, n_games=5, meta={"schema_version": 2})
+        r = self.make(d, "-n", "3")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([c[2] for c in self.codes()], [4, 5])
+        self.assertIn("重試上限", r.stdout)
+        self.assertIn("list_idx [1, 2, 3]", r.stdout)
+
+    def test_pending_goes_before_rerun_even_with_larger_idx(self):
+        results = [{"idx": 1, "list_idx": 1, "status": "LOAD_FAIL"}]
+        d = self.setup_make(results, n_games=3, meta={"schema_version": 2})
+        self.make(d, "-n", "2")
+        self.assertEqual([c[2] for c in self.codes()], [2, 3])                    # 重跑款 1 被擠到下一批
+        self.make(d, "-n", "3")
+        self.assertEqual([c[2] for c in self.codes()], [2, 3, 1])
+
+    def test_one_retry_allowed_then_capped(self):
+        d = self.setup_make([{"idx": 1, "list_idx": 1, "status": "LOAD_FAIL"}], n_games=1, meta={"schema_version": 2})
+        self.make(d)
+        self.assertEqual([c[2] for c in self.codes()], [1])                       # 1 列：還可重試 1 次
+        with open(d.games, "a") as f:
+            f.write(json.dumps({"idx": 2, "list_idx": 1, "status": "LOAD_FAIL"}) + "\n")
+        os.unlink(self.out)
+        r = self.make(d)
+        self.assertIn("ALL_DONE", r.stdout)                                        # 2 列：到頂
+
+    # ---- ALL_DONE 清舊腳本（建議 9）----
+    def test_all_done_removes_stale_out_file(self):
+        d = self.setup_make([{"idx": 1, "list_idx": 1, "status": "PASS"}], n_games=1)
+        open(self.out, "w").write("const CODES = [[\"C9\",\"old\",9]];\n")
+        r = self.make(d)
+        self.assertIn("ALL_DONE", r.stdout)
+        self.assertFalse(os.path.exists(self.out))
+        self.assertIn("舊", r.stdout)
+
+    # ---- 清單換過（建議 11）----
+    def test_stray_list_idx_is_refused(self):
+        d = self.setup_make([{"idx": 1, "list_idx": 99, "status": "PASS"}], n_games=2)
+        r = self.make(d)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("99", r.stderr)
+        self.assertFalse(os.path.exists(self.out))
+
+    def test_code_mismatch_with_list_is_refused(self):
+        d = self.setup_make([{"idx": 1, "list_idx": 1, "status": "PASS", "code": "OTHER"}], n_games=2)
+        r = self.make(d)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("code", r.stderr)
+
+    def test_null_code_on_either_side_is_not_a_mismatch(self):
+        d = self.setup_make([{"idx": 1, "list_idx": 1, "status": "PASS", "code": None},
+                             {"idx": 2, "list_idx": 2, "status": "PASS"}], n_games=3)
+        r = self.make(d)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        d2 = self.setup_make([{"idx": 1, "list_idx": 1, "status": "PASS", "code": "C1"}], n_games=2)
+        json.dump({"games": [{"idx": 1, "name": "G1", "code": None}, {"idx": 2, "name": "G2", "code": None}]},
+                  open(self.glist, "w"))
+        self.assertEqual(self.make(d2).returncode, 0)
 
 
 class NoHardcodedRunConstants(unittest.TestCase):
