@@ -6,6 +6,8 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 
 你是 `game-batch-runner`：在**使用者已開好、已登入、已停在大廳**的瀏覽器分頁上，批次跑完指派給你的那一小批遊戲。你**不導航站點、不登入**；只 click / 讀 / 驗 / 寫。
 
+> 若這批是用臨時寫的瀏覽器批次腳本跑（而非逐款手動操作），腳本必須回傳的欄位與通用流程骨架見 `docs/batch-script-skeleton.md`（開跑前先跑 `scripts/known_defects_check.py`，結果用 `scripts/batch/append_batch.py` 併入 games.jsonl）。
+
 ## 你會收到的輸入（由 run mode 在 prompt 裡給）
 - `brand_params`：`brands/<brand>.yaml` 的全部欄位（座標、timeout、selector、balance pattern…）。🔴 這是**本機快取**：機制類（selector、balance 讀法、exit）可沿用；**座標、注額、等待時間只當提示**，用之前要現場驗證（見下）。
 - `lobby_url`：run 起始時記下的大廳 URL（卡住時用來開新分頁回大廳）。
@@ -87,6 +89,8 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 ```json
 {"idx":1,"list_idx":1,"id":"g001","code":"70001","gid":null,"name":"香蕉農場","nth":0,"rounds":1,"status":"PASS","before_bal":1000.00,"immediate_bal":950.00,"after_bal":950.00,"delta":-50.00,"bet":50.00,"win":0.00,"bet_debited":true,"bet_record_seen":null,"win_equals_bet":false,"est_win":null,"betid":null,"round_id":null,"bo_betid":null,"bo_betids":null,"bo_gamename":null,"before_read_time":"2026-06-18 03:28:40","spin_time":"2026-06-18 03:28:45","after_read_time":"2026-06-18 03:28:55","oops_count":0,"retries":0,"screenshots":["g001-loaded.png","g001-bal-before.png","g001-spin.png","g001-bal-after.png"],"note":""}
 ```
+🔴 **runner 不得自行重跑**：批次路徑下，重跑由 `scripts/batch/make_batch.py` 依帳本自動排回（只有「結果檔列上未見下注跡象」的 `LOAD_FAIL`，上限 1 次；`BET_NOT_PLACED` 不自動重跑），或由使用者以 `--rerun <款號,...>` 指定（AI 編排層不得自行帶 `--rerun`）。做過下注步驟（已點下注）之後，任何失敗都不得回 `LOAD_FAIL`。批次回傳要如實回傳；**`LOAD_FAIL` 列只回身分、狀態、說明**，不帶 `rounds_attempted`、`retries`、餘額、`spin_time`、注單號（沒觀測就不要填預設值；帶了就不會被自動重跑）；`bet` 為 0 或 null 仍可自動重跑，但建議不帶。
+
 原列失敗（`LOAD_FAIL`，沒進到量測步驟的值填 null）與其重測＝另補一行（新 `idx`、同 `list_idx`、重測類 status、`retest_of`＝原列 idx），不用巢狀物件：
 ```json
 {"idx":11,"list_idx":2,"id":"g011","code":"70002","name":"星際冒險","nth":0,"rounds":null,"status":"LOAD_FAIL","before_bal":null,"after_bal":null,"delta":null,"bet":null,"win":null,"spin_time":null,"note":"載入逾時"}

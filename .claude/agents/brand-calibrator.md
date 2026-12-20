@@ -22,8 +22,9 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 3. **intro**：截圖看是否有 splash/intro/CLICK TO CONTINUE。試點畫面中央，數要點幾次才進到可玩畫面 → `intro.clicks` / `click_xy` / `interval_ms`。
 4. **🔴 spin.xy（最關鍵）**：
    - 從截圖視覺定位 SPIN 按鈕（通常右下、圓形/大按鈕），提出候選 xy。
-   - **實測驗證**：先讀餘額(BEFORE) → 點候選 xy → 等結算 → 讀餘額(AFTER)。**餘額有變 = 座標正確(high)**。（canvas/iframe 遊戲沒有可選元素，候選 xy 要用座標點 `page.mouse.click(x,y)`，透過 `browser_run_code_unsafe`；`browser_click` 對 canvas 無效。）
-   - 沒變或找不到：以候選點為中心，**±50px 八方向重試，最多 6 次**，每次都用「餘額是否變化」判定。
+   - **實測驗證**：先讀餘額(BEFORE)與投注紀錄筆數 → 點候選 xy → 在結算動畫前讀一次餘額(IMMEDIATE) → 等結算 → 再讀餘額與紀錄筆數。**判「點對」看下注成立證據，不看最後淨額**（保本局淨額為 0 仍是合法的點對）：IMMEDIATE 比 BEFORE 先扣了一注，或投注紀錄／注單筆數多一筆，任一成立即＝座標正確(high)。（canvas/iframe 遊戲沒有可選元素，候選 xy 要用座標點 `page.mouse.click(x,y)`，透過 `browser_run_code_unsafe`；`browser_click` 對 canvas 無效。）
+   - **只有「立即扣款、紀錄＋1、結算後餘額有變動」三者皆確定沒有**，才算沒點中；此時以候選點為中心，**±50px 八方向重試，最多 6 次**，每次重試前都重做同樣的三項判定。
+   - 🔴 **任何一項不確定**（讀不到餘額、沒看到紀錄入口、IMMEDIATE 讀值落在動畫期間無法判斷、餘額有變但不確定是不是這一注；**只有結算後餘額有變、卻沒有立即扣款也沒有紀錄＋1**也算不確定：不能證明下注成立，也不能排除已下注，不得當點對、也不得重試）→ **不要重試**：重試可能多下一注，盲點旁邊也可能碰到付費鈕。直接停下，把 spin 標 low、寫進 `_calibration_gaps`，附截圖與已試座標，請使用者人工指認。
    - 6 次都失敗：**不准用 default 偷渡**（這正是 65 款翻車根因）。把 spin 標 low、寫進 `_calibration_gaps`，附上你截的圖與試過的座標，請使用者人工指認。
 5. **🔴 balance（決定整個專案能不能驗 PASS）**：
    - 先試文字：`browser_evaluate`/`browser_snapshot` 找含金額的元素，推出 `source`(dom/iframe) 與 `text_pattern`(regex)。
@@ -41,7 +42,7 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 
 ## 🔴 鐵則
 - **禁止用 default 偷渡**：探不到的欄位寫進 `_calibration_gaps` 請人確認，絕不用猜測值假裝探到。spin.xy 與 balance 讀法尤其不准猜。
-- **spin.xy 必須用「餘額變化」實測驗證過**才標 high；只是「看起來像按鈕」最多 med。
+- **spin.xy 必須用「下注成立證據」實測驗證過**（點下注後立即扣款，或投注紀錄／注單筆數＋1）才標 high；只是「看起來像按鈕」最多 med。不看最後淨額（保本局淨額為 0 仍是合法的點對）。
 
 ## 回傳格式
 回傳一個結構化結果（不要直接寫 brands/<brand>.yaml，那是編排層的事）：
