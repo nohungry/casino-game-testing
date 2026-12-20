@@ -30,9 +30,12 @@
      status 照觀測寫；觀測為乾淨 PASS 時改寫為 PASS_ON_RETEST（schema 規定帶 retest_of 的列不得是乾淨 PASS）並印出說明。
      證據不足而被降級的列不算乾淨 PASS，照降級後的 status 寫。上一次已是通過類 → 不寫 retest_of、警告。
      PASS_ON_RETEST 與 PASS 一樣參與晚入帳校正。
-  8. 防線（整批拒收、退出 2、不寫任何東西）：rounds 或 round 存在且不是 1（本工具一輪一列，多輪請每輪回傳一列，
-     並各自給 round 以外的方式區分；見 docs/batch-script-skeleton.md）；新列與既有同款列 spin_time 相同或 betid 有交集（重複 append）；
-     既有列 idx 不是整數（含缺）。runner 有回傳而命令列沒給的 gid、game_type 原樣保留；命令列給了則以命令列為準。
+  8. 防線（整批拒收、退出 2、不寫任何東西）：rounds 或 round 存在且不是 1（本工具不支援同款多輪、一款一輪一列；
+     同 list_idx 再出現一列一律視為重試，不是下一輪；見 docs/batch-script-skeleton.md）；新列與既有同款列 spin_time 相同或 betid 有交集（重複 append）；
+     既有列 idx 不是整數（含缺）。spin_time 空字串／空白一律視同 null。所有拒收訊息都提醒：本批的款可能已下注，
+     修正輸入後重新 append，不要重跑 make_batch。
+     已知盲區：spin_time 與 betid 都是空的批次若被重複 append，偵測不到，會多出重試列並吃掉重試額度。
+適用範圍：電子、一款一輪、有餘額可驗；真人、捕魚等以遊戲內／平台紀錄為閘門的型態不適用（餘額與 delta 規則不同）。runner 有回傳而命令列沒給的 gid、game_type 原樣保留；命令列給了則以命令列為準。
   9. 寫檔用暫存檔＋rename（校正會改寫既有最後一列，半途失敗不得留下半份檔）。
 退出碼：0 成功；2 輸入或前置條件錯誤（沒寫任何東西）。
 """
@@ -71,6 +74,22 @@ class BatchError(Exception):
 
 def _empty_betid(b):
     return b is None or b == "" or (isinstance(b, list) and all(x in (None, "") for x in b))
+
+
+def _contradiction(row, load_fail):
+    """與「沒下注」矛盾的其他觀測。BET_NOT_PLACED（load_fail=False）另含「餘額有變」。回傳原因文字或 None。不使用 delta 判 LOAD_FAIL。"""
+    def num(x):
+        return float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else None
+    rb, ra = num(row.get("rec_count_before")), num(row.get("rec_count_after"))
+    if rb is not None and ra is not None and ra > rb:
+        return f"遊戲內紀錄筆數增加（{rb:g}→{ra:g}）"
+    imm, bef, bet = num(row.get("immediate_bal")), row.get("before_bal"), row.get("bet")
+    if None not in (imm, bef, bet) and abs(imm - (bef - bet)) <= EQ_TOL:
+        return "immediate_bal 顯示已扣款（≈ before_bal − bet）"
+    if not load_fail and row.get("before_bal") is not None and row.get("after_bal") is not None \
+            and abs(row["after_bal"] - row["before_bal"]) > EQ_TOL:
+        return "結算後餘額與下注前不同（after_bal ≠ before_bal）"
+    return None
 
 
 def _betid_set(b):
@@ -160,8 +179,8 @@ def build_row(r, i, idx, gid_prefix, game_type, warnings):
     for rk in ("rounds", "round"):
         v = r.get(rk)
         if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or v != 1):
-            raise BatchError(f"{where}：{rk}={v!r}。本工具一輪一列（一款一輪、一輪回傳一列），不收多輪合併列；"
-                             f"整批不寫入。多輪請拆成每輪一個物件（或一款只跑一輪）。")
+            raise BatchError(f"{where}：{rk}={v!r}。本工具一輪一列（一款一輪、一輪回傳一列），不支援同款多輪、也不收多輪合併列；"
+                             f"同 list_idx 再出現一列一律視為重試（不是下一輪）；整批不寫入。")
     if r.get("retest_of") is not None:
         warnings.append(f"{where}：runner 回傳了 retest_of，已忽略（由本工具依同款上一次的 idx 決定）")
     status = r.get("status")
@@ -207,7 +226,8 @@ def build_row(r, i, idx, gid_prefix, game_type, warnings):
     if r.get("rec_count_before") is not None: row["rec_count_before"] = r["rec_count_before"]
     if r.get("rec_count_after") is not None: row["rec_count_after"] = r["rec_count_after"]
     row["betid"] = betid
-    row["spin_time"] = r.get("spin_time")
+    stv = r.get("spin_time")
+    row["spin_time"] = None if (isinstance(stv, str) and not stv.strip()) else stv
     for key, val in r.items():
         if key not in CONSUMED and key not in row:
             row[key] = val
@@ -219,16 +239,25 @@ def finalize(row, warnings, downgraded, other_downgrades):
     """降級、win／est_win／win_equals_bet、rounds、note。"""
     where = f"list_idx={row['list_idx']}"
     st = row["status"]
+    if st in RETEST_STATUSES:        # 重測類先當 PASS 走同樣的證據／餘額降級，之後由 assign_retest_of 依同款前次決定
+        row["_was_retest"] = True
+        row["status"] = st = "PASS"
     if classify_status(st) == UNKNOWN:
         warnings.append(f"{where}：未知 status {st!r}（不在分級表內），原樣保留；報告會亮紅")
     ev = (row["bet_debited"] is True) or (row["bet_record_seen"] is True)
     extra = ""
-    if st == "BET_NOT_PLACED" and not (row["bet_debited"] is False and row["bet_record_seen"] is False):
-        extra = (f"append 降級：runner 回報 BET_NOT_PLACED，但 bet_debited={row['bet_debited']!r}、"
-                 f"bet_record_seen={row['bet_record_seen']!r}，不是「兩欄皆 false」的正面證據沒下注，改標 BET_UNCONFIRMED"
-                 f"（下注未確認，不等於未下注）。")
+    bnp_problem = None
+    if st == "BET_NOT_PLACED":
+        if not (row["bet_debited"] is False and row["bet_record_seen"] is False):
+            bnp_problem = f"bet_debited={row['bet_debited']!r}、bet_record_seen={row['bet_record_seen']!r} 不是「兩欄皆 false」的正面證據沒下注"
+        elif not _empty_betid(row.get("betid")):
+            bnp_problem = f"卻有注單號 {row.get('betid')!r}"
+        else:
+            bnp_problem = _contradiction(row, False)
+    if bnp_problem:
+        extra = f"append 降級：runner 回報 BET_NOT_PLACED，但{bnp_problem}，改標 BET_UNCONFIRMED（下注未確認，不等於未下注）。"
         row["status"] = st = "BET_UNCONFIRMED"
-        other_downgrades.append(f"list_idx {row['list_idx']}：BET_NOT_PLACED → BET_UNCONFIRMED（兩證據欄不是皆 false）")
+        other_downgrades.append(f"list_idx {row['list_idx']}：BET_NOT_PLACED → BET_UNCONFIRMED（{bnp_problem}）")
     elif st == "PASS" and not ev:
         extra = (f"append 降級：runner 回報 PASS，但 bet_debited={row['bet_debited']!r}、"
                  f"bet_record_seen={row['bet_record_seen']!r}，兩項下注成立證據都沒有觀測到 true，"
@@ -237,11 +266,13 @@ def finalize(row, warnings, downgraded, other_downgrades):
         downgraded.append(row["list_idx"])
     elif st == "PASS":
         miss = [f for f in ("before_bal", "after_bal", "bet") if row[f] is None]
+        if row["before_bal"] is not None and row["before_bal"] <= 0:
+            miss.append(f"before_bal={row['before_bal']:g}（≤0，多半是餘額還沒載入）")
         if miss:
-            extra = (f"append 降級：runner 回報 PASS，但 {'、'.join(miss)} 沒有觀測值，無法驗算 after = before − bet + win，"
+            extra = (f"append 降級：runner 回報 PASS，但 {'、'.join(miss)} 沒有可用的觀測值，無法驗算 after = before − bet + win，"
                      f"依判準不得 PASS，改標 BAL_UNREADABLE。")
             row["status"] = st = "BAL_UNREADABLE"
-            other_downgrades.append(f"list_idx {row['list_idx']}：PASS → BAL_UNREADABLE（缺 {'、'.join(miss)}）")
+            other_downgrades.append(f"list_idx {row['list_idx']}：PASS → BAL_UNREADABLE（{'、'.join(miss)}）")
     if is_passing_family(st) and not ev:
         warnings.append(f"{where}：通過類 status {st} 兩項下注成立證據都不是 true（本工具只降級 PASS，不改其他狀態；"
                         f"驗證器在 new profile 會報錯）")
@@ -250,6 +281,10 @@ def finalize(row, warnings, downgraded, other_downgrades):
         warnings.append(f"{where}：非通過類 status {st} 卻有下注成立證據或注單號（bet_debited={row['bet_debited']!r}、"
                         f"bet_record_seen={row['bet_record_seen']!r}、betid={row.get('betid')!r}），可能已下注；"
                         f"重跑前先查遊戲內投注紀錄／後台，不要直接重跑")
+    if st == "LOAD_FAIL":
+        c = _contradiction(row, True)
+        if c:
+            warnings.append(f"{where}：LOAD_FAIL 但{c}，可能已下注；重跑前先查遊戲內投注紀錄／後台，不要直接重跑")
     win = row["win"]
     if win is not None and row["bet"] is not None:
         row["win_equals_bet"] = abs(win - row["bet"]) <= EQ_TOL
@@ -333,7 +368,8 @@ def check_duplicates(existing, new):
 
 
 def assign_retest_of(existing, new, warnings, pass_retries):
-    """同款已有列＝重試。上一次非通過類且本列不是乾淨 PASS → retest_of＝上一次的 idx。"""
+    """同款已有列＝重試。上一次非通過類：本列非乾淨 PASS → retest_of；乾淨 PASS → 改標 PASS_ON_RETEST＋retest_of。
+    runner 自己回傳的重測類 status 已在 finalize 先當 PASS 處理，這裡依同款前次決定；不成立就維持 PASS 並警告。"""
     last = {}
     is_new = {id(r) for r in new}
     for r in existing + new:
@@ -350,8 +386,8 @@ def assign_retest_of(existing, new, warnings, pass_retries):
                 pass_retries.append((k, prev.get("idx")))
             else:
                 r["retest_of"] = prev.get("idx")
-        elif id(r) in is_new and r.get("status") in RETEST_STATUSES:
-            warnings.append(f"list_idx={k}：status {r['status']} 是重測類但找不到同款上一次的列，驗證器會報 retest_of 缺漏")
+        if r.pop("_was_retest", False) and r.get("status") == "PASS":
+            warnings.append(f"list_idx={k}：runner 回報重測類 status，但同款沒有可被取代的非通過前次列，改回 PASS（重測類必須帶 retest_of）")
         last[k] = r
 
 
@@ -401,7 +437,8 @@ def main(argv=None):
             late_credit_fix(p, c, fixes, warnings)
         all_rows = existing + new
     except BatchError as e:
-        print(f"錯誤（沒有寫入任何東西）：{e}", file=sys.stderr)
+        print(f"錯誤（沒有寫入任何東西）：{e}\n🔴 本批的款可能已下注：修正輸入後重新 append 這一批，不要重跑 make_batch"
+              f"（會把它們當待跑而重複下注）。", file=sys.stderr)
         return 2
     except OSError as e:
         print(f"錯誤（沒有寫入任何東西）：{e}", file=sys.stderr)

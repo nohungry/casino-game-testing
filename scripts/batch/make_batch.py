@@ -17,12 +17,17 @@
                                                                     → 不自動重跑，逐 status 與原因印出清單與排除數
   pending     完全沒有該款的列                                      → 排進待跑（排在 rerun 前面）
 重跑會再下一次注，所以白名單只放「有明確定義、確定沒下注」的 status（見 RERUN_SAFE_STATUSES），且每一列都要有證據：
-  BET_NOT_PLACED  bet_debited is False 且 bet_record_seen is False（任一欄 null／缺／true 都不行）；
+  BET_NOT_PLACED  bet_debited is False 且 bet_record_seen is False（任一欄 null／缺／true 都不行）且 betid 為空；
                   run-meta schema_version 不是 2（舊資料，舊語意不保證兩欄皆有觀測）→ 一律不自動重跑
   LOAD_FAIL       bet_debited、bet_record_seen 都不是 true，且 betid 為空（不用 delta 判斷）
+  兩者另外都要：rec_count_after 沒有大於 rec_count_before、immediate_bal 沒有顯示已扣（≈ before_bal − bet，容差 0.01）。
+適用範圍：電子、一款一輪、有餘額可驗；真人、捕魚等以遊戲內／平台紀錄為閘門的型態不適用。
 重試上限：同一款白名單列達 2 筆（原跑＋1 次重試）就不再自動重跑，歸「不自動重跑」並列清單，由人決定。
 任何一列落在白名單之外，整款就不自動重跑——可能已扣錢，重跑＝重複下注，要由人看過再決定。
-run-meta.json 讀 --results 所在目錄；不存在視同舊資料。
+run-meta.json 預設讀 --results 所在目錄，可用 --report-dir 指定；找不到會印出找的是哪個路徑，並視同舊資料。
+上一批的保護：每次寫出批次腳本時，另寫 sidecar（<out>.listidx.json，記本批 list_idx）。下次執行若 sidecar 裡有款在結果檔完全沒有列
+（批次回傳遺失、或 append 被拒收——那些款可能已下注），停下（退出 2）並列出款號；要先 append 或查遊戲內紀錄補列，
+確認後才能用 --ack-missing-batch 放行（會印出放行的款號）。--out 不得與 --template／--list／--results 同一路徑。
 
 資料不完整時一律拒絕（不猜）：結果檔有壞行、或有列缺整數 list_idx（無法歸屬，可能讓已下注的款被當成沒跑）、
 結果檔有不在清單內的 list_idx、或同 list_idx 的 code 與清單不符（清單換過）→ 退出碼 2。
@@ -56,6 +61,21 @@ def _empty_betid(b):
     return b is None or b == [] or b == "" or (isinstance(b, list) and all(x in (None, "") for x in b))
 
 
+def _num(x):
+    return float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else None
+
+
+def _contradiction(row):
+    """與「確定沒下注」矛盾的其他觀測：遊戲內紀錄筆數增加、結算前餘額已顯示扣款。回傳原因或 None。不使用 delta。"""
+    rb, ra = _num(row.get("rec_count_before")), _num(row.get("rec_count_after"))
+    if rb is not None and ra is not None and ra > rb:
+        return f"遊戲內紀錄筆數增加（{rb:g}→{ra:g}）"
+    imm, bef, bet = _num(row.get("immediate_bal")), _num(row.get("before_bal")), _num(row.get("bet"))
+    if None not in (imm, bef, bet) and abs(imm - (bef - bet)) <= 0.01:
+        return "immediate_bal 顯示已扣款（≈ before_bal − bet）"
+    return None
+
+
 def rerun_evidence_problem(row, schema2):
     """白名單 status 的這一列證據是否相符。回傳 None＝相符（可重跑）；否則回傳不符原因（給人看）。"""
     st = row.get("status")
@@ -64,15 +84,19 @@ def rerun_evidence_problem(row, schema2):
     if st == "BET_NOT_PLACED":
         if not schema2:
             return "舊資料（run-meta 的 schema_version 不是 2 或缺）BET_NOT_PLACED 不保證兩欄皆有觀測"
-        if deb is False and rec is False:
-            return None
-        return f"證據不符：BET_NOT_PLACED 須 bet_debited 與 bet_record_seen 皆 false（現為 {deb!r}／{rec!r}）"
+        if not (deb is False and rec is False):
+            return f"證據不符：BET_NOT_PLACED 須 bet_debited 與 bet_record_seen 皆 false（現為 {deb!r}／{rec!r}）"
+        if not _empty_betid(row.get("betid")):
+            return "證據不符：BET_NOT_PLACED 但有注單號"
+        c = _contradiction(row)
+        return f"證據不符：BET_NOT_PLACED 但{c}" if c else None
     if st == "LOAD_FAIL":
         if deb is True or rec is True:
             return f"證據不符：LOAD_FAIL 但有下注成立證據（bet_debited={deb!r}、bet_record_seen={rec!r}）"
         if not _empty_betid(row.get("betid")):
             return "證據不符：LOAD_FAIL 但有注單號"
-        return None
+        c = _contradiction(row)
+        return f"證據不符：LOAD_FAIL 但{c}" if c else None
     return "status 不在白名單"
 
 
@@ -110,15 +134,19 @@ def read_results(path, games=None):
     return out
 
 
-def read_schema2(results_path):
-    """run-meta.json（與結果檔同目錄）是否 schema_version==2；不存在、壞檔、版本不符＝False（舊資料）。"""
-    mp = os.path.join(os.path.dirname(os.path.abspath(results_path)), "run-meta.json")
+def read_schema2(report_dir):
+    """回傳 (是否 schema_version==2, 說明)。run-meta.json 在 report_dir；不存在、壞檔、版本不符＝舊資料，說明裡寫出路徑與原因。"""
+    mp = os.path.join(report_dir, "run-meta.json")
+    if not os.path.exists(mp):
+        return False, f"找不到 {mp}"
     try:
         with open(mp, encoding="utf-8") as f:
             v = json.load(f).get("schema_version")
-    except Exception:  # noqa: BLE001
-        return False
-    return v == 2 and not isinstance(v, bool)
+    except Exception as e:  # noqa: BLE001
+        return False, f"{mp} 無法解析（{e}）"
+    if v == 2 and not isinstance(v, bool):
+        return True, ""
+    return False, f"{mp} 的 schema_version 是 {v!r}，不是 2"
 
 
 def classify_game(rows, schema2):
@@ -175,9 +203,18 @@ def main(argv=None):
     ap.add_argument("--out", required=True, help="輸出的批次腳本路徑")
     ap.add_argument("-n", "--count", type=int, default=8, help="本批款數（預設 8）")
     ap.add_argument("--placeholder", default="__CODES__", help="樣板內要被取代的佔位字串")
+    ap.add_argument("--report-dir", help="run-meta.json 所在目錄（預設＝--results 所在目錄）")
+    ap.add_argument("--ack-missing-batch", action="store_true",
+                    help="放行「上一批腳本的款在結果檔完全沒有列」（要先確認那些款沒下注或已人工補列）")
     a = ap.parse_args(argv)
     if a.count < 1:
         print("-n 必須 >= 1", file=sys.stderr); return 2
+    outp = os.path.realpath(a.out)
+    for nm, pth in (("--template", a.template), ("--list", a.list), ("--results", a.results)):
+        if os.path.realpath(pth) == outp:
+            print(f"--out 不得與 {nm} 同一路徑（{a.out}）；會覆蓋輸入。", file=sys.stderr); return 2
+    if not os.path.isdir(os.path.dirname(outp)):
+        print(f"--out 的目錄不存在：{os.path.dirname(outp)}", file=sys.stderr); return 2
     try:
         games = load_game_list(a.list)
         if games is None:
@@ -196,7 +233,26 @@ def main(argv=None):
     if a.placeholder not in tpl:
         print(f"樣板裡找不到佔位字串 {a.placeholder!r}；沒寫出任何檔。", file=sys.stderr); return 2
 
-    schema2 = read_schema2(a.results)
+    if not os.path.exists(a.results):
+        print(f"結果檔不存在（{a.results}），視為第一批")
+    report_dir = a.report_dir or os.path.dirname(os.path.abspath(a.results))
+    schema2, meta_why = read_schema2(report_dir)
+    sidecar = a.out + ".listidx.json"
+    if os.path.exists(sidecar):
+        try:
+            with open(sidecar, encoding="utf-8") as f:
+                prev_batch = [lkey(x) for x in json.load(f)]
+        except Exception as e:  # noqa: BLE001
+            print(f"上一批的 sidecar {sidecar} 無法解析（{e}）；無法確認上一批款是否已併入結果檔，先修復或刪除它（確認過再刪）。", file=sys.stderr)
+            return 2
+        missing = sorted(k for k in prev_batch if k is not None and not results.get(k))
+        if missing:
+            if not a.ack_missing_batch:
+                print(f"上一批腳本的款在結果檔完全沒有列：list_idx {missing}。批次回傳可能遺失，或 append 被拒收——"
+                      f"這些款可能已下注，直接往下做會把它們當成待跑而重複下注。先到遊戲內投注紀錄（或後台）確認並用 append_batch 補列；"
+                      f"確認都沒下注後，加 --ack-missing-batch 放行。沒有寫出任何檔。", file=sys.stderr)
+                return 2
+            print(f"🔴 已用 --ack-missing-batch 放行：上一批的 list_idx {missing} 結果檔仍沒有列（請確認過它們沒下注）")
     p = plan(games, results, a.count, schema2)
     todo = p["todo"]
     nb = {k: len(v) for k, v in p["buckets"].items()}
@@ -217,17 +273,22 @@ def main(argv=None):
         for k, why in sorted(p["reasons"].items()):
             print(f"   list_idx {k}：{why}")
     if not schema2 and any(r.get("status") == "BET_NOT_PLACED" for rs in results.values() for r in rs):
-        print("⚠ run-meta 不是 schema_version=2（舊資料）：BET_NOT_PLACED 一律不自動重跑（舊語意，需人看過）")
+        print(f"⚠ run-meta 不是 schema_version=2（{meta_why}）視同舊資料：BET_NOT_PLACED 一律不自動重跑（舊語意，需人看過）；"
+              f"run-meta 在別處可用 --report-dir 指定")
     if not todo:
         if os.path.exists(a.out):
             os.unlink(a.out)
             print(f"已刪除舊的批次腳本 {a.out}（避免誤重跑上一批）")
+        if os.path.exists(sidecar):
+            os.unlink(sidecar)
         print("ALL_DONE" + ("（但仍有不自動重跑的款，見上）" if ex_total else ""))
         return 0
     rr = [lkey(g["idx"]) for g in todo if results.get(lkey(g["idx"]))]
     codes = json.dumps([[g.get("code"), g.get("name"), lkey(g["idx"])] for g in todo], ensure_ascii=False)
     with open(a.out, "w", encoding="utf-8") as f:
         f.write(tpl.replace(a.placeholder, codes))
+    with open(sidecar, "w", encoding="utf-8") as f:
+        json.dump([lkey(g["idx"]) for g in todo], f)
     print(f"本批 {len(todo)} 款：list_idx {[lkey(g['idx']) for g in todo]}"
           + (f"（其中重跑 {len(rr)} 款：{rr}）" if rr else ""))
     print(f"本批後剩餘可自動執行 {p['queue_len'] - len(todo)} 款")
