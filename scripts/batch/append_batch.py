@@ -67,7 +67,7 @@ def to_num(x, field, where):
         s = x.strip()
         if s == "":
             return None
-        # 容許前後的幣別符號／文字與千分位逗號（如 "$4,637,072.29"、"-2.50"、"1,000 USD"）；符號可在幣別前
+        # 容許前後的幣別符號／文字與千分位逗號（如 "$1,234.50"、"-2.50"、"1,000 USD"）；符號可在幣別前
         m = _AMOUNT_RE.match(s)
         if m:
             return float(((m.group(1) or "") + m.group(2)).replace(",", ""))
@@ -203,7 +203,7 @@ def finalize(row, warnings, downgraded):
     row["est_win"] = None
     if win is None and passing and None not in (row["before_bal"], row["after_bal"], row["bet"]):
         row["est_win"] = round(row["after_bal"] - row["before_bal"] + row["bet"], 2)
-    row["rounds"] = 1 if passing else 0
+    row["rounds"] = 1 if passing else None      # 非通過列：實際嘗試輪數不確定（可能已下注），填 null 不填 0
     row["note"] = " ".join(x for x in (row.pop("_runner_note"), extra) if x) or build_note(row)
 
 
@@ -234,7 +234,7 @@ def late_credit_fix(prev, cur, fixes, warnings):
     if prev.get("win") is None and prev.get("bet") is not None and prev.get("delta") is not None:
         prev["est_win"] = round(prev["delta"] + prev["bet"], 2)
     elif prev.get("win") is not None:
-        warnings.append(f"idx={prev['idx']}：win 是觀測值、校正時不動，校正後 after_bal 與 before−bet+win 可能對不上（驗證器會黃色提醒）")
+        warnings.append(f"idx={prev['idx']}：win 是觀測值、校正時不動，校正後 after_bal 與 before−bet+win 可能對不上（算術檢查要等報告／驗證器的算術提醒上線，在那之前只能靠後台對帳發現）")
     prev["note"] = ((prev.get("note") or "") + " 晚入帳校正：結算後餘額依下一款起手餘額更正（只改 after_bal／delta"
                     + ("／est_win" if prev.get("win") is None else "") + "，不動觀測的 win）。").strip()
     fixes.append((prev["idx"], old, b))

@@ -9,9 +9,11 @@
 樣板裡的佔位字串會被換成 JSON 陣列 `[[code, name, idx], …]`（`idx`＝清單序，回傳給 append_batch 時要寫成 `list_idx`）。
 
 「已跑」不看有沒有這列，看 status（有紀錄不等於有覆蓋，見 CLAUDE.md 判準設計原則 7）。逐款（同一 list_idx 的所有列）判定：
-  done        任何一列是通過類（乾淨通過或附條件通過）            → 不再跑
+  done        任何一列是乾淨通過（PASS）                            → 不再跑
+  conditional 沒有乾淨通過，但有附條件通過（未結算、等後台確認、異常備註、補測後才過…）
+                                                                    → 不重跑（下注已成立），逐 status 印出清單與款數
   rerun       所有列的 status 都在「確定沒下注」白名單內            → 排進待跑（會重跑）
-  excluded    其餘（含下注未確認、等後台確認、未結算、卡住重開、未知狀態…）→ 不自動重跑，印出清單與排除數
+  excluded    其餘（含下注未確認、卡住重開、讀不到餘額、未知狀態…）→ 不自動重跑，逐 status 印出清單與排除數
   pending     完全沒有該款的列                                      → 排進待跑
 重跑會再下一次注，所以白名單只放「有明確定義、確定沒下注」的 status（見 RERUN_SAFE_STATUSES）。
 任何一列落在白名單之外，整款就不自動重跑——可能已扣錢，重跑＝重複下注，要由人看過再決定。
@@ -26,8 +28,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", ".claude", "skills", "qa-report"))
-from report_common import classify_status, is_passing_family, lkey, load_game_list, load_jsonl_ex  # noqa: E402,F401
-from report_common import CLEAN_PASS, CONDITIONAL_PASS, FAIL  # noqa: E402,F401
+from report_common import CLEAN_PASS, CONDITIONAL_PASS, classify_status, lkey, load_game_list, load_jsonl_ex  # noqa: E402
 
 # 「確定沒下注」的 status 白名單（正面列舉；不在此表的一律不自動重跑）。
 #   LOAD_FAIL      遊戲載入逾時、沒進到下注步驟（game-batch-runner.md「進入」步驟定義）
@@ -62,11 +63,13 @@ def read_results(path):
 
 
 def classify_game(statuses):
-    """statuses＝該款所有列的 status。回傳 'pending'｜'done'｜'rerun'｜'excluded'。"""
+    """statuses＝該款所有列的 status。回傳 'pending'｜'done'｜'conditional'｜'rerun'｜'excluded'。"""
     if not statuses:
         return "pending"
-    if any(is_passing_family(s) for s in statuses):
+    if any(classify_status(s) == CLEAN_PASS for s in statuses):
         return "done"
+    if any(classify_status(s) == CONDITIONAL_PASS for s in statuses):
+        return "conditional"
     if all(isinstance(s, str) and s.strip() in RERUN_SAFE_STATUSES for s in statuses):
         return "rerun"
     return "excluded"
@@ -74,19 +77,22 @@ def classify_game(statuses):
 
 def plan(games, results, n):
     """回傳 dict：todo（本批）、counts、excluded（{status: [idx…]}）、remaining（尚未做完且可自動做的款數）。"""
-    buckets = {"pending": [], "done": [], "rerun": [], "excluded": []}
+    buckets = {"pending": [], "done": [], "conditional": [], "rerun": [], "excluded": []}
     for g in games:
         k = lkey(g.get("idx"))
         buckets[classify_game(results.get(k, []))].append(g)
     queue = buckets["pending"] + buckets["rerun"]
     queue.sort(key=lambda g: lkey(g.get("idx")))     # 依清單序，重跑不插隊也不被遺忘
     todo = queue[:n]
-    excl = {}
-    for g in buckets["excluded"]:
-        k = lkey(g.get("idx"))
-        sts = sorted({str(s).strip() if isinstance(s, str) else repr(s) for s in results.get(k, [])})
-        excl.setdefault("/".join(sts), []).append(k)
-    return {"todo": todo, "buckets": buckets, "excluded": excl, "queue_len": len(queue)}
+    def by_status(bucket):
+        out = {}
+        for g in buckets[bucket]:
+            k = lkey(g.get("idx"))
+            sts = sorted({str(s).strip() if isinstance(s, str) else repr(s) for s in results.get(k, [])})
+            out.setdefault("/".join(sts), []).append(k)
+        return out
+    return {"todo": todo, "buckets": buckets, "excluded": by_status("excluded"),
+            "conditional": by_status("conditional"), "queue_len": len(queue)}
 
 
 def main(argv=None):
@@ -123,8 +129,13 @@ def main(argv=None):
     todo = p["todo"]
     nb = {k: len(v) for k, v in p["buckets"].items()}
     ex_total = sum(len(v) for v in p["excluded"].values())
-    print(f"清單 {len(games)} 款：已通過 {nb['done']}、待跑 {nb['pending']}、可重跑（確定沒下注）{nb['rerun']}、"
-          f"不自動重跑 {ex_total}")
+    cond_total = sum(len(v) for v in p["conditional"].values())
+    print(f"清單 {len(games)} 款：乾淨通過 {nb['done']}、附條件通過（不重跑）{cond_total}、待跑 {nb['pending']}、"
+          f"可重跑（確定沒下注）{nb['rerun']}、不自動重跑 {ex_total}")
+    if p["conditional"]:
+        print(f"附條件通過（下注已成立，不重跑；需另行處理保留條件）共 {cond_total} 款：")
+        for sts, ids in sorted(p["conditional"].items()):
+            print(f"   [{sts}] {len(ids)} 款：list_idx {sorted(ids)}")
     if p["excluded"]:
         print(f"🔴 不自動重跑（可能已扣錢，重跑＝重複下注，需人判斷）共 {ex_total} 款：")
         for sts, ids in sorted(p["excluded"].items()):

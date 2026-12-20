@@ -122,7 +122,7 @@ class EvidenceColumns(Base):
                 self.assertIn("降級 1 款", r.stdout)
                 self.assertIn("[1]", r.stdout)
                 self.assertIn("append 降級", rows[0]["note"])
-                self.assertEqual(rows[0]["rounds"], 0)
+                self.assertIsNone(rows[0]["rounds"])
 
     def test_evidence_columns_written_as_null_when_runner_omits_them(self):
         d = self.mk(meta={"schema_version": 2})
@@ -307,6 +307,7 @@ class LateCredit(Base):
         self.assertIn("晚入帳校正", prev["note"])
         self.assertIn("晚入帳校正 1 款", r.stdout)
         self.assertIn("win 是觀測值", r.stdout)
+        self.assertNotIn("黃色", r.stdout)
 
     def test_null_win_row_updates_est_win(self):
         a = res(1, before_bal=1000.0, after_bal=990.0, win=None)
@@ -456,7 +457,8 @@ class MakeBatch(Base):
     def test_rerun_classification_matrix(self):
         """逐 status 斷言：只有 LOAD_FAIL／BET_NOT_PLACED 會被重跑；通過類算已跑；其餘（含未知）排除。"""
         rerun = {"LOAD_FAIL", "BET_NOT_PLACED"}
-        passing = set(rc.CLEAN_PASS_STATUSES | rc.CONDITIONAL_PASS_STATUSES)
+        clean = set(rc.CLEAN_PASS_STATUSES)
+        conditional = set(rc.CONDITIONAL_PASS_STATUSES)
         others = (set(rc.FAIL_STATUSES) - rerun) | {"TOTALLY_UNKNOWN", "", None, 7}
         self.assertEqual(rerun, {"LOAD_FAIL", "BET_NOT_PLACED"})
         import importlib.util
@@ -465,8 +467,10 @@ class MakeBatch(Base):
         spec.loader.exec_module(m)
         for s in sorted(rerun):
             self.assertEqual(m.classify_game([s]), "rerun", s)
-        for s in sorted(passing):
+        for s in sorted(clean):
             self.assertEqual(m.classify_game([s]), "done", s)
+        for s in sorted(conditional):                      # 下注已成立：不重跑，但要另列出來，不能只算進「已通過」
+            self.assertEqual(m.classify_game([s]), "conditional", s)
         for s in sorted(others, key=repr):
             self.assertEqual(m.classify_game([s]), "excluded", repr(s))
         self.assertEqual(m.classify_game([]), "pending")
@@ -474,25 +478,34 @@ class MakeBatch(Base):
         self.assertEqual(m.classify_game(["LOAD_FAIL", "BET_UNCONFIRMED"]), "excluded")
         self.assertEqual(m.classify_game(["BET_UNCONFIRMED", "LOAD_FAIL"]), "excluded")
         self.assertEqual(m.classify_game(["LOAD_FAIL", "LOAD_FAIL"]), "rerun")
-        self.assertEqual(m.classify_game(["LOAD_FAIL", "PASS_ON_RETEST"]), "done")
+        self.assertEqual(m.classify_game(["LOAD_FAIL", "PASS_ON_RETEST"]), "conditional")
+        self.assertEqual(m.classify_game(["PASS_UNSETTLED", "PASS"]), "done")
 
     def test_end_to_end_selection_and_excluded_report(self):
         results = [
             {"idx": 1, "list_idx": 1, "status": "PASS"},
             {"idx": 2, "list_idx": 2, "status": "LOAD_FAIL"},
             {"idx": 3, "list_idx": 3, "status": "BET_UNCONFIRMED"},
-            {"idx": 4, "list_idx": 4, "status": "PENDING_BO"},
+            {"idx": 4, "list_idx": 4, "status": "PASS_UNSETTLED"},
             {"idx": 5, "list_idx": 5, "status": "BET_NOT_PLACED"},
+            {"idx": 6, "list_idx": 6, "status": "PASS_PENDING_BO"},
+            {"idx": 7, "list_idx": 7, "status": "STUCK_RECOVERED"},
+            {"idx": 8, "list_idx": 8, "status": "BRAND_NEW_STATUS"},
         ]
-        d = self.setup_make(results, n_games=7)
+        d = self.setup_make(results, n_games=10)
         r = self.make(d, "-n", "10")
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual([c[2] for c in self.codes()], [2, 5, 6, 7])     # 重跑 2、5；未跑 6、7；3、4 排除
-        self.assertIn("不自動重跑", r.stdout)
-        self.assertIn("共 2 款", r.stdout)
-        self.assertIn("BET_UNCONFIRMED", r.stdout)
-        self.assertIn("PENDING_BO", r.stdout)
-        self.assertIn("重跑 2 款", r.stdout)
+        self.assertEqual([c[2] for c in self.codes()], [2, 5, 9, 10])     # 重跑 2、5；未跑 9、10；其餘一律不重跑
+        out = r.stdout
+        self.assertIn("不自動重跑", out)
+        self.assertIn("共 3 款", out)                                       # 3、7、8
+        for must in ("[BET_UNCONFIRMED] 1 款：list_idx [3]", "[STUCK_RECOVERED] 1 款：list_idx [7]",
+                     "[BRAND_NEW_STATUS] 1 款：list_idx [8]"):
+            self.assertIn(must, out)
+        self.assertIn("附條件通過（不重跑）2", out)
+        self.assertIn("[PASS_UNSETTLED] 1 款：list_idx [4]", out)
+        self.assertIn("[PASS_PENDING_BO] 1 款：list_idx [6]", out)
+        self.assertIn("重跑 2 款", out)
 
     def test_a_row_existing_does_not_mean_covered(self):
         """有列但狀態是可重跑的 → 要排進待跑（舊工具會因為『有這列』而永遠跳過）。"""
