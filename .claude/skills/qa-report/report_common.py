@@ -988,7 +988,7 @@ def sanitize_narrative(nar):
     """回傳 nar 的深拷貝，其中 writer 十個 HTML 欄位已過白名單；其餘欄位與非預期型別原樣保留。
     欄位：alerts、defects_note、defects[].observed/repro/evidence/control/excluded/note、verdict.paragraphs、
     method.pass_def、method.flow[].d、summary.manual_confirms[].text、summary.win_note、evidence_note、recommendations[].body。
-    這十欄的值凡非字串（含 list 內元素、dict 值）一律 str() 後跳脫；應為 list 的欄位若給了單一值，包成單元素 list。"""
+    這十欄的值凡非字串（含 list 內元素、dict 值）一律 str() 後跳脫；應為 list 的欄位若給了單一值，包成單元素 list（假值與空白字串視為缺席，原樣保留）。"""
     import copy
     out = copy.deepcopy(nar)
     if not isinstance(out, dict):
@@ -1002,6 +1002,8 @@ def sanitize_narrative(nar):
         if isinstance(d, dict) and d.get(k) is not None:
             v = d[k]
             if not isinstance(v, list):
+                if not v or (isinstance(v, str) and not v.strip()):
+                    return          # 空字串／False／0／空白字串視為缺席，維持原值（下游照缺席處理）
                 v = [v]
             d[k] = [sanitize_html_fragment(x, label or k) for x in v]
 
@@ -1019,33 +1021,6 @@ def sanitize_narrative(nar):
     fix_items((out.get("method") if isinstance(out.get("method"), dict) else {}), "flow", ("d",))
     fix_items(out.get("summary"), "manual_confirms", ("text",))
     fix_key(out.get("summary"), "win_note", "summary.win_note")
-    fix_key(out, "evidence_note")
-    fix_items(out, "recommendations", ("body",))
-    return out
-    S = sanitize_html_fragment
-
-    def fix_key(d, k):
-        if isinstance(d, dict) and k in d:
-            d[k] = S(d[k])
-
-    def fix_list(d, k):
-        if isinstance(d, dict) and isinstance(d.get(k), list):
-            d[k] = [S(x) for x in d[k]]
-
-    def fix_items(d, k, sub_keys):
-        if isinstance(d, dict) and isinstance(d.get(k), list):
-            for it in d[k]:
-                for sk in sub_keys:
-                    fix_key(it, sk)
-
-    fix_list(out, "alerts")
-    fix_key(out, "defects_note")
-    fix_items(out, "defects", _DEFECT_HTML_KEYS)
-    fix_list(out.get("verdict"), "paragraphs")
-    fix_key(out.get("method"), "pass_def")
-    fix_items((out.get("method") if isinstance(out.get("method"), dict) else {}), "flow", ("d",))
-    fix_items(out.get("summary"), "manual_confirms", ("text",))
-    fix_key(out.get("summary"), "win_note")
     fix_key(out, "evidence_note")
     fix_items(out, "recommendations", ("body",))
     return out

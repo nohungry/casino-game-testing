@@ -397,14 +397,14 @@ class SanitizeEndToEnd(Base):
 
 TEN_FIELD_SETTERS = {
     "alerts": lambda nar, v: nar.update(alerts=[v]),
-    "defects_note": lambda nar, v: nar.update(defects_note=v),
+    "defects_note": lambda nar, v: nar.update(defects=[dict(DEF)], defects_note=v),    # 需有 defects 該節才渲染
     "defects.observed": lambda nar, v: nar.update(defects=[dict(DEF, observed=v)]),
     "defects.repro": lambda nar, v: nar.update(defects=[dict(DEF, repro=v)]),
     "defects.evidence": lambda nar, v: nar.update(defects=[dict(DEF, evidence=v)]),
     "defects.control": lambda nar, v: nar.update(defects=[dict(DEF, control=v)]),
     "defects.excluded": lambda nar, v: nar.update(defects=[dict(DEF, excluded=v)]),
     "defects.note": lambda nar, v: nar.update(defects=[dict(DEF, note=v)]),
-    "verdict.paragraphs": lambda nar, v: nar.update(verdict={"paragraphs": ["ok", v]}),
+    "verdict.paragraphs": lambda nar, v: nar.update(verdict={"paragraphs": [v, "ok"]}),    # payload 放索引 0（精簡版只讀索引 0）
     "method.pass_def": lambda nar, v: nar.update(method={"pass_def": v}),
     "method.flow.d": lambda nar, v: nar.update(method={"flow": [{"t": "x", "d": v}]}),
     "manual_confirms.text": lambda nar, v: nar.update(summary={"manual_confirms": [{"id": "g1", "name": "n", "text": v}]}),
@@ -414,7 +414,16 @@ TEN_FIELD_SETTERS = {
 }
 DEF = {"id": "D1", "sev": "P2", "side": "s", "title": "t", "scope": "x", "status": "open"}
 PAYLOADS = ([["<script>alert(1)</script>"]], {"x": "<script>alert(1)</script>"}, [{"x": "<img src=x onerror=alert(1)>"}],
-            {"<script>k</script>": 1}, 12345)
+            {"<script>k</script>": 1}, 7340915)
+# 各版本實際渲染的欄位（其餘組合明示略過，並反向斷言標記確實沒出現，避免空過）
+SIMPLE_RENDERED = {"alerts", "verdict.paragraphs"}
+
+
+def _escaped_marker(payload):
+    """payload 經 str() 後以跳脫形式出現在輸出的標記字串。"""
+    if isinstance(payload, int):
+        return str(payload)
+    return "&lt;script&gt;" if "script" in str(payload) else "&lt;img src=x onerror=alert(1)&gt;"
 
 
 class SanitizeNonStringBypass(SanitizeEndToEnd):
@@ -423,13 +432,32 @@ class SanitizeNonStringBypass(SanitizeEndToEnd):
             for payload in PAYLOADS:
                 nar = {}
                 setter(nar, payload)
+                marker = _escaped_marker(payload)
                 for variant in ("full", "simple"):
                     h = self.gen(nar, variant)
-                    for live in ("<script", "<img", "onerror=alert"):
-                        if live == "onerror=alert":
-                            self.assertNotIn("<img src=x onerror", h, (field, variant))
-                        else:
-                            self.assertNotIn(live, h, (field, variant, payload))
+                    for live in ("<script", "<img src=x onerror", "onerror=alert(1)>"):
+                        self.assertNotIn(live, h, (field, variant, payload))
+                    if variant == "simple" and field not in SIMPLE_RENDERED:
+                        # 精簡版不渲染此欄：明示略過正對照，並確認標記確實不在輸出（不是空過）
+                        self.assertNotIn(marker, h, (field, variant, payload))
+                        continue
+                    self.assertIn(marker, h, ("正對照：跳脫後的文字必須出現", field, variant, payload))
+
+    def test_falsy_or_blank_list_fields_are_treated_as_absent(self):
+        # 回歸：空字串／False／0／空白字串不得被包成單元素 list（否則 paragraphs 不回預設、alerts 出空框）
+        for nar in ({"verdict": {"paragraphs": ""}}, {"verdict": {"paragraphs": "   "}}, {"alerts": False}, {"alerts": 0},
+                    {"alerts": ""}, {"alerts": "  "}):
+            for variant in ("full", "simple"):
+                h = self.gen(nar, variant)
+                self.assertNotIn('<div class="alerts">', h, (nar, variant))
+                if "verdict" in nar:
+                    self.assertIn("乾淨通過", h, (nar, variant))                # 回到預設結論段
+        # 對照：非空字串仍包成 list 並渲染
+        h = self.gen({"alerts": "單一提醒", "verdict": {"paragraphs": "單一結論"}}, "full")
+        self.assertIn("單一提醒", h)
+        self.assertIn("單一結論", h)
+        self.assertIn("單一提醒", self.gen({"alerts": "單一提醒"}, "simple"))
+        self.assertIn("單一結論", self.gen({"verdict": {"paragraphs": "單一結論"}}, "simple"))
 
     def test_whole_field_given_as_list_or_dict(self):
         # 應為 list 的欄位給了 dict／單一值：不得迭代出未跳脫的鍵
@@ -493,7 +521,7 @@ class CriteriaAlwaysShown(Base):
 
 
 class NoRepoPathsInHtml(Base):
-    PAT = re.compile(r"\.py\b|docs/|\.claude/")
+    PAT = re.compile(r"\.py\b|docs/|\.claude/|CLAUDE\.md|SKILL\.md|scripts/")
 
     def check(self, d, variants=("full", "simple")):
         for v in variants:
@@ -520,6 +548,31 @@ class NoRepoPathsInHtml(Base):
         h = vg.banner_html(res)
         self.assertIn("格式驗證（新規則）通過，但有", h)
         self.assertNotRegex(h, self.PAT)
+
+    def test_validation_error_red_box_has_no_filename(self):
+        rows = [nrow(1, bet_debited=None, bet_record_seen=None)]      # new 規則：通過列兩證據都沒有 true＝錯誤
+        d = self.mk(rows, NEW, glist=gl(1))
+        res = vg.validate(d.rd)
+        self.assertGreater(res["error_count"], 0)                     # 正對照：確實走到紅框
+        self.assertIn("項錯誤（不算全綠）", vg.banner_html(res))
+        for v in ("full", "simple"):
+            p, h = d.qa(v)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("項錯誤（不算全綠）", h)
+            self.assertEqual(self.PAT.findall(h), [], v)
+
+    def test_not_evaluated_box_has_no_filename(self):
+        rows = [nrow(1, delta=None)]
+        d = self.mk(rows, NEW, glist=gl(1))
+        res = vg.validate(d.rd)
+        b = vg.banner_html(res)
+        self.assertIn("未評估，不等於通過", b)                           # 正對照：確實走到未評估灰框
+        self.assertNotRegex(b, self.PAT)
+        for v in ("full", "simple"):
+            p, h = d.qa(v)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("未評估，不等於通過", h)
+            self.assertEqual(self.PAT.findall(h), [], v)
 
     def test_unknown_status_red_box_has_no_filename(self):
         rows = [pr(1, 100.0, 1.0, 0.0, 99.0), nrow(2, "TOTALLY_NEW_STATUS")]
@@ -576,8 +629,9 @@ class MoreCoverage(Base):
         ctrl = self.v([pr(1, 100.0, 1.0, 0.0, 99.0, bet_debited=True, immediate_bal=10.0, rounds=1)], None)
         self.assertEqual(warns(ctrl, "immediate_debit"), 1)
 
-    def test_live_row_with_numeric_delta_is_evaluated(self):
-        # 文件註明：真人列若 delta 填了數值會被 arith_settle 評估（只有 delta 為 null 才略過）
+    def test_row_with_numeric_delta_is_evaluated(self):
+        # 列格式沒有「真人型態」專用欄位（見 docs/games-jsonl-schema.md），故此測試只證明：
+        # delta 為數值的列照一般列評估；真人／捕魚列同理（只有 delta 為 null 才略過）
         res = self.v([pr(1, 100.0, 1.0, 0.0, 90.0)])
         self.assertEqual(res["checks"]["arith_settle"]["evaluated"], 1)
 
