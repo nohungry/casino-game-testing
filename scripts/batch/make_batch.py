@@ -2,38 +2,29 @@
 """make_batch.py — 從清單取下一批要跑的款，把代碼清單填進批次腳本樣板，輸出可直接執行的批次腳本。
 
 用法：
-  python3 scripts/batch/make_batch.py --list <full-game-list.json> --results <games.jsonl> \\
-      --template <batch-runner.tpl.js> --out <batch-runner.js> [-n 8] [--placeholder __CODES__]
+  python3 scripts/batch/make_batch.py --list <full-game-list.json> --results <report-dir>/games.jsonl \\
+      --template <batch-runner.tpl.js> --out <batch-runner.js> [-n 8] [--rerun 3,7] [--report-dir <dir>]
 
 清單檔（頂層 list 或 {"games":[…]}）每項至少要有整數 `idx`（清單序）、`name`；`code` 可為 null。
 樣板裡的佔位字串會被換成 JSON 陣列 `[[code, name, idx], …]`（`idx`＝清單序，回傳給 append_batch 時要寫成 `list_idx`）。
 
-「已跑」不看有沒有這列，看 status（有紀錄不等於有覆蓋，見 CLAUDE.md 判準設計原則 7）。逐款（同一 list_idx 的所有列）判定：
-  done        任何一列是乾淨通過（PASS）                            → 不再跑
-  conditional 沒有乾淨通過，但有附條件通過（未結算、等後台確認、異常備註、補測後才過…）
-                                                                    → 不重跑（下注已成立），逐 status 印出清單與款數
-  rerun       所有列都是白名單 status「且證據欄相符」、且白名單列少於 2 筆   → 排進待跑（會重跑）
-  excluded    其餘（含下注未確認、卡住重開、讀不到餘額、未知狀態、證據不符、已達重試上限…）
-                                                                    → 不自動重跑，逐 status 與原因印出清單與排除數
-  pending     完全沒有該款的列                                      → 排進待跑（排在 rerun 前面）
-重跑會再下一次注，所以白名單只放「有明確定義、確定沒下注」的 status（見 RERUN_SAFE_STATUSES），且每一列都要有證據：
-  判準只有一個述詞：scripts/batch/_rerun.py 的 rerun_problem（append_batch 共用同一個）。欄位與「沒下注值」見該檔檔頭：
-  bet_debited／bet_record_seen（BET_NOT_PLACED 須皆 false，LOAD_FAIL 允許 false／null）、betid 須空、rec_count 不得增加、
-  immediate_bal 不得比 before_bal 低、BET_NOT_PLACED 的 before／after 須相等、LOAD_FAIL 有 spin_time 不重跑（都不看 delta）。
-  run-meta schema_version 不是 2（舊資料）→ BET_NOT_PLACED 一律不自動重跑。
+🔴 「待跑」的正面定義＝出批帳本：run 目錄的 make_batch.state.json 記著累計出過批的款（issued_list_idx，只增不減）。
+待跑 ⇔ 在清單內且從未出過批（依清單序取 -n 款）。出過批的款，不論結果檔有沒有列、是什麼狀態，**不會自動回到批次**：
+  - 結果檔沒有列（批次回傳遺失、append 被拒收、中途失敗只回傳部分）→ 每次執行都 🔴 大聲列出款號；那些款可能已下注。
+  - 結果檔有列但不是通過類 → 列在「非通過款」清單，附參考標記與原因。
+  - 要重跑只能由使用者以 --rerun <款號,...> 明確指定（AI 編排層不得自行帶 --rerun，款號只能來自使用者）。
+    --rerun 拒收清單外款號、已是通過類（乾淨或附條件）的款；指定的款附在本批後面，不佔 -n 名額。
+參考標記（scripts/batch/_rerun.py）只說「列上有沒有看到下注跡象」：「列上未見下注跡象（僅供參考）」或
+「列上有下注跡象或無法判斷：<鍵>」。它不是資金閘門——歷史腳本的 bet=0、rounds_attempted=1 等值常由 status 推出，不帶資訊。
 適用範圍：電子、一款一輪、有餘額可驗；真人、捕魚等以遊戲內／平台紀錄為閘門的型態不適用。
-重試上限：同一款白名單列達 2 筆（原跑＋1 次重試）就不再自動重跑，歸「不自動重跑」並列清單，由人決定。
-任何一列落在白名單之外，整款就不自動重跑——可能已扣錢，重跑＝重複下注，要由人看過再決定。
-run-meta.json 與狀態檔在 --report-dir（預設＝--results 所在目錄；--results 必須在其內）；找不到 run-meta 會印出找的是哪個路徑，並視同舊資料。
-上一批的保護：每次寫出批次腳本時，先寫狀態檔 <report-dir>/make_batch.state.json（結果檔檔名、清單指紋、當時結果檔最大 idx、本批 list_idx），再寫 --out。
-結果檔檔名或清單指紋與狀態檔不符、清單內非 null 的 code 重複 → 退出 2（換清單請開新的 run 目錄）；結果檔不存在只有在 run 目錄沒有 run-meta 時才算第一批。
-任何退出 2 時若 --out 已存在，會刪除並印出（舊腳本不得被誤執行）。
-下次執行若 sidecar 裡有款在結果檔沒有 idx 更大的新列（批次回傳遺失、或 append 被拒收——那些款可能已下注；含重試批），停下（退出 2）並列出款號；要先 append 或查遊戲內紀錄補列，
-確認後才能用 --ack-missing-batch <款號清單> 放行，款號必須與缺漏清單完全相符（會印出放行的款號）。--out 不得與 --template／--list／--results／run-meta／狀態檔同一路徑（取 realpath）。
 
-資料不完整時一律拒絕（不猜）：結果檔有壞行、或有列缺整數 list_idx（無法歸屬，可能讓已下注的款被當成沒跑）、
-結果檔有不在清單內的 list_idx、或同 list_idx 的 code 與清單不符（清單換過）→ 退出碼 2。
-ALL_DONE 時若 --out 檔已存在（上一批腳本），會刪除並印出，避免誤重跑。
+身分錨定在 run 目錄（--report-dir，預設＝--results 所在目錄；--results 必須在其內）：
+  狀態檔記結果檔檔名、清單指紋、issued_list_idx。結果檔檔名或清單指紋不符、清單內非 null 的 code 重複、狀態檔壞檔或舊格式
+  （無 issued_list_idx）、帳本不在但 run 目錄有 run-meta.json 或結果檔有列 → 退出 2（換清單請開新的 run 目錄）。
+  帳本與結果檔一起消失等同新的 run，工具無從得知。先寫狀態檔、後寫 --out；任何退出 2 時若 --out 已存在會刪除並印出。
+  --out 不得與 --template／--list／--results／run-meta／狀態檔同一路徑（取 realpath）。
+  結果檔有壞行、缺整數 list_idx、有不在清單內的 list_idx、或 code 與清單不符 → 退出 2。
+ALL_DONE ＝所有清單款都已出過批且沒有 --rerun：印出非通過款清單，並刪除既有的舊 --out。
 退出碼：0 正常（含 ALL_DONE）；2 參數／輸入錯誤。
 """
 import argparse
@@ -45,26 +36,10 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", ".claude", "skills", "qa-report"))
 sys.path.insert(0, HERE)
-from _rerun import RERUN_SAFE_STATUSES, rerun_problem  # noqa: E402
+from _rerun import reference_marker  # noqa: E402
 from report_common import CLEAN_PASS, CONDITIONAL_PASS, classify_status, lkey, load_game_list, load_jsonl_ex  # noqa: E402
 
-# 「確定沒下注」的 status 白名單（正面列舉；不在此表的一律不自動重跑）。
-#   LOAD_FAIL      遊戲載入逾時、沒進到下注步驟（game-batch-runner.md「進入」步驟定義）
-#   BET_NOT_PLACED 有正面證據沒下注（立即扣款與投注紀錄兩欄皆 false）
-# 刻意不放：
-#   BET_UNCONFIRMED／PASS_UNSETTLED／PASS_PENDING_BO／STUCK_RECOVERED／BAL_UNREADABLE／OOPS_UNRECOVERED
-#       可能已扣錢或狀態不明；
-#   BLOCKED／LAUNCH_BLOCKED／BLOCKED_VENDOR／FAIL 等      文件沒有「確定未進場」的定義，歷史上有被拿來裝多種情況；
-#   DRY_RUN／LAUNCH_OK／SKIPPED_BET_LIMIT／ABORT_*        不是失敗重試的對象（本來就沒打算下注或已判定不可跑）。
-
-
-REPEAT_CAP = 2     # 同款白名單列達此數（原跑＋1 次重試）就不再自動重跑
-
-
-def rerun_evidence_problem(row, schema2):
-    """白名單 status 的這一列證據是否相符（唯一述詞在 _rerun.py）。回傳 None＝可重跑；否則回傳給人看的原因。"""
-    pr = rerun_problem(row, row.get("status"), schema2)
-    return None if pr is None else f"證據不符：{pr[2]}" if pr[0] not in ("status", "run-meta") else pr[2]
+STATE_NAME = "make_batch.state.json"
 
 
 def read_results(path, games=None):
@@ -122,53 +97,26 @@ def list_fingerprint(games):
     return hashlib.sha256(json.dumps(items, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:32]
 
 
-STATE_NAME = "make_batch.state.json"
-
-
-def classify_game(rows, schema2):
-    """rows＝該款所有列（dict）。回傳 (bucket, reason)；bucket：'pending'｜'done'｜'conditional'｜'rerun'｜'excluded'。
-    reason 只在 excluded 且屬「白名單 status 但被擋下」時有值。"""
+def classify_game(rows):
+    """該款結果列的分類：'done'（有乾淨通過）｜'conditional'（附條件通過）｜'nonpass'（有列但沒有通過類）｜'norows'。"""
     if not rows:
-        return "pending", None
+        return "norows"
     sts = [r.get("status") for r in rows]
-    if any(classify_status(s) == CLEAN_PASS for s in sts):
-        return "done", None
-    if any(classify_status(s) == CONDITIONAL_PASS for s in sts):
-        return "conditional", None
-    if not all(isinstance(s, str) and s.strip() in RERUN_SAFE_STATUSES for s in sts):
-        return "excluded", None
-    problems = [p for p in (rerun_evidence_problem(r, schema2) for r in rows) if p]
-    if problems:
-        return "excluded", problems[0]
-    if len(rows) >= REPEAT_CAP:
-        return "excluded", f"已達重試上限（白名單列 {len(rows)} 筆，原跑＋1 次重試）"
-    return "rerun", None
+    if any(classify_status(x) == CLEAN_PASS for x in sts):
+        return "done"
+    if any(classify_status(x) == CONDITIONAL_PASS for x in sts):
+        return "conditional"
+    return "nonpass"
 
 
-def plan(games, results, n, schema2=True):
-    """回傳 dict：todo（本批）、buckets、excluded／conditional（{標籤: [idx…]}）、queue_len。待跑排在重跑前面。"""
-    buckets = {"pending": [], "done": [], "conditional": [], "rerun": [], "excluded": []}
-    reasons = {}
-    for g in games:
-        k = lkey(g.get("idx"))
-        b, why = classify_game(results.get(k, []), schema2)
-        buckets[b].append(g)
-        if why:
-            reasons[k] = why
-    key = lambda g: lkey(g.get("idx"))
-    queue = sorted(buckets["pending"], key=key) + sorted(buckets["rerun"], key=key)   # 沒跑過的先，重跑殿後
-    todo = queue[:n]
-    def by_status(bucket):
-        out = {}
-        for g in buckets[bucket]:
-            k = lkey(g.get("idx"))
-            sts = sorted({str(r.get("status")).strip() if isinstance(r.get("status"), str) else repr(r.get("status"))
-                          for r in results.get(k, [])})
-            label = "/".join(sts) + (f"｜{reasons[k].split('：')[0]}" if k in reasons else "")
-            out.setdefault(label, []).append(k)
-        return out
-    return {"todo": todo, "buckets": buckets, "excluded": by_status("excluded"),
-            "conditional": by_status("conditional"), "queue_len": len(queue), "reasons": reasons}
+def parse_idx_list(text, what):
+    try:
+        out = sorted({int(x) for x in text.split(",") if x.strip() != ""})
+    except ValueError:
+        raise ValueError(f"{what} 必須是逗號分隔的整數款號（收到 {text!r}）")
+    if not out:
+        raise ValueError(f"{what} 是空的")
+    return out
 
 
 def main(argv=None):
@@ -177,11 +125,12 @@ def main(argv=None):
     ap.add_argument("--results", required=True, help="結果檔 games.jsonl（必須在 --report-dir 內）")
     ap.add_argument("--template", required=True, help="批次腳本樣板")
     ap.add_argument("--out", required=True, help="輸出的批次腳本路徑")
-    ap.add_argument("-n", "--count", type=int, default=8, help="本批款數（預設 8）")
+    ap.add_argument("-n", "--count", type=int, default=8, help="本批待跑款數（預設 8；--rerun 指定的款另計）")
     ap.add_argument("--placeholder", default="__CODES__", help="樣板內要被取代的佔位字串")
     ap.add_argument("--report-dir", help="run 目錄（run-meta.json、%s 所在；預設＝--results 所在目錄）" % STATE_NAME)
-    ap.add_argument("--ack-missing-batch", metavar="LIST_IDX,...",
-                    help="放行「上一批腳本的款在結果檔沒有新列」：必須帶款號清單，且與缺漏清單完全相符（要先確認那些款沒下注或已人工補列）")
+    ap.add_argument("--rerun", metavar="LIST_IDX,...",
+                    help="由使用者指定要重跑的款號（逗號分隔）。🔴 AI 編排層不得自行帶這個旗標，款號只能來自使用者明確指定；"
+                         "重跑前先查遊戲內投注紀錄／後台，那些款可能已下注")
     a = ap.parse_args(argv)
     if a.count < 1:
         print("-n 必須 >= 1", file=sys.stderr); return 2
@@ -210,6 +159,7 @@ def _run(a, report_dir):
         print(f"--results（realpath {results_real}）不在 --report-dir（{report_dir}）內；結果檔、run-meta、狀態檔必須同一個 run 目錄。", file=sys.stderr)
         return 2
     try:
+        rerun_req = parse_idx_list(a.rerun, "--rerun") if a.rerun is not None else []
         games = load_game_list(a.list)
         if games is None:
             print(f"找不到清單檔 {a.list}", file=sys.stderr); return 2
@@ -237,22 +187,17 @@ def _run(a, report_dir):
         try:
             with open(state_path, encoding="utf-8") as f:
                 state = json.load(f)
-            state["list_idx"] = [lkey(x) for x in state["list_idx"]]
-            assert isinstance(state["max_idx"], int) and not isinstance(state["max_idx"], bool)
+            if "issued_list_idx" not in state:
+                print(f"狀態檔 {state_path} 是舊格式（沒有 issued_list_idx 帳本）；本分支未發布、不做遷移。"
+                      f"帳本不完整就無法判定哪些款出過批，請開新的 run 目錄。", file=sys.stderr)
+                return 2
+            issued = {lkey(x) for x in state["issued_list_idx"]}
+            assert None not in issued
             assert isinstance(state["results"], str) and isinstance(state["list_fingerprint"], str)
         except Exception as e:  # noqa: BLE001
-            print(f"狀態檔 {state_path} 無法解析（{type(e).__name__}）；無法確認上一批款是否已併入結果檔，先修復或刪除它（確認過再刪）。", file=sys.stderr)
+            print(f"狀態檔 {state_path} 無法解析（{type(e).__name__}）；帳本壞了就無法判定哪些款出過批。"
+                  f"請人工確認後修復，或開新的 run 目錄。", file=sys.stderr)
             return 2
-    if not os.path.exists(a.results):
-        if state is None and os.path.exists(os.path.join(report_dir, "run-meta.json")):
-            print(f"結果檔不存在（{a.results}），但 run 目錄 {report_dir} 已有 run-meta.json：不是第一批。"
-                  f"多半是 --results 路徑打錯；沒有寫出任何檔。", file=sys.stderr)
-            return 2
-        if state is None:
-            print(f"結果檔不存在（{a.results}），視為第一批")
-        else:
-            print(f"🔴 結果檔不存在（{a.results}）但狀態檔記有上一批：視為空結果檔，繼續做上一批的缺漏檢查")
-    if state is not None:
         if state["results"] != os.path.basename(results_real):
             print(f"這個 run 目錄的狀態檔記的結果檔是 {state['results']!r}，現在給的是 {os.path.basename(results_real)!r}；"
                   f"換結果檔會讓已跑判定失效。請用原結果檔，或開新的 run 目錄。", file=sys.stderr)
@@ -261,69 +206,81 @@ def _run(a, report_dir):
             print("清單與出上一批時不同（款數、idx、code 或名稱有變）：換清單或重編號會讓結果檔的 list_idx 張冠李戴，"
                   "已跑判定不可信。請開新的 run 目錄再執行。", file=sys.stderr)
             return 2
-        max_idx = state["max_idx"]
-        def has_new_row(k):
-            return any(isinstance(r.get("idx"), int) and not isinstance(r.get("idx"), bool) and r["idx"] > max_idx
-                       for r in results.get(k, []))
-        missing = sorted(k for k in state["list_idx"] if k is not None and not has_new_row(k))
-        if missing:
-            ack = None
-            if a.ack_missing_batch is not None:
-                try:
-                    ack = sorted({int(x) for x in a.ack_missing_batch.split(",") if x.strip() != ""})
-                except ValueError:
-                    ack = None
-            if ack != missing:
-                print(f"上一批腳本的款在結果檔沒有新列（idx > {max_idx}）：list_idx {missing}。批次回傳可能遺失，或 append 被拒收——"
-                      f"這些款可能已下注，直接往下做會把它們當成待跑而重複下注。先到遊戲內投注紀錄（或後台）確認並用 append_batch 補列；"
-                      f"確認都沒下注後，加 --ack-missing-batch {','.join(map(str, missing))} 放行"
-                      f"（款號必須與缺漏清單完全相符；現給 {a.ack_missing_batch!r}）。沒有寫出任何檔。", file=sys.stderr)
-                return 2
-            print(f"🔴 已用 --ack-missing-batch 放行：上一批的 list_idx {missing} 結果檔仍沒有新列（請確認過它們沒下注）")
-    schema2, meta_why = read_schema2(report_dir)
-    max_now = max([r["idx"] for rs in results.values() for r in rs
-                   if isinstance(r.get("idx"), int) and not isinstance(r.get("idx"), bool)], default=0)
-    p = plan(games, results, a.count, schema2)
-    todo = p["todo"]
-    nb = {k: len(v) for k, v in p["buckets"].items()}
-    ex_total = sum(len(v) for v in p["excluded"].values())
-    cond_total = sum(len(v) for v in p["conditional"].values())
-    print(f"清單 {len(games)} 款：乾淨通過 {nb['done']}、附條件通過（不重跑）{cond_total}、待跑 {nb['pending']}、"
-          f"可重跑（確定沒下注）{nb['rerun']}、不自動重跑 {ex_total}")
-    if p["conditional"]:
-        print(f"附條件通過（下注已成立，不重跑；需另行處理保留條件）共 {cond_total} 款：")
-        for sts, ids in sorted(p["conditional"].items()):
-            print(f"   [{sts}] {len(ids)} 款：list_idx {sorted(ids)}")
-    if p["excluded"]:
-        print(f"🔴 不自動重跑（可能已扣錢，重跑＝重複下注，需人判斷）共 {ex_total} 款：")
-        for sts, ids in sorted(p["excluded"].items()):
-            print(f"   [{sts}] {len(ids)} 款：list_idx {sorted(ids)}")
-    if p["reasons"]:
-        print("🔴 這些款有白名單 status、卻因下列原因不自動重跑（不是「可能已扣錢」，是證據不符／舊資料／已達上限）：")
-        for k, why in sorted(p["reasons"].items()):
-            print(f"   list_idx {k}：{why}")
-    if not schema2 and any(r.get("status") == "BET_NOT_PLACED" for rs in results.values() for r in rs):
-        print(f"⚠ run-meta 不是 schema_version=2（{meta_why}）視同舊資料：BET_NOT_PLACED 一律不自動重跑（舊語意，需人看過）")
+    else:
+        has_rows = any(results.values())
+        if has_rows or os.path.exists(os.path.join(report_dir, "run-meta.json")):
+            print(f"run 目錄 {report_dir} 沒有出批帳本（{STATE_NAME}），但已有 "
+                  f"{'結果檔列' if has_rows else 'run-meta.json'}：不是第一批。沒有帳本就無法判定哪些款出過批，"
+                  f"自動往下做會把已下注的款當成待跑。請人工確認後處理，或開新的 run 目錄。沒有寫出任何檔。", file=sys.stderr)
+            return 2
+        issued = set()
+        if not os.path.exists(a.results):
+            print(f"結果檔不存在（{a.results}），視為第一批")
+    if state is not None and not os.path.exists(a.results) and not any(results.values()):
+        print(f"🔴 結果檔不存在（{a.results}）但帳本記有出過批的款：視為空結果檔，這些款會列為「出過批但結果檔沒有列」")
 
-    def write_state(batch):
-        with open(state_path, "w", encoding="utf-8") as f:
-            json.dump({"results": os.path.basename(results_real), "list_fingerprint": fp, "max_idx": max_now,
-                       "list_idx": batch}, f)
-    if not todo:
-        write_state([])
+    by_idx = {lkey(g["idx"]): g for g in games}
+    unknown = sorted(k for k in rerun_req if k not in by_idx)
+    if unknown:
+        print(f"--rerun 的款號不在清單內：{unknown}。沒有寫出任何檔。", file=sys.stderr); return 2
+    schema2, meta_why = read_schema2(report_dir)
+    # 有結果列但帳本沒記的款（人工補列／舊資料）一律視為出過批：不得再被當成待跑
+    issued_eff = issued | {k for k, rs in results.items() if rs}
+    cls = {k: classify_game(results.get(k, [])) for k in by_idx}
+    passed = sorted(k for k in rerun_req if cls[k] in ("done", "conditional"))
+    if passed:
+        print(f"--rerun 拒收已是通過類（乾淨或附條件）的款：{passed}。沒有寫出任何檔。", file=sys.stderr); return 2
+
+    pending = sorted(k for k in by_idx if k not in issued_eff)
+    todo_pending = pending[:a.count]
+    batch = todo_pending + [k for k in rerun_req if k not in todo_pending]
+
+    done = sorted(k for k in by_idx if cls[k] == "done")
+    cond = sorted(k for k in by_idx if cls[k] == "conditional")
+    norows = sorted(k for k in by_idx if k in issued_eff and cls[k] == "norows")
+    nonpass = sorted(k for k in by_idx if cls[k] == "nonpass")
+    print(f"清單 {len(games)} 款：乾淨通過 {len(done)}、附條件通過 {len(cond)}、非通過 {len(nonpass)}、"
+          f"出過批但結果檔沒有列 {len(norows)}、待跑（從未出過批）{len(pending)}")
+    if cond:
+        by = {}
+        for k in cond:
+            by.setdefault("/".join(sorted({str(r.get("status")) for r in results[k]})), []).append(k)
+        print(f"附條件通過（下注已成立；需另行處理保留條件）共 {len(cond)} 款：")
+        for sts, ids in sorted(by.items()):
+            print(f"   [{sts}] {len(ids)} 款：list_idx {sorted(ids)}")
+    if norows:
+        print(f"🔴 出過批但結果檔沒有列（批次回傳遺失、append 被拒收或中途失敗；這些款可能已下注）共 {len(norows)} 款：list_idx {norows}。"
+              f"先查遊戲內投注紀錄／後台並用 append_batch 補列；不會自動回到批次。")
+    if nonpass:
+        by = {}
+        for k in nonpass:
+            ok, text, _key = reference_marker(results[k], schema2)
+            sts = "/".join(sorted({str(r.get("status")).strip() if isinstance(r.get("status"), str) else repr(r.get("status"))
+                                   for r in results[k]}))
+            by.setdefault(f"{sts}｜{text}", []).append(k)
+        print(f"🔴 非通過款（參考標記僅供參考，不是資金閘門；如需重跑請由使用者以 --rerun 指定）共 {len(nonpass)} 款：")
+        for lab, ids in sorted(by.items()):
+            print(f"   [{lab}] {len(ids)} 款：list_idx {sorted(ids)}")
+    if not schema2 and any(r.get("status") == "BET_NOT_PLACED" for rs in results.values() for r in rs):
+        print(f"⚠ run-meta 不是 schema_version=2（{meta_why}）視同舊資料：BET_NOT_PLACED 的參考標記一律是「無法判斷」")
+    if rerun_req:
+        print(f"🔴 使用者以 --rerun 指定重跑：list_idx {rerun_req}（這些款可能已下注；請確認已查過遊戲內投注紀錄／後台）")
+
+    if not batch:
         if os.path.exists(a.out):
             os.unlink(a.out)
             print(f"已刪除舊的批次腳本 {a.out}（避免誤重跑上一批）")
-        print("ALL_DONE" + ("（但仍有不自動重跑的款，見上）" if ex_total else ""))
+        print("ALL_DONE（所有清單款都已出過批）" + ("；仍有非通過款或沒有列的款，見上" if (nonpass or norows) else ""))
         return 0
-    rr = [lkey(g["idx"]) for g in todo if results.get(lkey(g["idx"]))]
-    codes = json.dumps([[g.get("code"), g.get("name"), lkey(g["idx"])] for g in todo], ensure_ascii=False)
-    write_state([lkey(g["idx"]) for g in todo])        # 先狀態、後 --out：狀態寫不出來就不留下可執行的批次腳本
+
+    new_issued = sorted(issued | set(batch))
+    codes = json.dumps([[by_idx[k].get("code"), by_idx[k].get("name"), k] for k in batch], ensure_ascii=False)
+    with open(state_path, "w", encoding="utf-8") as f:           # 先帳本、後 --out：帳本寫不出來就不留下可執行的批次腳本
+        json.dump({"results": os.path.basename(results_real), "list_fingerprint": fp, "issued_list_idx": new_issued}, f)
     with open(a.out, "w", encoding="utf-8") as f:
         f.write(tpl.replace(a.placeholder, codes))
-    print(f"本批 {len(todo)} 款：list_idx {[lkey(g['idx']) for g in todo]}"
-          + (f"（其中重跑 {len(rr)} 款：{rr}）" if rr else ""))
-    print(f"本批後剩餘可自動執行 {p['queue_len'] - len(todo)} 款")
+    print(f"本批 {len(batch)} 款：list_idx {batch}" + (f"（其中使用者指定重跑 {len(rerun_req)} 款：{rerun_req}）" if rerun_req else ""))
+    print(f"本批後待跑（從未出過批）剩餘 {len(pending) - len(todo_pending)} 款")
     return 0
 
 

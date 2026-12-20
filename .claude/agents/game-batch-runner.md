@@ -89,6 +89,8 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 ```json
 {"idx":1,"list_idx":1,"id":"g001","code":"70001","gid":null,"name":"香蕉農場","nth":0,"rounds":1,"status":"PASS","before_bal":1000.00,"immediate_bal":950.00,"after_bal":950.00,"delta":-50.00,"bet":50.00,"win":0.00,"bet_debited":true,"bet_record_seen":null,"win_equals_bet":false,"est_win":null,"betid":null,"round_id":null,"bo_betid":null,"bo_betids":null,"bo_gamename":null,"before_read_time":"2026-06-18 03:28:40","spin_time":"2026-06-18 03:28:45","after_read_time":"2026-06-18 03:28:55","oops_count":0,"retries":0,"screenshots":["g001-loaded.png","g001-bal-before.png","g001-spin.png","g001-bal-after.png"],"note":""}
 ```
+🔴 **不得自行重跑**：批次路徑下，失敗款（`LOAD_FAIL`、`BET_NOT_PLACED`、`STUCK_RECOVERED` 等）不由 runner 或編排層自動重試；`scripts/batch/make_batch.py` 只派從未出過批的款，重跑只能由使用者以 `--rerun <款號,...>` 明確指定（AI 不得自行帶 `--rerun`）。批次回傳要如實回傳，`bet`、`rounds_attempted` 等欄位沒觀測就填 null，不要為了「看起來沒下注」填預設值。
+
 原列失敗（`LOAD_FAIL`，沒進到量測步驟的值填 null）與其重測＝另補一行（新 `idx`、同 `list_idx`、重測類 status、`retest_of`＝原列 idx），不用巢狀物件：
 ```json
 {"idx":11,"list_idx":2,"id":"g011","code":"70002","name":"星際冒險","nth":0,"rounds":null,"status":"LOAD_FAIL","before_bal":null,"after_bal":null,"delta":null,"bet":null,"win":null,"spin_time":null,"note":"載入逾時"}

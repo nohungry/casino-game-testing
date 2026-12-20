@@ -16,13 +16,14 @@
      status 為 PASS 但兩證據都不是 true → 降級為 BET_UNCONFIRMED，並印出款數與清單（降級要大聲）。
      status 為 BET_NOT_PLACED 但沒有「兩欄皆 false」（含 null／缺／有 true）→ 降級為 BET_UNCONFIRMED（大聲）。
      乾淨 PASS 缺 before_bal／after_bal／bet 任一 → 降級為 BAL_UNREADABLE（大聲；不得靠缺值寫成通過）。
-     「可重跑」是鍵白名單（scripts/batch/_rerun.py，與 make_batch 共用）：BET_NOT_PLACED 有任何允許集合外的非空鍵（含注單號別名）
-     → 降級 BET_UNCONFIRMED（印鍵名）；LOAD_FAIL 同樣不符 → 警告（印鍵名）。
+     「列上有沒有下注跡象」是鍵白名單的參考標記（scripts/batch/_rerun.py，與 make_batch 共用；不是資金閘門，自動重跑已關閉）：
+     BET_NOT_PLACED 有任何允許集合外的非空鍵（含注單號別名）→ 降級 BET_UNCONFIRMED（印鍵名，狀態誠實性）；LOAD_FAIL 同樣有跡象 → 警告（印鍵名）。
      乾淨 PASS 的 before_bal／after_bal／bet 必須是正數；bet_debited=true 卻與 immediate_bal／紀錄筆數矛盾（沒看到餘額下降且紀錄證據
-     不成立）→ 降級 BET_UNCONFIRMED（大聲）；扣款延後但 bet_record_seen 成立且筆數增加則維持。
+     不成立）→ 降級 BET_UNCONFIRMED（大聲）；bet_record_seen=true 但兩個筆數都有值且沒增加、又沒有撐得住的扣款證據，同樣降級；
+     扣款延後但 bet_record_seen 成立且筆數增加則維持。
      runner 自帶重測類 status（PASS_ON_RETEST 等）→ 整批拒收；PASS_ON_RETEST 只由本工具依同款前次產生。
      金額字串：逗號只收嚴格千分位；括號負數、Unicode 負號、K／M 尾綴、小數逗號整批拒收（不猜）。
-     非通過類卻有 true 證據或注單號 → 大聲警告（可能已下注，重跑前先查遊戲內紀錄），不改狀態。
+     非通過類卻有 true 證據或注單號 → 大聲警告（可能已下注；重跑只能由使用者以 make_batch --rerun 指定，先查遊戲內紀錄），不改狀態。
   4. win 只放觀測值：讀不到 → win=null、win_equals_bet=null，est_win＝after − before + bet（通過類才算；報告會標「推估」）。
   5. 不壓狀態：status 原樣寫入；不在分級表內的未知狀態原樣保留並警告。
   6. 晚入帳校正：本批第一款（或本批內相鄰款）的起手餘額與上一款的結算後餘額差 > 0.001，且兩款都是 PASS →
@@ -269,9 +270,9 @@ def finalize(row, warnings, downgraded, other_downgrades):
     extra = ""
     bnp_problem = None
     if st == "BET_NOT_PLACED":
-        pr = rerun_problem(_view(row), st, True)       # 與 make_batch 共用的唯一述詞：不符「沒下注」就不得標 BET_NOT_PLACED
+        pr = rerun_problem(_view(row), st, True)       # 與 make_batch 共用的唯一述詞：列上有下注跡象或無法判斷就不得標 BET_NOT_PLACED
         if pr:
-            bnp_problem = f"鍵 {pr[0]} 不符「沒下注」（{pr[2]}）"
+            bnp_problem = f"列上有下注跡象或無法判斷：{pr[0]}（{pr[2]}）"
     if bnp_problem:
         extra = f"append 降級：runner 回報 BET_NOT_PLACED，但{bnp_problem}，改標 BET_UNCONFIRMED（下注未確認，不等於未下注）。"
         row["status"] = st = "BET_UNCONFIRMED"
@@ -282,12 +283,16 @@ def finalize(row, warnings, downgraded, other_downgrades):
                  f"依判準不得 PASS，改標 BET_UNCONFIRMED（下注未確認，不等於未下注）。")
         row["status"] = st = "BET_UNCONFIRMED"
         downgraded.append(row["list_idx"])
-    elif st == "PASS" and _debit_refuted(row) and not _record_holds(row):
-        extra = (f"append 降級：runner 回報 PASS 且 bet_debited=true，但 immediate_bal={row['immediate_bal']:g} 沒有比 "
-                 f"before_bal={row['before_bal']:g} 低（沒看到扣款），bet_record_seen={row['bet_record_seen']!r}"
-                 f"{'、紀錄筆數沒有增加' if row['bet_record_seen'] is True else ''}，沒有任何一項下注成立證據撐得住，改標 BET_UNCONFIRMED。")
+    elif st == "PASS" and not ((row["bet_debited"] is True and not _debit_refuted(row)) or _record_holds(row)):
+        # 有旗標為 true，但被原始欄位反駁：扣款被 immediate_bal 反駁，紀錄被筆數沒增加反駁，且沒有另一項撐得住
+        why = []
+        if row["bet_debited"] is True:
+            why.append(f"bet_debited=true 但 immediate_bal={row['immediate_bal']:g} 沒有比 before_bal={row['before_bal']:g} 低（沒看到扣款）")
+        if row["bet_record_seen"] is True:
+            why.append("bet_record_seen=true 但紀錄筆數沒有增加")
+        extra = (f"append 降級：runner 回報 PASS，但{'；'.join(why)}，沒有任何一項下注成立證據撐得住，改標 BET_UNCONFIRMED。")
         row["status"] = st = "BET_UNCONFIRMED"
-        other_downgrades.append(f"list_idx {row['list_idx']}：PASS → BET_UNCONFIRMED（bet_debited=true 與 immediate_bal／紀錄筆數矛盾）")
+        other_downgrades.append(f"list_idx {row['list_idx']}：PASS → BET_UNCONFIRMED（{'；'.join(why)}）")
     elif st == "PASS":
         miss = [f for f in ("before_bal", "after_bal", "bet") if row[f] is None]
         if row["before_bal"] is not None and row["before_bal"] <= 0:
@@ -312,8 +317,8 @@ def finalize(row, warnings, downgraded, other_downgrades):
     if st == "LOAD_FAIL":
         pr = rerun_problem(_view(row), st, True)
         if pr:
-            warnings.append(f"{where}：LOAD_FAIL 不符「沒下注」（鍵 {pr[0]}：{pr[2]}），可能已下注；"
-                            f"make_batch 不會自動重跑它，重跑前先查遊戲內投注紀錄／後台")
+            warnings.append(f"{where}：LOAD_FAIL 列上有下注跡象或無法判斷：{pr[0]}（{pr[2]}），可能已下注；"
+                            f"重跑只能由使用者以 make_batch --rerun 指定，且重跑前先查遊戲內投注紀錄／後台")
     win = row["win"]
     if win is not None and row["bet"] is not None:
         row["win_equals_bet"] = abs(win - row["bet"]) <= EQ_TOL
