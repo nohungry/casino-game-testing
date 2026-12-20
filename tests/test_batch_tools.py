@@ -792,6 +792,14 @@ class KeyWhitelistRerun(Base):
         ("LF win_gross alias", "LOAD_FAIL", dict(win_gross=3)),
         ("LF bal_before alias", "LOAD_FAIL", dict(bal_before=1000.0)),
         ("LF est_win", "LOAD_FAIL", dict(est_win=10)),
+        ("LF rounds_attempted=1 alone", "LOAD_FAIL", dict(rounds_attempted=1)),
+        ("LF rounds_attempted=1 rounds_count=1", "LOAD_FAIL", dict(rounds_attempted=1, rounds_count=1)),
+        ("LF rounds_count=2", "LOAD_FAIL", dict(rounds_count=2)),
+        ("LF bet=1", "LOAD_FAIL", dict(bet=1)),
+        ("LF bet=10.0", "LOAD_FAIL", dict(bet=10.0)),
+        ("LF bet str 0 (raw file)", "LOAD_FAIL", dict(bet="0")),
+        ("LF bet true", "LOAD_FAIL", dict(bet=True)),
+        ("LF bo_gamename", "LOAD_FAIL", dict(bo_gamename="Some Game")),
         ("LF unknown key", "LOAD_FAIL", dict(some_unknown_signal="x")),
         ("LF unknown key number", "LOAD_FAIL", dict(zz_count=3)),
         ("LF bet_debited true", "LOAD_FAIL", dict(bet_debited=True)),
@@ -819,6 +827,10 @@ class KeyWhitelistRerun(Base):
         ("LF bare", "LOAD_FAIL", {}),
         ("LF with identity/description keys", "LOAD_FAIL", dict(name="g", note="x", error_message="e", gid="g", game_type="slot",
                                                                nth=0, rounds=None, retries=2)),
+        ("LF rounds_attempted=1 with rounds_count=0", "LOAD_FAIL", dict(rounds_attempted=1, rounds_count=0)),
+        ("LF bet=0", "LOAD_FAIL", dict(bet=0)),
+        ("LF bet=0.0", "LOAD_FAIL", dict(bet=0.0)),
+        ("LF bet null", "LOAD_FAIL", dict(bet=None)),
         ("BNP bare", "BET_NOT_PLACED", {}),
         ("BNP balances equal", "BET_NOT_PLACED", dict(before_bal=1000.0, after_bal=1000.0, immediate_bal=1000.0, bet=10.0)),
         ("BNP spin_time set (clicked spin, no debit)", "BET_NOT_PLACED", dict(spin_time="2026-12-20 10:00:00")),
@@ -853,7 +865,7 @@ class KeyWhitelistRerun(Base):
         for name, st, kw in self.ATTACKS + self.CONTROLS:
             row = self.build(st, kw)
             expect_rerun = (name, st, kw) in self.CONTROLS
-            if name == "BNP before str":
+            if name in ("BNP before str", "LF bet str 0 (raw file)"):
                 continue          # 字串金額經 append 正規化成數字後是合法列；字串型別錯只會出現在手改的結果檔
             with self.subTest(name):
                 d = self.mk(meta={"schema_version": 2})
@@ -902,11 +914,27 @@ class KeyWhitelistRerun(Base):
                         self.fail(f"不應可重跑：{row}")
                     if st == "LOAD_FAIL":
                         self.assertNotIn(k, ("before_bal", "after_bal", "immediate_bal", "delta", "spin_time",
-                                             "rec_count_before", "rec_count_after", "bet"), str(row))
+                                             "rec_count_before", "rec_count_after"), str(row))
+                        if k == "bet":
+                            self.assertTrue(v == 0 and v is not False, str(row))
             else:
                 seen_false += 1
         self.assertGreater(seen_true, 5)          # 正對照：隨機樣本裡確實有可重跑與不可重跑兩態
         self.assertGreater(seen_false, 30)
+
+    def test_append_normalizes_string_zero_bet_then_agrees(self):
+        """append 把 bet="0" 正規化成 0.0 後寫入；寫入後的列可重跑，且 append 不警告。bet="5" 則不可。"""
+        lf = dict(status="LOAD_FAIL", before_bal=None, after_bal=None, win=None, bet_debited=None,
+                  bet_record_seen=None, spin_time=None)
+        d = self.mk(meta={"schema_version": 2})
+        r = d.append([res(1, bet="0", **lf)])
+        self.assertEqual(d.rows()[0]["bet"], 0.0)
+        self.assertNotIn("不符「沒下注」", r.stdout)
+        self.assertTrue(self.make_says(d.rows()[0], "LOAD_FAIL"))
+        d = self.mk(meta={"schema_version": 2})
+        r = d.append([res(1, bet="5", **lf)])
+        self.assertIn("不符「沒下注」", r.stdout)
+        self.assertFalse(self.make_says(d.rows()[0], "LOAD_FAIL"))
 
     def test_betid_keys_come_from_report_common_alias(self):
         mod = load_rerun()

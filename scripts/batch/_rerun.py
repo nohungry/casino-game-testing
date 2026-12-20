@@ -10,8 +10,10 @@
   vendor brand category tier gamePlatformId nth retest_of rerun_of rerun_note
   started_at ended_at ts ts_utc before_read_time after_read_time launch_ms ready_s retries oops_count
   splash_clicks splash_present splash_evidence engine_gen engine_detail ui_class_system screenshots
-  stuck_recovered（須為 false）、rounds／rounds_attempted／rounds_count／win_is_estimate（須為 0／false）
-LOAD_FAIL 另外：bet_debited／bet_record_seen 只允許 false 或 null。其餘（before／after／immediate_bal 與別名、bet、win、delta、
+  stuck_recovered（須為 false）、rounds／rounds_count／win_is_estimate（須為 0／false）；
+  rounds_attempted 須為 0，或在 rounds_count 明確為 0 時可為任意非負整數（只是嘗試次數，實際輪數是 0）
+LOAD_FAIL 另外：bet_debited／bet_record_seen 只允許 false 或 null；bet 只允許 0 或 null（沒進下注步驟時的預設值）。
+  其餘（before／after／immediate_bal 與別名、win、delta、
   est_win、win_equals_bet、rec_count_*、spin_time(bet_time)、任何注單號）非空 → 不重跑。
 BET_NOT_PLACED 另外：bet_debited、bet_record_seen 必須存在且都為 false；before_bal／after_bal 皆有值時須相等（容差 0.01）；
   immediate_bal 有值時須與 before_bal 相等（兩方向，容差 0.01；before 缺而 immediate 有值＝未知）；rec_count_before／after
@@ -48,6 +50,8 @@ def allowed_keys(status):
     """該 status 下「可以非空」的鍵集合（其餘非空即不重跑）。"""
     st = status.strip() if isinstance(status, str) else status
     base = IDENT_KEYS | ZERO_KEYS | FLAG_KEYS
+    if st == "LOAD_FAIL":
+        return frozenset(base | {"bet"})          # bet 只允許 0／null（沒進到下注步驟時腳本常填的預設值）
     if st == "BET_NOT_PLACED":
         return frozenset(base | NUM_BNP)
     return frozenset(base)
@@ -93,11 +97,18 @@ def rerun_problem(row, status, schema2=True):
         v = row.get(k)
         if v is None:
             continue
+        if k == "rounds_attempted" and _isnum(v) and v >= 0 and row.get("rounds_count") is not None \
+                and _isnum(row["rounds_count"]) and row["rounds_count"] == 0:
+            continue          # 「嘗試次數」：實際輪數（rounds_count）有明確記錄為 0 時，attempted 只是嘗試載入的計數
         if k == "stuck_recovered":
             if v is not False:
                 return bad(k, v, "卡住重開過，可能已下注")
         elif v is not False and not (_isnum(v) and v == 0):
             return bad(k, v, "應為 0／false")
+    if not bnp:
+        bv = row.get("bet")
+        if bv is not None and not (_isnum(bv) and bv == 0):
+            return bad("bet", bv, "LOAD_FAIL 的 bet 只允許 0 或 null")
     for k in FLAG_KEYS:
         v = row.get(k)
         if v is False:
