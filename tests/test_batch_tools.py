@@ -972,6 +972,32 @@ class MakeBatch(Base):
         self.assertEqual(self.make(d2).returncode, 0)
 
 
+class DocsStateKnownRisks(unittest.TestCase):
+    def test_known_risk_is_written_where_users_read_it(self):
+        for rel in ("docs/batch-script-skeleton.md", "scripts/batch/append_batch.py"):
+            with open(os.path.join(ROOT, rel), encoding="utf-8") as f:
+                txt = f.read()
+            with self.subTest(rel):
+                self.assertIn("少錢也會被當成上一款輸局", txt)
+                self.assertIn("arith_settle", txt)
+                self.assertIn("後台對帳", txt)
+
+    def test_skeleton_states_one_round_per_row_and_lost_return_rule(self):
+        with open(os.path.join(ROOT, "docs/batch-script-skeleton.md"), encoding="utf-8") as f:
+            txt = f.read()
+        for must in ("一輪一列", "不要直接重跑", "after ≈ before − bet", "錯誤說明另放"):
+            self.assertIn(must, txt)
+
+    def test_skill_6_5_matches_tool_policy(self):
+        with open(os.path.join(ROOT, ".claude/skills/test-game-brand/SKILL.md"), encoding="utf-8") as f:
+            txt = f.read()
+        i = txt.index("### 6.5")
+        sec = txt[i: txt.index("### 7.", i)]
+        self.assertIn("`STUCK_RECOVERED` **不自動重試**", sec)
+        self.assertNotIn("`LOAD_FAIL` / `STUCK_RECOVERED`", sec)
+        self.assertIn("retest_of", sec)
+
+
 class NoHardcodedRunConstants(unittest.TestCase):
     def test_tools_carry_no_run_specific_constants(self):
         import re

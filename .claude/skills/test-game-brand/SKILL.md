@@ -69,10 +69,11 @@ description: 批次測試第三方電子遊戲平台的某個品牌。三個 mod
 - 每個 batch-runner 自己 append `games.jsonl`；你收集它的回報。
 - 🔴 **臨時批次腳本開跑前先跑缺陷檢查器**：為某家供應商臨時寫（或改寫）瀏覽器批次腳本時，每次重寫後、開跑前先 `python3 scripts/known_defects_check.py <腳本>`（下注用的腳本走預設 `--profile run`）；**退出碼非 0 不得開跑**——1＝有規則 FAIL，修腳本；3＝規則全部 NOT_EVALUATED（沒有任何可評估的程式碼形狀，不是通過），要先說明為什麼沒評估到。規則只認特定拼法，PASS 不保證沒有缺陷，見 `docs/known-defects-check.md`。腳本必須回傳的欄位與流程骨架見 `docs/batch-script-skeleton.md`，結果用 `scripts/batch/append_batch.py` 併入 games.jsonl。
 
-### 6.5 收尾重試一輪（LOAD_FAIL / STUCK）
-- 全批跑完後，收集 status 為 `LOAD_FAIL` / `STUCK_RECOVERED`（未完成驗證）的款，**重試一次**（款數少編排層自跑、多就再派一小批）。
-- 重試成功 → 該款在 games.jsonl **補一行新紀錄**：新 `idx`（執行序＝檔內最大值＋1）、同 `list_idx`、status 用重測類（`PASS_ON_RETEST`）、**必填 `retest_of`＝原列 idx**，note 記「重試後成功」；**重測類（`PASS_ON_RETEST` 等）屬通過類，new profile 必須帶齊 `bet_debited`、`bet_record_seen`（值可 null、至少一 true，見 `docs/games-jsonl-schema.md` 的 `bet_evidence`），重試時要重新觀測，不得沿用原列的值**；不得用巢狀 `retest` 物件。統計與覆蓋率「同款取最後一次」（由 `retest_of` 決定；沒有 `retest_of` 的同款重複執行取 `idx` 最大那一行，一輪一行則逐輪取最後一行再取最差），餘額鏈全部列都算。仍失敗 → 維持原狀態，summary 註明「已重試 1 次」。欄位規格見 `docs/games-jsonl-schema.md`。
-- `BET_NOT_PLACED`／`BET_UNCONFIRMED` **不自動重試**；若人工或之後決定重試 `BET_UNCONFIRMED`，**重試前必須先查遊戲內投注紀錄／後台注單**（那一注可能已成立，直接再下注會重複下注），已有紀錄就補觀測而非重下（多半是環境未開放下注、重試昂貴），summary 建議人工/開發確認即可。
+### 6.5 收尾重試一輪（LOAD_FAIL / BET_NOT_PLACED）
+- 全批跑完後，收集**確定沒下注**的款重試**一次**（款數少編排層自跑、多就再派一小批）：`LOAD_FAIL`（遊戲載入逾時、沒有任何下注跡象：兩項下注成立證據都不是 true 且無注單號）、`BET_NOT_PLACED`（`bet_debited` 與 `bet_record_seen` 皆為 `false` 的正面證據沒下注）。批次路徑由 `scripts/batch/make_batch.py` 依這些證據欄判定，每款白名單列達 2 筆（原跑＋1 次重試）就不再自動重跑；待跑款排在重跑款前面。
+- 🔴 `STUCK_RECOVERED` **不自動重試**：卡住重開時可能已扣款，重試＝可能重複下注。列清單由人決定（重試前先查遊戲內投注紀錄／後台注單）。
+- 重試的結果在 games.jsonl **補一行新紀錄**：批次路徑由 `scripts/batch/append_batch.py` 寫入，新 `idx`（檔內最大值＋1）、同 `list_idx`，**status 照重試時的觀測寫**（不預設成重測類）；上一次是非通過類且本列不是乾淨 `PASS` 時，append 寫 **`retest_of`＝該款上一次的 idx**；乾淨 `PASS` 的重試列不寫 `retest_of`（schema 規定帶 `retest_of` 的列不得是乾淨 `PASS`），同款以 `idx` 最大那一行為準。重試時要重新觀測 `bet_debited`、`bet_record_seen`，不得沿用原列的值；不得用巢狀 `retest` 物件。非批次路徑手補列時仍可用重測類（`PASS_ON_RETEST` 等，屬通過類，必填 `retest_of` 並帶齊證據欄，見 `docs/games-jsonl-schema.md` 的 `bet_evidence`）。統計與覆蓋率「同款取最後一次」（由 `retest_of` 決定；沒有 `retest_of` 的同款重複執行取 `idx` 最大那一行，一輪一行則逐輪取最後一行再取最差），餘額鏈全部列都算。仍失敗 → 照觀測再補一列（帶 `retest_of`），summary 註明「已重試 1 次」；達上限的款由 make_batch 列入「不自動重跑」清單。欄位規格見 `docs/games-jsonl-schema.md`。
+- `BET_UNCONFIRMED` **不自動重試**（`BET_NOT_PLACED` 只有兩證據欄皆 false 才可自動重試，見上）；若人工或之後決定重試 `BET_UNCONFIRMED`，**重試前必須先查遊戲內投注紀錄／後台注單**（那一注可能已成立，直接再下注會重複下注），已有紀錄就補觀測而非重下（多半是環境未開放下注、重試昂貴），summary 建議人工/開發確認即可。
 
 ### 7. 彙整報告（腳本產出，不手刻）
 - 🕒 先用 Bash `date '+%Y-%m-%d %H:%M:%S'` 把 **`ended_at`** 寫回 `run-meta.json`（qa-report 執行耗時的 fallback 來源）。

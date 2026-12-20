@@ -54,7 +54,7 @@ run-summary「覆蓋率」：未寫 `planned_list_idx` 時＝清單內跑過的�
 
 ## 重測
 - 重測＝**另補一行新紀錄**：新 `idx`、同款（`list_idx` 同原列）、`status` 為重測類（`PASS_ON_RETEST`、`PASS_MANUAL_RETEST`；
-  重測仍失敗則寫該次失敗的 status；目前 SKILL 6.5 流程在重測仍失敗時不補行，補行也合法）、**必填 `retest_of`＝原列 `idx`**。
+  重測仍失敗則寫該次失敗的 status；批次路徑（`append_batch.py`）重測仍失敗時會補行並帶 `retest_of`，不補行也合法）、**必填 `retest_of`＝原列 `idx`**。
 - 不得使用巢狀 `retest` 物件；不得用「編號重複」推斷重測。
 - 重測類 status 必帶 `retest_of`；帶 `retest_of` 的列 status 不得是乾淨 `PASS`（否則一個假 PASS 就能抹掉原列的失敗）。
 - `retest_of` 須指向**存在、唯一、idx 較小、同款**的列；多列重測同一原列（分叉）視為歧義，報錯且不採用。

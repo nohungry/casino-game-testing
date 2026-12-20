@@ -1,4 +1,4 @@
-// 合成樣本：通用批次腳本骨架（無任何站台／供應商細節）。14 條規則全部 PASS 且全部被評估到。
+// 合成紅樣本：目標規則 D9 觸底用行為證明，此檔刻意違反該條；無任何站台／供應商細節。
 const PREMISE_FALSE = 'PREMISE_FALSE';          // D1：任一邊讀不到就走這個狀態，不比對
 const CONTRACT_ABSENT = 'CONTRACT_ABSENT';      // D3：契約不存在與空表分開輸出
 const probe_str = 'probe-ok';                   // D4：讀取管線自檢常數

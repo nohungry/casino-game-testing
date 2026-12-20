@@ -42,7 +42,7 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 
 ## 🔴 鐵則
 - **禁止用 default 偷渡**：探不到的欄位寫進 `_calibration_gaps` 請人確認，絕不用猜測值假裝探到。spin.xy 與 balance 讀法尤其不准猜。
-- **spin.xy 必須用「餘額變化」實測驗證過**才標 high；只是「看起來像按鈕」最多 med。
+- **spin.xy 必須用「下注成立證據」實測驗證過**（點下注後立即扣款，或投注紀錄／注單筆數＋1）才標 high；只是「看起來像按鈕」最多 med。不看最後淨額（保本局淨額為 0 仍是合法的點對）。
 
 ## 回傳格式
 回傳一個結構化結果（不要直接寫 brands/<brand>.yaml，那是編排層的事）：

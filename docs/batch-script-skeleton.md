@@ -33,7 +33,7 @@ python3 scripts/batch/append_batch.py --report-dir <report_dir> <批次回傳.js
 | `rec_count_before`／`rec_count_after` | 整數或 null | 遊戲內投注紀錄（或平台注單）下注前後筆數，可選 |
 | `bet_record_seen` | `true`／`false`／`null` | 是否**觀測到**紀錄／注單多一筆。沒去看＝`null` |
 | `after_bal` | 數字或 null | 結算後餘額（讀兩次一致才可填） |
-| `win` | 數字或 null | 畫面讀到的中獎金額。**讀不到就是 `null`**；畫面空白代表「沒中獎」時，腳本若確實觀測到「結算完成且中獎欄為空」可回傳 `0`，不確定就回傳 `null`（append 會用餘額差算 `est_win` 並在報告標「推估」） |
+| `win` | 數字或 null | 畫面讀到的中獎金額。**讀不到就是 `null`**；畫面空白代表「沒中獎」時，腳本若確實觀測到「結算完成且中獎欄為空」**且 `after ≈ before − bet` 成立**（容差 0.01）才可回傳 `0`，否則回傳 `null`；不確定一律 `null`（append 會用餘額差算 `est_win` 並在報告標「推估」） |
 | `delta` | 數字或 null | 可省略；省略且 before／after 都有時由 append 算 |
 | `betid` | 陣列或 null | 遊戲端注單號。**僅供對帳參考，append 不會用它推斷下注證據**；沒拿到填 `null` 或 `[]` |
 | `spin_time` | 字串或 null | `YYYY-MM-DD HH:MM:SS`（與後台同時區）或 ISO-8601，貼近點下注瞬間 |
@@ -41,10 +41,18 @@ python3 scripts/batch/append_batch.py --report-dir <report_dir> <批次回傳.js
 
 其餘欄位（耗時、手勢、重試次數等任何診斷資訊）可以自由多帶，append 會原樣寫進該列，不做硬編。
 
+🔴 **一輪一列**：每個物件是「一款一輪」的結果。回傳含 `rounds` 或 `round` 且不是 `1`（多輪合併列、輪序 ≥2）→ append 整批拒收（退出碼 2、不寫任何東西）。要跑多輪就每輪回傳一個物件，且各自走完整的下注證據；不要把多輪加總成一列。`gid`、`game_type` 若腳本有回傳而命令列沒給 `--gid-prefix`／`--game-type`，原樣寫進該列；命令列給了則以命令列為準。
+
 append 對回傳做的事（腳本作者要知道）：
+- `status` 是 `BET_NOT_PLACED` 但 `bet_debited`、`bet_record_seen` 沒有**兩欄皆 `false`**（含 `null`、缺欄、有 `true`）→ 降級為 `BET_UNCONFIRMED`。make_batch 也只重跑兩欄皆 `false` 的款；`LOAD_FAIL` 要兩欄都不是 `true` 且 `betid` 為空才會被重跑。
+- `status` 是 `PASS` 但缺 `before_bal`／`after_bal`／`bet` 任一 → 降級為 `BAL_UNREADABLE`（缺值不得靠 append 寫成通過）。
+- 非通過類卻回傳了 `true` 證據或注單號 → 大聲警告（可能已下注，重跑前先查遊戲內紀錄）。
+- 同款（`list_idx`）已有上一列時，本列視為重試：上一次非通過類且本列不是乾淨 `PASS` → append 寫 `retest_of`（指向上一次的 `idx`）；`status` 照觀測寫。乾淨 `PASS` 的重試列不寫 `retest_of`（schema 規定帶 `retest_of` 的列不得是乾淨 `PASS`），同款以 `idx` 最大一列為準。
+- 新列與既有同款列 `spin_time` 相同（非 null）或 `betid` 有交集 → 視為重複 append，整批拒收。
 - `status` 是 `PASS` 但 `bet_debited`、`bet_record_seen` 都不是 `true`（含兩個都沒回傳）→ 降級為 `BET_UNCONFIRMED` 並印出款數。**腳本漏回傳證據欄不會被靜默當成通過。**
 - `win` 為 `null` → 寫 `win=null`、`win_equals_bet=null`，`est_win＝after − before + bet`；絕不把推估填進 `win`。
-- 相鄰兩款都是 `PASS` 且上一款 `after_bal` 與下一款 `before_bal` 差 > 0.001 → 視為晚入帳，只改上一款的 `after_bal`／`delta`（`win` 為 null 時一併改 `est_win`；觀測的 `win` 不動）。
+- 相鄰兩款都是 `PASS` 且上一款 `after_bal` 與下一款 `before_bal` 差 > 0.001 → 視為晚入帳，只改上一款的 `after_bal`／`delta`（`win` 為 null 時一併改 `est_win`；觀測的 `win` 不動）。保護：下一款 `before_bal` 讀不到或 ≤ 0（常是還沒載入）不校正並警告；校正到上一批最後一列（跨批界）另列一行標明；差額為負（少錢方向）仍校正但印 🔴 紅字。
+- 🔴 **已知風險：少錢也會被當成上一款輸局。** 校正不分方向，真的少錢（不是晚入帳）會被改成上一款的輸局而看不出來。`win` 為觀測值時驗證器 `arith_settle` 會黃色提醒；`win` 為 null 時差額由 `est_win` 吸收、`arith_settle` 恆略過。這類校正只能靠後台對帳發現。
 
 ## 流程骨架（每款）
 順序是固定的；站台細節在各步驟內臨場判斷。
@@ -60,6 +68,7 @@ append 對回傳做的事（腳本作者要知道）：
 9. **讀紀錄筆數**：開遊戲內投注紀錄（或平台注單），看筆數是否多一筆 → `bet_record_seen`、`rec_count_after`；能取到注單號就填 `betid`。
 10. **截圖**：成功與失敗都截（路徑一律在 `report_dir/screenshots/` 下，完整路徑，不用裸檔名）。
 11. **退出**：回大廳，確認回得去再處理下一款。
-12. **回傳**：該款物件加進陣列；整批結束回傳陣列。批次中途失敗要回傳「已完成款的陣列」與錯誤說明，不要整批丟掉（已下注的款不補回來就對不上帳）。
+12. **回傳**：該款物件加進陣列；整批結束回傳陣列。批次中途失敗要回傳「已完成款的陣列」，**錯誤說明另放**（另存檔或印到 stderr／工具輸出），**不要混進陣列**：append 只收 JSON 陣列，每個元素都必須是一款的結果物件，混入說明字串或錯誤物件會整批拒收。不要整批丟掉（已下注的款不補回來就對不上帳）。
+    - 🔴 **批次回傳遺失時（瀏覽器工具斷線、輸出被截斷），不要直接重跑 `make_batch.py`**：那些款可能已經下注，重跑＝重複下注。先到遊戲內投注紀錄（或後台注單）查這批每款是否已有注單，已有的依觀測補列（經 append 併入），確認真的沒下注的才讓 make_batch 重新排進待跑。重複併入同一批回傳會被 append 的重複防線拒收。
 
 判準與不可違反的規則以專案 `CLAUDE.md` 為準，本檔只定義腳本與工具之間的介面。
