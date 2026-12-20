@@ -87,7 +87,7 @@ def rerun_problem(row, status, schema2=True):
         return ("run-meta", None, "舊資料（run-meta 的 schema_version 不是 2 或缺），BET_NOT_PLACED 不保證兩欄皆有觀測，無法判斷")
 
     def bad(k, v, why):
-        return (k, v, f"{st} 列上有下注跡象或無法判斷：{k}={v!r}（{why}）")
+        return (k, v, f"{k}={v!r}（{why}）")
 
     for canon, aliases in ALIAS.items():            # 別名與正名同時有值且不一致 → 不給「未見跡象」
         for al in aliases:
@@ -137,6 +137,8 @@ def rerun_problem(row, status, schema2=True):
             return bad(k, v, "型別錯，不是數字")
     if bef is not None and aft is not None and abs(aft - bef) > TOL:
         return bad(ka, aft, f"與 before={bef:g} 不同，餘額有變動")
+    if bef is None and aft is not None:
+        return bad(ka, aft, "before_bal 缺，單看 after 無法判斷餘額有沒有變動")
     imm = row.get("immediate_bal")
     if imm is not None:
         if bef is None:
@@ -144,6 +146,9 @@ def rerun_problem(row, status, schema2=True):
         if abs(imm - bef) > TOL:
             return bad("immediate_bal", imm, f"與 before={bef:g} 不同（結算前餘額有變動）")
     rb, ra = row.get("rec_count_before"), row.get("rec_count_after")
+    if (rb is None) != (ra is None):
+        return bad("rec_count_after" if rb is None else "rec_count_before", ra if rb is None else rb,
+                   "紀錄筆數只有單邊，無法判斷有沒有增加")
     if rb is not None and ra is not None and ra != rb:
         return bad("rec_count_after", ra, f"紀錄筆數有變動（{rb:g}→{ra:g}）")
     dl = row.get("delta")

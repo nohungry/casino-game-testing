@@ -7,6 +7,8 @@
 
 輸入是批次腳本回傳的 JSON 陣列（也接受「被再編碼成字串的 JSON」，瀏覽器工具常這樣回傳）；
 每個元素要有哪些欄位見 docs/batch-script-skeleton.md。欄位定義見 docs/games-jsonl-schema.md。
+重跑只能由使用者以 make_batch --rerun 指定款號（AI 編排層不得自行帶 --rerun）；本工具只負責把重跑的結果誠實併進結果檔。
+列上有沒有下注跡象的標記（_rerun.py）是參考、不是資金閘門；歷史腳本的 bet=0、rounds_attempted=1 等值不帶資訊。
 
 做的事（全部先驗後寫：任何一項驗證失敗就整批不寫、不建 run-meta、不動結果檔）：
   1. run-meta.json：不存在 → 建立 {"schema_version": 2}（結果檔已有列但沒有 run-meta 時拒絕，避免把舊資料悄悄升成新規則）；
@@ -272,7 +274,7 @@ def finalize(row, warnings, downgraded, other_downgrades):
     if st == "BET_NOT_PLACED":
         pr = rerun_problem(_view(row), st, True)       # 與 make_batch 共用的唯一述詞：列上有下注跡象或無法判斷就不得標 BET_NOT_PLACED
         if pr:
-            bnp_problem = f"列上有下注跡象或無法判斷：{pr[0]}（{pr[2]}）"
+            bnp_problem = f"列上有下注跡象或無法判斷：{pr[2]}"
     if bnp_problem:
         extra = f"append 降級：runner 回報 BET_NOT_PLACED，但{bnp_problem}，改標 BET_UNCONFIRMED（下注未確認，不等於未下注）。"
         row["status"] = st = "BET_UNCONFIRMED"
@@ -317,7 +319,7 @@ def finalize(row, warnings, downgraded, other_downgrades):
     if st == "LOAD_FAIL":
         pr = rerun_problem(_view(row), st, True)
         if pr:
-            warnings.append(f"{where}：LOAD_FAIL 列上有下注跡象或無法判斷：{pr[0]}（{pr[2]}），可能已下注；"
+            warnings.append(f"{where}：LOAD_FAIL 列上有下注跡象或無法判斷：{pr[2]}，可能已下注；"
                             f"重跑只能由使用者以 make_batch --rerun 指定，且重跑前先查遊戲內投注紀錄／後台")
     win = row["win"]
     if win is not None and row["bet"] is not None:

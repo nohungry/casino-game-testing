@@ -4,7 +4,7 @@
 全為合成資料，不含任何站台／供應商細節。每個行為各有必綠與必紅樣本：
 - 證據欄：有 true 維持 PASS（必綠）／皆非 true 降級（必紅）
 - idx＝既有最大＋1（不是行數＋1）、缺 list_idx 報錯且不寫任何東西、未知狀態保留
-- 重跑篩選：逐 status 斷言歸屬（白名單是正面列舉）
+- 參考標記：逐 status 斷言歸屬（鍵白名單是正面列舉）
 - 晚入帳：win 觀測／win null／無差額／跨批邊界／被降級的款不參與
 - run-meta：建立、版本不符報錯（含缺欄）、舊資料沒有 run-meta 時拒絕
 - append 產出必須通過驗證器（new profile，0 錯誤）
@@ -774,7 +774,7 @@ class KeyWhitelistRerun(Base):
         """「列上未見下注跡象」＝參考標記（不是資金閘門）；make_batch 與 append 都只問這個共用述詞。"""
         return load_rerun().reference_marker([dict(row, status=status)], True)[0]
 
-    # 兩份審查報告的攻擊樣本（每一列都必須「不重跑」）
+    # 兩份審查報告的攻擊樣本（每一列都必須是「有下注跡象或無法判斷」）
     ATTACKS = [
         ("LF after<before", "LOAD_FAIL", dict(before_bal=1000.0, after_bal=990.0, bet=10.0)),
         ("LF win=5", "LOAD_FAIL", dict(win=5)),
@@ -832,6 +832,14 @@ class KeyWhitelistRerun(Base):
         ("BNP unknown key", "BET_NOT_PLACED", dict(some_unknown_signal="x")),
         ("BNP bet_debited missing", "BET_NOT_PLACED", dict(bet_debited=_DROP)),
         ("BNP before str", "BET_NOT_PLACED", dict(before_bal="$1,000.00", after_bal="1000")),
+        ("BNP after only (before/imm null)", "BET_NOT_PLACED", dict(before_bal=None, immediate_bal=None, after_bal=990.0)),
+        ("BNP rec_count_after only", "BET_NOT_PLACED", dict(rec_count_after=7)),
+        ("BNP rec_count_before only", "BET_NOT_PLACED", dict(rec_count_before=7)),
+        ("BNP bal_after alias contradicts", "BET_NOT_PLACED", dict(bal_after=990.0)),
+        ("BNP bal_before alias contradicts", "BET_NOT_PLACED", dict(bal_before=1010.0)),
+        ("BNP rounds_attempted=3 rounds_count=0", "BET_NOT_PLACED", dict(rounds_attempted=3, rounds_count=0)),
+        ("BNP retries=5", "BET_NOT_PLACED", dict(retries=5)),
+        ("BNP verdict=PASS", "BET_NOT_PLACED", dict(verdict="PASS")),
     ]
     CONTROLS = [
         ("LF bare", "LOAD_FAIL", {}),
@@ -896,7 +904,7 @@ class KeyWhitelistRerun(Base):
                     self.assertTrue("🔴" in r.stdout or "列上有下注跡象或無法判斷" in r.stdout)
 
     def test_property_random_rows_with_arbitrary_extra_keys(self):
-        """固定 seed：任意額外鍵與值。可重跑 ⇒ 所有非空鍵 ⊆ 允許集合且值合規；兩支工具結論一致。"""
+        """固定 seed：任意額外鍵與值。未見跡象 ⇒ 所有非空鍵 ⊆ 允許集合且值合規；兩支工具結論一致。"""
         import random
         mod = load_rerun()
         rnd = random.Random(20261220)
@@ -919,9 +927,9 @@ class KeyWhitelistRerun(Base):
                 for k, v in row.items():
                     if v is None or v == "" or v == []:
                         continue
-                    self.assertIn(k, allowed, f"{st} 可重跑但非空鍵 {k} 不在允許集合：{row}")
+                    self.assertIn(k, allowed, f"{st} 標「未見跡象」但非空鍵 {k} 不在允許集合：{row}")
                     if k in ("win", "est_win", "win_equals_bet", "betid", "ingame_betid", "round_id", "bo_betid", "zz_unknown", "foo_bar"):
-                        self.fail(f"不應可重跑：{row}")
+                        self.fail(f"不應標未見跡象：{row}")
                     if st == "LOAD_FAIL":
                         self.assertNotIn(k, ("before_bal", "after_bal", "immediate_bal", "delta", "spin_time",
                                              "rec_count_before", "rec_count_after"), str(row))
@@ -929,11 +937,11 @@ class KeyWhitelistRerun(Base):
                             self.assertTrue(v == 0 and v is not False, str(row))
             else:
                 seen_false += 1
-        self.assertGreater(seen_true, 5)          # 正對照：隨機樣本裡確實有可重跑與不可重跑兩態
+        self.assertGreater(seen_true, 5)          # 正對照：隨機樣本裡確實有「未見跡象」與「有跡象」兩態
         self.assertGreater(seen_false, 30)
 
     def test_append_normalizes_string_zero_bet_then_agrees(self):
-        """append 把 bet="0" 正規化成 0.0 後寫入；寫入後的列可重跑，且 append 不警告。bet="5" 則不可。"""
+        """append 把 bet="0" 正規化成 0.0 後寫入；寫入後的列標「未見跡象」，且 append 不警告。bet="5" 則不可。"""
         lf = dict(status="LOAD_FAIL", before_bal=None, after_bal=None, win=None, bet_debited=None,
                   bet_record_seen=None, spin_time=None)
         d = self.mk(meta={"schema_version": 2})
@@ -1016,6 +1024,52 @@ class ThirdReviewAppend(Base):
                 self.assertEqual(r.returncode, 2)
                 self.assertIn(st, r.stderr)
                 self.assertEqual(d.snapshot(), before)
+
+
+class RecordSeenVsCounts(Base):
+    """第 3 點（與重跑模式無關）：bet_record_seen=true 但兩個筆數都有值且沒增加，又沒有撐得住的扣款證據 → 降級。"""
+    def run_case(self, **kw):
+        d = self.mk(meta={"schema_version": 2})
+        r = d.append([res(1, **kw)])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return d.rows()[0], r
+
+    def test_red_record_seen_but_counts_flat_without_debit_is_downgraded(self):
+        for deb in (None, False):
+            with self.subTest(debited=deb):
+                row, r = self.run_case(bet_debited=deb, bet_record_seen=True, rec_count_before=5, rec_count_after=5)
+                self.assertEqual(row["status"], "BET_UNCONFIRMED")
+                self.assertIn("🔴", r.stdout)
+                self.assertIn("紀錄筆數沒有增加", r.stdout)
+
+    def test_red_record_seen_but_counts_decreased_is_downgraded(self):
+        row, r = self.run_case(bet_debited=None, bet_record_seen=True, rec_count_before=5, rec_count_after=4)
+        self.assertEqual(row["status"], "BET_UNCONFIRMED")
+
+    def test_controls_stay_pass(self):
+        cases = [
+            ("筆數缺一邊（after）", dict(bet_debited=None, bet_record_seen=True, rec_count_before=5, rec_count_after=None)),
+            ("筆數缺一邊（before）", dict(bet_debited=False, bet_record_seen=True, rec_count_before=None, rec_count_after=5)),
+            ("筆數都缺", dict(bet_debited=None, bet_record_seen=True)),
+            ("筆數 5→6", dict(bet_debited=None, bet_record_seen=True, rec_count_before=5, rec_count_after=6)),
+            ("bet_debited=true 未被反駁、筆數持平", dict(bet_debited=True, bet_record_seen=True, rec_count_before=5, rec_count_after=5,
+                                                  immediate_bal=980.0)),
+            ("bet_debited=true 無 immediate、筆數持平", dict(bet_debited=True, bet_record_seen=True, rec_count_before=5,
+                                                          rec_count_after=5, immediate_bal=None)),
+        ]
+        for name, kw in cases:
+            with self.subTest(name):
+                row, r = self.run_case(**kw)
+                self.assertEqual(row["status"], "PASS", r.stdout)
+                self.assertNotIn("降級", r.stdout)
+
+    def test_downgrade_is_independent_of_retest_mode(self):
+        d = self.mk(meta={"schema_version": 2})
+        d.append([res(1, status="LOAD_FAIL", bet_debited=None, bet_record_seen=None, before_bal=None, after_bal=None, bet=None, win=None, spin_time=None)])
+        r = d.append([res(1, bet_debited=None, bet_record_seen=True, rec_count_before=5, rec_count_after=5)])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(d.rows()[1]["status"], "BET_UNCONFIRMED")
+        self.assertNotEqual(d.rows()[1]["status"], "PASS_ON_RETEST")
 
 
 class RunMeta(Base):
@@ -1126,7 +1180,7 @@ class DocsStateKnownRisks(unittest.TestCase):
         runner = open(os.path.join(ROOT, ".claude/agents/game-batch-runner.md"), encoding="utf-8").read()
         self.assertIn("不得自行重跑", runner)
         self.assertIn("--rerun", runner)
-        for rel in ("scripts/batch/make_batch.py", "scripts/batch/_rerun.py"):
+        for rel in ("scripts/batch/make_batch.py", "scripts/batch/_rerun.py", "scripts/batch/append_batch.py"):
             txt = open(os.path.join(ROOT, rel), encoding="utf-8").read()
             with self.subTest(rel):
                 self.assertIn("AI 編排層不得自行帶", txt)

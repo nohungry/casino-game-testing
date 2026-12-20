@@ -273,8 +273,9 @@ class Ledger(Base):
         self.assertEqual(r.returncode, 2)
         alias = os.path.join(d.rd, "alias.jsonl")
         os.symlink(d.games, alias)
-        r = d.mk(results=alias)                                          # realpath＝games.jsonl，同一身分
-        self.assertNotIn("Traceback", r.stderr)
+        r = d.mk(results=alias)                                          # realpath＝games.jsonl，同一身分：照常通過
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(d.batch(), [2, 3, 4])
 
     def test_results_missing_with_ledger_means_empty_results_not_first_batch(self):
         d = self.run_dir(rows=[row(1)], state=[1, 2])
@@ -331,6 +332,7 @@ class Ledger(Base):
         self.assertEqual(d.mk(out=link).returncode, 2)
         r = d.mk(out=os.path.join(d.rd, "nodir", "o.js"))
         self.assertEqual(r.returncode, 2)
+        self.assertIn("--out 的目錄不存在", r.stderr)
         self.assertNotIn("Traceback", r.stderr)
 
     def test_stale_out_deleted_on_any_exit_2_and_state_written_before_out(self):
@@ -418,6 +420,35 @@ class Ledger(Base):
         r = d.mk(n="2")
         self.assertEqual(r.returncode, 0)                                   # 工具無從得知：寫在已知限制
         self.assertEqual(d.batch(), [1, 2])
+
+
+class R5Leftovers(Base):
+    """第五輪攻擊腳本 b.py 的 B5／B6：先前沒有對應測試的兩條。"""
+    def test_b5_first_batch_rejected_by_append_then_make_lists_them_loudly(self):
+        d = self.run_dir(n_games=6)
+        d.mk(n="3")
+        p = os.path.join(d.rd, "ret.json")
+        json.dump([{"list_idx": 1, "code": "C1", "status": "PASS", "rounds": 2},
+                   {"list_idx": 2, "code": "C2", "status": "LOAD_FAIL"}, {"list_idx": 3, "code": "C3", "status": "LOAD_FAIL"}],
+                  open(p, "w"))
+        self.assertEqual(run(APPEND, "--report-dir", d.rd, p).returncode, 2)      # 整批拒收，結果檔沒有任何列
+        r = d.mk(n="3")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(d.batch(), [4, 5, 6])                                     # 1-3 不會被當成待跑重新派
+        self.assertIn("🔴 出過批但結果檔沒有列", r.stdout)
+        self.assertIn("list_idx [1, 2, 3]", r.stdout)
+
+    def test_b6_repeated_load_fail_never_returns_without_user_rerun(self):
+        d = self.run_dir(n_games=1)
+        d.mk(n="1")
+        d.write_rows([row(1, "LOAD_FAIL")])
+        for _ in range(3):                                                         # 原先靠 ack 繞過重試上限
+            r = d.mk(n="1")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIsNone(d.batch())
+            self.assertIn("ALL_DONE", r.stdout)
+        r = d.mk("--rerun", "1")
+        self.assertEqual(d.batch(), [1])                                           # 使用者指定才回到批次
 
 
 class RandomOperations(Base):
