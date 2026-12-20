@@ -451,7 +451,7 @@ class SanitizeNonStringBypass(SanitizeEndToEnd):
                 h = self.gen(nar, variant)
                 self.assertNotIn('<div class="alerts">', h, (nar, variant))
                 if "verdict" in nar:
-                    self.assertIn("乾淨通過", h, (nar, variant))                # 回到預設結論段
+                    self.assertIn("逐列見下方明細表", h, (nar, variant))          # 只出現在預設結論段（chips／KPI 卡沒有此句）
         # 對照：非空字串仍包成 list 並渲染
         h = self.gen({"alerts": "單一提醒", "verdict": {"paragraphs": "單一結論"}}, "full")
         self.assertIn("單一提醒", h)

@@ -988,7 +988,7 @@ def sanitize_narrative(nar):
     """回傳 nar 的深拷貝，其中 writer 十個 HTML 欄位已過白名單；其餘欄位與非預期型別原樣保留。
     欄位：alerts、defects_note、defects[].observed/repro/evidence/control/excluded/note、verdict.paragraphs、
     method.pass_def、method.flow[].d、summary.manual_confirms[].text、summary.win_note、evidence_note、recommendations[].body。
-    這十欄的值凡非字串（含 list 內元素、dict 值）一律 str() 後跳脫；應為 list 的欄位若給了單一值，包成單元素 list（假值與空白字串視為缺席，原樣保留）。"""
+    這十欄的值凡非字串（含 list 內元素、dict 值）一律 str() 後跳脫；應為 list 的欄位若給了單一值，包成單元素 list（假值與空白字串視為缺席，移除該欄位讓下游走預設）。"""
     import copy
     out = copy.deepcopy(nar)
     if not isinstance(out, dict):
@@ -1003,7 +1003,8 @@ def sanitize_narrative(nar):
             v = d[k]
             if not isinstance(v, list):
                 if not v or (isinstance(v, str) and not v.strip()):
-                    return          # 空字串／False／0／空白字串視為缺席，維持原值（下游照缺席處理）
+                    d.pop(k, None)  # 空字串／False／0／空白字串視為缺席：移除欄位，讓下游預設邏輯生效
+                    return
                 v = [v]
             d[k] = [sanitize_html_fragment(x, label or k) for x in v]
 
