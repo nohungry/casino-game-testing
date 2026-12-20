@@ -316,8 +316,12 @@ def finalize(row, warnings, downgraded, other_downgrades):
         warnings.append(f"{where}：非通過類 status {st} 卻有下注成立證據或注單號（bet_debited={row['bet_debited']!r}、"
                         f"bet_record_seen={row['bet_record_seen']!r}、betid={row.get('betid')!r}），可能已下注；"
                         f"重跑前先查遊戲內投注紀錄／後台，不要直接重跑")
-    if st == "LOAD_FAIL":
+    if st in ("LOAD_FAIL", "BET_NOT_PLACED"):
         pr = rerun_problem(_view(row), st, True)
+        # 落檔標記：append 當下看到的是 runner 原始回傳，落檔的列已丟掉 rounds／est_win 等鍵；make_batch 只看得到落檔的列，
+        # 所以把這一刻的結論寫進去，make_batch 不得把「有跡象」覆蓋成「未見」。
+        row["rerun_marker"] = "trace_or_unknown" if pr else "no_trace"
+    if st == "LOAD_FAIL":
         if pr:
             warnings.append(f"{where}：LOAD_FAIL 列上有下注跡象或無法判斷：{pr[2]}，可能已下注；"
                             f"make_batch 不會自動重跑它；要重跑由使用者以 --rerun 指定，且重跑前先查遊戲內投注紀錄／後台")

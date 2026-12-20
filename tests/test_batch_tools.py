@@ -198,7 +198,7 @@ class IdxAndShape(Base):
         d.append([res(1, status="LOAD_FAIL", before_bal=None, after_bal=None, bet=None, win=None,
                       bet_debited=None, bet_record_seen=None),
                   res(2, status="BET_NOT_PLACED", bet_debited=False, bet_record_seen=False,
-                      before_bal=1000.0, after_bal=1000.0, win=None)])
+                      before_bal=1000.0, immediate_bal=1000.0, after_bal=1000.0, win=None)])
         self.assertEqual([r["status"] for r in d.rows()], ["LOAD_FAIL", "BET_NOT_PLACED"])
 
     def test_pass_note_does_not_assume_betid(self):
@@ -383,7 +383,7 @@ class EvidenceVsStatus(Base):
     def test_bet_not_placed_with_both_false_is_kept(self):
         d = self.mk(meta={"schema_version": 2})
         r = d.append([res(1, status="BET_NOT_PLACED", bet_debited=False, bet_record_seen=False,
-                          before_bal=1000.0, after_bal=1000.0, win=None)])
+                          before_bal=1000.0, immediate_bal=1000.0, after_bal=1000.0, win=None)])
         self.assertEqual(d.rows()[0]["status"], "BET_NOT_PLACED")
         self.assertNotIn("降級", r.stdout)
 
@@ -833,6 +833,10 @@ class KeyWhitelistRerun(Base):
         ("BNP unknown key", "BET_NOT_PLACED", dict(some_unknown_signal="x")),
         ("BNP bet_debited missing", "BET_NOT_PLACED", dict(bet_debited=_DROP)),
         ("BNP before str", "BET_NOT_PLACED", dict(before_bal="$1,000.00", after_bal="1000")),
+        ("BNP after_bal null", "BET_NOT_PLACED", dict(after_bal=None)),
+        ("BNP immediate_bal null", "BET_NOT_PLACED", dict(immediate_bal=None)),
+        ("BNP before_bal null", "BET_NOT_PLACED", dict(before_bal=None)),
+        ("BNP all balances null", "BET_NOT_PLACED", dict(before_bal=None, after_bal=None, immediate_bal=None)),
         ("BNP after only (before/imm null)", "BET_NOT_PLACED", dict(before_bal=None, immediate_bal=None, after_bal=990.0)),
         ("BNP rec_count_after only", "BET_NOT_PLACED", dict(rec_count_after=7)),
         ("BNP rec_count_before only", "BET_NOT_PLACED", dict(rec_count_before=7)),
@@ -847,13 +851,13 @@ class KeyWhitelistRerun(Base):
         ("LF with identity/description keys", "LOAD_FAIL", dict(name="g", note="x", error_message="e", gid="g", game_type="slot",
                                                                nth=0, rounds=None)),
         ("LF alias equals canonical", "LOAD_FAIL", dict(code="C1", img="C1", name="G", game="G", verdict="LOAD_FAIL")),
+        ("LF game_name (skeleton-legal identity key)", "LOAD_FAIL", dict(game_name="G")),
         ("LF bet=0", "LOAD_FAIL", dict(bet=0)),
         ("LF bet=0.0", "LOAD_FAIL", dict(bet=0.0)),
         ("LF bet null", "LOAD_FAIL", dict(bet=None)),
         ("BNP bare", "BET_NOT_PLACED", {}),
         ("BNP balances equal", "BET_NOT_PLACED", dict(before_bal=1000.0, after_bal=1000.0, immediate_bal=1000.0, bet=10.0)),
         ("BNP spin_time set (clicked spin, no debit)", "BET_NOT_PLACED", dict(spin_time="2026-12-20 10:00:00")),
-        ("BNP all balances null", "BET_NOT_PLACED", dict(before_bal=None, after_bal=None, immediate_bal=None)),
     ]
 
     def base(self, status):
@@ -1180,6 +1184,25 @@ class DocsStateKnownRisks(unittest.TestCase):
         self.assertIn("編排層（AI）不得自行帶 `--rerun`", sec)
         self.assertNotIn("--ack-missing-batch", sec)
         self.assertNotIn("確定沒下注", sec.replace("不代表確定沒下注", ""))
+
+    def test_docs_state_load_fail_only_and_drop_stale_sentences(self):
+        sk = open(os.path.join(ROOT, ".claude/skills/test-game-brand/SKILL.md"), encoding="utf-8").read()
+        self.assertNotIn("make_batch 也會在上一批款沒有結果列時停下", sk)
+        self.assertIn("make_batch 照常出新的待跑款", sk)
+        sec = sk[sk.index("### 6.5"): sk.index("### 7.", sk.index("### 6.5"))]
+        self.assertIn("`BET_NOT_PLACED` 不自動重跑", sec)
+        self.assertIn("自動重跑與 `--rerun` 重跑同樣由 append 寫 `retest_of`／`PASS_ON_RETEST`", sec)
+        sd = open(os.path.join(ROOT, "docs/batch-script-skeleton.md"), encoding="utf-8").read()
+        self.assertIn("做過第 5 步（已點下注）之後，任何失敗都不得回 `LOAD_FAIL`", sd)
+        self.assertIn("`bet` 為 0 或 null 仍可自動重跑", sd)
+        self.assertIn("rerun_marker", sd)
+        rn = open(os.path.join(ROOT, ".claude/agents/game-batch-runner.md"), encoding="utf-8").read()
+        self.assertIn("任何失敗都不得回 `LOAD_FAIL`", rn)
+        for rel in ("docs/batch-script-skeleton.md", ".claude/skills/test-game-brand/SKILL.md", "scripts/batch/make_batch.py"):
+            txt = open(os.path.join(ROOT, rel), encoding="utf-8").read()
+            with self.subTest(rel):
+                self.assertNotIn("狀態是 `LOAD_FAIL` 或 `BET_NOT_PLACED`", txt)
+                self.assertNotIn("狀態是 LOAD_FAIL 或 BET_NOT_PLACED", txt)
 
     def test_runner_agent_doc_says_no_auto_rerun_and_headers_state_the_rule(self):
         runner = open(os.path.join(ROOT, ".claude/agents/game-batch-runner.md"), encoding="utf-8").read()

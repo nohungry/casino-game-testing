@@ -13,7 +13,7 @@
   1. 待跑款（依清單序，優先）；
   2. 自動重跑款：只代表「結果檔那幾列上未見下注跡象」，不代表確定沒下注。與待跑合計佔 -n；
   3. --rerun 指定款（使用者指定，附在本批後面，不佔 -n）。
-一款被自動排回批次 ⇔ 同時符合：① 出過批且結果檔有它的列；② 最後一列（idx 最大）狀態是 LOAD_FAIL 或 BET_NOT_PLACED；
+一款被自動排回批次 ⇔ 同時符合：① 出過批且結果檔有它的列；② 該款所有列的狀態都是 LOAD_FAIL（只限 LOAD_FAIL；BET_NOT_PLACED 是點過下注後才判、扣款可能延後，不自動重跑，列出原因由使用者 --rerun）；
 ③ 該款每一列的參考標記（scripts/batch/_rerun.py）都是「列上未見下注跡象（僅供參考）」；④ 帳本記的出批次數 < 2（自動重試上限 1，
 次數數帳本不數結果列）。其餘出過批的款都不會自動回來：
   - 出過批但結果檔沒有列（批次回傳遺失、append 被拒收、中途失敗只回傳部分）→ 每次執行都 🔴 大聲列出款號；那些款可能已下注，只能 --rerun。
@@ -48,7 +48,7 @@ from _rerun import reference_marker  # noqa: E402
 from report_common import CLEAN_PASS, CONDITIONAL_PASS, classify_status, lkey, load_game_list, load_jsonl_ex  # noqa: E402
 
 STATE_NAME = "make_batch.state.json"
-AUTO_STATUSES = ("LOAD_FAIL", "BET_NOT_PLACED")
+AUTO_STATUSES = ("LOAD_FAIL",)      # BET_NOT_PLACED 是點過下注後才判，扣款可能延後入帳：不自動重跑
 MAX_ISSUES = 2          # 自動重試上限 1：出批次數達 2 次就不再自動排回
 
 
@@ -264,8 +264,14 @@ def _run(a, report_dir):
         rows = results[k]
         last = max(rows, key=lambda r: (lkey(r.get("idx")) if lkey(r.get("idx")) is not None else -1))
         lst = last.get("status")
+        if lst == "BET_NOT_PLACED":
+            auto_no[k] = "BET_NOT_PLACED 點過下注，扣款可能延後；如需重跑由使用者 --rerun 指定"
+            continue
         if lst not in AUTO_STATUSES:
-            auto_no[k] = f"最後狀態 {lst} 不在自動重跑範圍（只有 LOAD_FAIL、BET_NOT_PLACED）"
+            auto_no[k] = f"最後狀態 {lst} 不在自動重跑範圍（只有 LOAD_FAIL）"
+            continue
+        if any(r.get("status") != "LOAD_FAIL" for r in rows):
+            auto_no[k] = "曾有 LOAD_FAIL 以外的列（例如點過下注的狀態），不自動重跑"
             continue
         ok, text, _key = reference_marker(rows, schema2)
         if not ok:

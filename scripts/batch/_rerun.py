@@ -19,11 +19,13 @@ rounds_count 常由 status 推出或寫死，值本身不帶資訊；列上沒�
   （before_read_time、after_read_time、retries 不在集合內：它們常是下注之後才寫入的欄位）
 LOAD_FAIL 另外：bet_debited／bet_record_seen 只允許 false 或 null；bet 只允許 0 或 null。
   其餘（before／after／immediate_bal 與別名、win、delta、est_win、win_equals_bet、rec_count_*、spin_time(bet_time)、任何注單號）非空 → 有跡象。
-BET_NOT_PLACED 另外：bet_debited、bet_record_seen 必須存在且都為 false；before_bal／after_bal 皆有值時須相等（容差 0.01）；
-  immediate_bal 有值時須與 before_bal 相等（兩方向，容差 0.01；before 缺而 immediate 有值＝無法判斷）；rec_count_before／after
+BET_NOT_PLACED 另外：bet_debited、bet_record_seen 必須存在且都為 false；before_bal、after_bal、immediate_bal 三個讀值都必須有值
+  （缺任何一個＝缺席不是證據，標有跡象或無法判斷，append 會降級 BET_UNCONFIRMED）且 before=after、immediate=before（容差 0.01）；rec_count_before／after
   皆有值時須相等；bet 任意數字；spin_time 允許（BET_NOT_PLACED 本來就是點過下注卻沒扣款）；delta 只允許 0；
   win、est_win、win_equals_bet、任何注單號必須空。
 BET_NOT_PLACED 另需 run-meta schema_version==2（舊資料語意不保證兩欄皆有觀測）。
+注意：自動重跑只限 LOAD_FAIL；BET_NOT_PLACED 是點過下注後才判、扣款可能延後，標記只用於狀態誠實性與顯示，make_batch 不據以自動重跑。
+append 落檔 rerun_marker（no_trace／trace_or_unknown）：本述詞看到 trace_or_unknown 一律回有跡象，落檔標記不得被覆蓋成未見。
 注單號鍵＝report_common.ALIAS 的 betid 別名＋bo_betid／bo_betids／round_id／ingame_round_id（TRACE_KEYS）；不自己另列分歧清單。
 """
 import os
@@ -41,7 +43,7 @@ IDENT_KEYS = frozenset(
     {"idx", "id", "run_idx", "list_idx", "code", "name", "list_name", "lobby_name", "gid", "game_id", "game_type", "status",
      "note", "error", "error_code", "error_message", "error_msg", "err", "fail_stage", "http_status", "vendor", "brand",
      "category", "tier", "gamePlatformId", "nth", "retest_of", "rerun_of", "rerun_note", "started_at", "ended_at", "ts",
-     "ts_utc", "launch_ms", "ready_s", "oops_count", "splash_clicks",
+     "ts_utc", "game_name", "rerun_marker", "launch_ms", "ready_s", "oops_count", "splash_clicks",
      "splash_present", "splash_evidence", "engine_gen", "engine_detail", "ui_class_system", "screenshots"}
     | set(ALIAS["status"]) | set(ALIAS["name"]) | set(ALIAS["code"]))
 ZERO_KEYS = frozenset({"rounds", "rounds_attempted", "rounds_count", "win_is_estimate", "stuck_recovered"})
@@ -89,6 +91,9 @@ def rerun_problem(row, status, schema2=True):
     def bad(k, v, why):
         return (k, v, f"{k}={v!r}（{why}）")
 
+    rm = row.get("rerun_marker")                    # append 落檔的當下標記：只能把結論往「有跡象」推，不能被覆蓋成「未見」
+    if rm is not None and rm != "no_trace":
+        return bad("rerun_marker", rm, "append 當下已判定列上有下注跡象或無法判斷")
     for canon, aliases in ALIAS.items():            # 別名與正名同時有值且不一致 → 不給「未見跡象」
         for al in aliases:
             cv = st if canon == "status" else row.get(canon)
@@ -132,6 +137,9 @@ def rerun_problem(row, status, schema2=True):
             return bad(k, v, "型別錯，不是數字")
     kb, bef = _pick(row, "before_bal")
     ka, aft = _pick(row, "after_bal")
+    for k, v in (("before_bal", bef), ("after_bal", aft), ("immediate_bal", row.get("immediate_bal"))):
+        if v is None:
+            return bad(k, v, "BET_NOT_PLACED 缺這個餘額讀值：缺席不是證據")
     for k, v in ((kb, bef), (ka, aft)):
         if v is not None and not _isnum(v):
             return bad(k, v, "型別錯，不是數字")
