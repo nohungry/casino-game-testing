@@ -24,10 +24,12 @@
 適用範圍：電子、一款一輪、有餘額可驗；真人、捕魚等以遊戲內／平台紀錄為閘門的型態不適用。
 重試上限：同一款白名單列達 2 筆（原跑＋1 次重試）就不再自動重跑，歸「不自動重跑」並列清單，由人決定。
 任何一列落在白名單之外，整款就不自動重跑——可能已扣錢，重跑＝重複下注，要由人看過再決定。
-run-meta.json 預設讀 --results 所在目錄，可用 --report-dir 指定；找不到會印出找的是哪個路徑，並視同舊資料。
-上一批的保護：每次寫出批次腳本時，另寫 sidecar（<results>.make_batch.json，綁結果檔；記本批 list_idx 與當時結果檔最大 idx）。
+run-meta.json 與狀態檔在 --report-dir（預設＝--results 所在目錄；--results 必須在其內）；找不到 run-meta 會印出找的是哪個路徑，並視同舊資料。
+上一批的保護：每次寫出批次腳本時，先寫狀態檔 <report-dir>/make_batch.state.json（結果檔檔名、清單指紋、當時結果檔最大 idx、本批 list_idx），再寫 --out。
+結果檔檔名或清單指紋與狀態檔不符、清單內非 null 的 code 重複 → 退出 2（換清單請開新的 run 目錄）；結果檔不存在只有在 run 目錄沒有 run-meta 時才算第一批。
+任何退出 2 時若 --out 已存在，會刪除並印出（舊腳本不得被誤執行）。
 下次執行若 sidecar 裡有款在結果檔沒有 idx 更大的新列（批次回傳遺失、或 append 被拒收——那些款可能已下注；含重試批），停下（退出 2）並列出款號；要先 append 或查遊戲內紀錄補列，
-確認後才能用 --ack-missing-batch 放行（會印出放行的款號）。--out 不得與 --template／--list／--results 同一路徑。
+確認後才能用 --ack-missing-batch <款號清單> 放行，款號必須與缺漏清單完全相符（會印出放行的款號）。--out 不得與 --template／--list／--results／run-meta／狀態檔同一路徑（取 realpath）。
 
 資料不完整時一律拒絕（不猜）：結果檔有壞行、或有列缺整數 list_idx（無法歸屬，可能讓已下注的款被當成沒跑）、
 結果檔有不在清單內的 list_idx、或同 list_idx 的 code 與清單不符（清單換過）→ 退出碼 2。
@@ -35,6 +37,7 @@ ALL_DONE 時若 --out 檔已存在（上一批腳本），會刪除並印出，�
 退出碼：0 正常（含 ALL_DONE）；2 參數／輸入錯誤。
 """
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -87,14 +90,14 @@ def read_results(path, games=None):
         stray = sorted(set(out) - set(by))
         if stray:
             raise ValueError(f"結果檔有 {len(stray)} 個 list_idx 不在清單內：{stray[:10]}；清單可能換過，"
-                             f"已跑判定會張冠李戴，先確認清單與結果檔是否同一批再執行。")
+                             f"已跑判定會張冠李戴；請開新的 run 目錄，或確認清單與結果檔是否同一批再執行。")
         for k, rs in out.items():
             lc = by[k].get("code")
             for r in rs:
                 rcde = r.get("code")
                 if lc is not None and rcde is not None and str(lc) != str(rcde):
                     raise ValueError(f"list_idx={k} 的 code 不符：結果檔 idx={r.get('idx')} 是 {rcde!r}、清單是 {lc!r}；"
-                                     f"清單可能換過，先確認再執行。")
+                                     f"清單可能換過，請開新的 run 目錄或確認後再執行。")
     return out
 
 
@@ -111,6 +114,15 @@ def read_schema2(report_dir):
     if v == 2 and not isinstance(v, bool):
         return True, ""
     return False, f"{mp} 的 schema_version 是 {v!r}，不是 2"
+
+
+def list_fingerprint(games):
+    """清單指紋：idx→(code, name) 的雜湊。換清單、重編號、改 code 都會改變它。"""
+    items = sorted((lkey(g.get("idx")), g.get("code"), g.get("name")) for g in games)
+    return hashlib.sha256(json.dumps(items, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:32]
+
+
+STATE_NAME = "make_batch.state.json"
 
 
 def classify_game(rows, schema2):
@@ -162,23 +174,41 @@ def plan(games, results, n, schema2=True):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--list", required=True, help="清單檔 full-game-list.json")
-    ap.add_argument("--results", required=True, help="結果檔 games.jsonl（不存在視為尚未跑過）")
+    ap.add_argument("--results", required=True, help="結果檔 games.jsonl（必須在 --report-dir 內）")
     ap.add_argument("--template", required=True, help="批次腳本樣板")
     ap.add_argument("--out", required=True, help="輸出的批次腳本路徑")
     ap.add_argument("-n", "--count", type=int, default=8, help="本批款數（預設 8）")
     ap.add_argument("--placeholder", default="__CODES__", help="樣板內要被取代的佔位字串")
-    ap.add_argument("--report-dir", help="run-meta.json 所在目錄（預設＝--results 所在目錄）")
-    ap.add_argument("--ack-missing-batch", action="store_true",
-                    help="放行「上一批腳本的款在結果檔完全沒有列」（要先確認那些款沒下注或已人工補列）")
+    ap.add_argument("--report-dir", help="run 目錄（run-meta.json、%s 所在；預設＝--results 所在目錄）" % STATE_NAME)
+    ap.add_argument("--ack-missing-batch", metavar="LIST_IDX,...",
+                    help="放行「上一批腳本的款在結果檔沒有新列」：必須帶款號清單，且與缺漏清單完全相符（要先確認那些款沒下注或已人工補列）")
     a = ap.parse_args(argv)
     if a.count < 1:
         print("-n 必須 >= 1", file=sys.stderr); return 2
-    outp = os.path.realpath(a.out)
-    for nm, pth in (("--template", a.template), ("--list", a.list), ("--results", a.results)):
-        if os.path.realpath(pth) == outp:
-            print(f"--out 不得與 {nm} 同一路徑（{a.out}）；會覆蓋輸入。", file=sys.stderr); return 2
+    rp = os.path.realpath
+    outp = rp(a.out)
+    report_dir = rp(a.report_dir or os.path.dirname(os.path.abspath(a.results)))
+    guarded = {"--template": rp(a.template), "--list": rp(a.list), "--results": rp(a.results),
+               "run-meta.json": os.path.join(report_dir, "run-meta.json"), STATE_NAME: os.path.join(report_dir, STATE_NAME)}
+    for nm, pth in guarded.items():
+        if os.path.exists(pth) and os.path.realpath(pth) == outp or pth == outp:
+            print(f"--out 不得與 {nm} 同一路徑（{a.out}）；會覆蓋輸入或狀態檔。沒有寫出任何檔。", file=sys.stderr); return 2
     if not os.path.isdir(os.path.dirname(outp)):
         print(f"--out 的目錄不存在：{os.path.dirname(outp)}", file=sys.stderr); return 2
+    rc = _run(a, report_dir)
+    if rc == 2 and os.path.exists(a.out):
+        os.unlink(a.out)
+        print(f"已刪除既有的批次腳本 {a.out}（本次沒有產生新批次，舊腳本不得被誤執行）")
+    return rc
+
+
+def _run(a, report_dir):
+    rp = os.path.realpath
+    state_path = os.path.join(report_dir, STATE_NAME)
+    results_real = rp(a.results)
+    if os.path.dirname(results_real) != report_dir:
+        print(f"--results（realpath {results_real}）不在 --report-dir（{report_dir}）內；結果檔、run-meta、狀態檔必須同一個 run 目錄。", file=sys.stderr)
+        return 2
     try:
         games = load_game_list(a.list)
         if games is None:
@@ -189,6 +219,10 @@ def main(argv=None):
         idxs = [lkey(g.get("idx")) for g in games]
         if len(set(idxs)) != len(idxs):
             print("清單 idx 有重複，無法判定已跑與否；先修清單。", file=sys.stderr); return 2
+        codes_nn = [str(g.get("code")) for g in games if g.get("code") is not None]
+        dup_codes = sorted({c for c in codes_nn if codes_nn.count(c) > 1})
+        if dup_codes:
+            print(f"清單內 code 重複（非 null）：{dup_codes[:10]}；code 是款的身分之一，重複會讓已跑判定張冠李戴；先修清單。", file=sys.stderr); return 2
         results = read_results(a.results, games)
         with open(a.template, encoding="utf-8") as f:
             tpl = f.read()
@@ -197,32 +231,58 @@ def main(argv=None):
     if a.placeholder not in tpl:
         print(f"樣板裡找不到佔位字串 {a.placeholder!r}；沒寫出任何檔。", file=sys.stderr); return 2
 
-    if not os.path.exists(a.results):
-        print(f"結果檔不存在（{a.results}），視為第一批")
-    report_dir = a.report_dir or os.path.dirname(os.path.abspath(a.results))
-    schema2, meta_why = read_schema2(report_dir)
-    sidecar = a.results + ".make_batch.json"      # 綁結果檔（同一份結果檔不論 --out 換不換名都會觸發）
-    if os.path.exists(sidecar):
+    fp = list_fingerprint(games)
+    state = None
+    if os.path.exists(state_path):
         try:
-            with open(sidecar, encoding="utf-8") as f:
-                sc = json.load(f)
-            prev_batch = [lkey(x) for x in sc["list_idx"]]
-            max_idx = sc["max_idx"]
-            assert isinstance(max_idx, int) and not isinstance(max_idx, bool)
+            with open(state_path, encoding="utf-8") as f:
+                state = json.load(f)
+            state["list_idx"] = [lkey(x) for x in state["list_idx"]]
+            assert isinstance(state["max_idx"], int) and not isinstance(state["max_idx"], bool)
+            assert isinstance(state["results"], str) and isinstance(state["list_fingerprint"], str)
         except Exception as e:  # noqa: BLE001
-            print(f"上一批的 sidecar {sidecar} 無法解析（{type(e).__name__}）；無法確認上一批款是否已併入結果檔，先修復或刪除它（確認過再刪）。", file=sys.stderr)
+            print(f"狀態檔 {state_path} 無法解析（{type(e).__name__}）；無法確認上一批款是否已併入結果檔，先修復或刪除它（確認過再刪）。", file=sys.stderr)
             return 2
+    if not os.path.exists(a.results):
+        if state is None and os.path.exists(os.path.join(report_dir, "run-meta.json")):
+            print(f"結果檔不存在（{a.results}），但 run 目錄 {report_dir} 已有 run-meta.json：不是第一批。"
+                  f"多半是 --results 路徑打錯；沒有寫出任何檔。", file=sys.stderr)
+            return 2
+        if state is None:
+            print(f"結果檔不存在（{a.results}），視為第一批")
+        else:
+            print(f"🔴 結果檔不存在（{a.results}）但狀態檔記有上一批：視為空結果檔，繼續做上一批的缺漏檢查")
+    if state is not None:
+        if state["results"] != os.path.basename(results_real):
+            print(f"這個 run 目錄的狀態檔記的結果檔是 {state['results']!r}，現在給的是 {os.path.basename(results_real)!r}；"
+                  f"換結果檔會讓已跑判定失效。請用原結果檔，或開新的 run 目錄。", file=sys.stderr)
+            return 2
+        if state["list_fingerprint"] != fp:
+            print("清單與出上一批時不同（款數、idx、code 或名稱有變）：換清單或重編號會讓結果檔的 list_idx 張冠李戴，"
+                  "已跑判定不可信。請開新的 run 目錄再執行。", file=sys.stderr)
+            return 2
+        max_idx = state["max_idx"]
         def has_new_row(k):
             return any(isinstance(r.get("idx"), int) and not isinstance(r.get("idx"), bool) and r["idx"] > max_idx
                        for r in results.get(k, []))
-        missing = sorted(k for k in prev_batch if k is not None and not has_new_row(k))
+        missing = sorted(k for k in state["list_idx"] if k is not None and not has_new_row(k))
         if missing:
-            if not a.ack_missing_batch:
+            ack = None
+            if a.ack_missing_batch is not None:
+                try:
+                    ack = sorted({int(x) for x in a.ack_missing_batch.split(",") if x.strip() != ""})
+                except ValueError:
+                    ack = None
+            if ack != missing:
                 print(f"上一批腳本的款在結果檔沒有新列（idx > {max_idx}）：list_idx {missing}。批次回傳可能遺失，或 append 被拒收——"
                       f"這些款可能已下注，直接往下做會把它們當成待跑而重複下注。先到遊戲內投注紀錄（或後台）確認並用 append_batch 補列；"
-                      f"確認都沒下注後，加 --ack-missing-batch 放行。沒有寫出任何檔。", file=sys.stderr)
+                      f"確認都沒下注後，加 --ack-missing-batch {','.join(map(str, missing))} 放行"
+                      f"（款號必須與缺漏清單完全相符；現給 {a.ack_missing_batch!r}）。沒有寫出任何檔。", file=sys.stderr)
                 return 2
             print(f"🔴 已用 --ack-missing-batch 放行：上一批的 list_idx {missing} 結果檔仍沒有新列（請確認過它們沒下注）")
+    schema2, meta_why = read_schema2(report_dir)
+    max_now = max([r["idx"] for rs in results.values() for r in rs
+                   if isinstance(r.get("idx"), int) and not isinstance(r.get("idx"), bool)], default=0)
     p = plan(games, results, a.count, schema2)
     todo = p["todo"]
     nb = {k: len(v) for k, v in p["buckets"].items()}
@@ -243,24 +303,24 @@ def main(argv=None):
         for k, why in sorted(p["reasons"].items()):
             print(f"   list_idx {k}：{why}")
     if not schema2 and any(r.get("status") == "BET_NOT_PLACED" for rs in results.values() for r in rs):
-        print(f"⚠ run-meta 不是 schema_version=2（{meta_why}）視同舊資料：BET_NOT_PLACED 一律不自動重跑（舊語意，需人看過）；"
-              f"run-meta 在別處可用 --report-dir 指定")
+        print(f"⚠ run-meta 不是 schema_version=2（{meta_why}）視同舊資料：BET_NOT_PLACED 一律不自動重跑（舊語意，需人看過）")
+
+    def write_state(batch):
+        with open(state_path, "w", encoding="utf-8") as f:
+            json.dump({"results": os.path.basename(results_real), "list_fingerprint": fp, "max_idx": max_now,
+                       "list_idx": batch}, f)
     if not todo:
+        write_state([])
         if os.path.exists(a.out):
             os.unlink(a.out)
             print(f"已刪除舊的批次腳本 {a.out}（避免誤重跑上一批）")
-        if os.path.exists(sidecar):
-            os.unlink(sidecar)
         print("ALL_DONE" + ("（但仍有不自動重跑的款，見上）" if ex_total else ""))
         return 0
     rr = [lkey(g["idx"]) for g in todo if results.get(lkey(g["idx"]))]
     codes = json.dumps([[g.get("code"), g.get("name"), lkey(g["idx"])] for g in todo], ensure_ascii=False)
+    write_state([lkey(g["idx"]) for g in todo])        # 先狀態、後 --out：狀態寫不出來就不留下可執行的批次腳本
     with open(a.out, "w", encoding="utf-8") as f:
         f.write(tpl.replace(a.placeholder, codes))
-    with open(sidecar, "w", encoding="utf-8") as f:
-        json.dump({"max_idx": max([r["idx"] for rs in results.values() for r in rs
-                                   if isinstance(r.get("idx"), int) and not isinstance(r.get("idx"), bool)], default=0),
-                   "list_idx": [lkey(g["idx"]) for g in todo]}, f)
     print(f"本批 {len(todo)} 款：list_idx {[lkey(g['idx']) for g in todo]}"
           + (f"（其中重跑 {len(rr)} 款：{rr}）" if rr else ""))
     print(f"本批後剩餘可自動執行 {p['queue_len'] - len(todo)} 款")

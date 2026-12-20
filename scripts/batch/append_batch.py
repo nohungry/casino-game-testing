@@ -16,6 +16,12 @@
      status 為 PASS 但兩證據都不是 true → 降級為 BET_UNCONFIRMED，並印出款數與清單（降級要大聲）。
      status 為 BET_NOT_PLACED 但沒有「兩欄皆 false」（含 null／缺／有 true）→ 降級為 BET_UNCONFIRMED（大聲）。
      乾淨 PASS 缺 before_bal／after_bal／bet 任一 → 降級為 BAL_UNREADABLE（大聲；不得靠缺值寫成通過）。
+     「可重跑」是鍵白名單（scripts/batch/_rerun.py，與 make_batch 共用）：BET_NOT_PLACED 有任何允許集合外的非空鍵（含注單號別名）
+     → 降級 BET_UNCONFIRMED（印鍵名）；LOAD_FAIL 同樣不符 → 警告（印鍵名）。
+     乾淨 PASS 的 before_bal／after_bal／bet 必須是正數；bet_debited=true 卻與 immediate_bal／紀錄筆數矛盾（沒看到餘額下降且紀錄證據
+     不成立）→ 降級 BET_UNCONFIRMED（大聲）；扣款延後但 bet_record_seen 成立且筆數增加則維持。
+     runner 自帶重測類 status（PASS_ON_RETEST 等）→ 整批拒收；PASS_ON_RETEST 只由本工具依同款前次產生。
+     金額字串：逗號只收嚴格千分位；括號負數、Unicode 負號、K／M 尾綴、小數逗號整批拒收（不猜）。
      非通過類卻有 true 證據或注單號 → 大聲警告（可能已下注，重跑前先查遊戲內紀錄），不改狀態。
   4. win 只放觀測值：讀不到 → win=null、win_equals_bet=null，est_win＝after − before + bet（通過類才算；報告會標「推估」）。
   5. 不壓狀態：status 原樣寫入；不在分級表內的未知狀態原樣保留並警告。
@@ -78,6 +84,22 @@ def _empty_betid(b):
     return b is None or b == "" or (isinstance(b, list) and all(x in (None, "") for x in b))
 
 
+def _debit_refuted(row):
+    """bet_debited=true 卻被原始欄位反駁：immediate_bal 與 before_bal 皆有值、immediate 沒比 before 低（容差內）。"""
+    imm, bef = row.get("immediate_bal"), row.get("before_bal")
+    return row.get("bet_debited") is True and imm is not None and bef is not None and imm >= bef - EQ_TOL
+
+
+def _record_holds(row):
+    """bet_record_seen 成立：true，且若兩個筆數都有值則必須增加（沒有筆數＝無法反駁，維持成立）。"""
+    if row.get("bet_record_seen") is not True:
+        return False
+    rb, ra = row.get("rec_count_before"), row.get("rec_count_after")
+    if isinstance(rb, (int, float)) and isinstance(ra, (int, float)) and not isinstance(rb, bool) and not isinstance(ra, bool):
+        return ra > rb
+    return True
+
+
 def _betid_set(b):
     if b is None:
         return set()
@@ -100,9 +122,15 @@ def to_num(x, field, where):
         if s == "":
             return None
         # 容許前後的幣別符號／文字與千分位逗號（如 "$1,234.50"、"-2.50"、"1,000 USD"）；符號可在幣別前
+        # 不猜的格式：括號負數、Unicode 負號／破折號、K／M／B 尾綴一律拒收
+        if re.search(r"[()（）−–—﹣－]", s) or re.search(r"\d\s*[kKmMbB]\b", s):
+            raise BatchError(f"{where}：{field} 的金額格式不收（括號負數、Unicode 負號、K／M 尾綴等，不猜）：{x!r}")
         m = _AMOUNT_RE.match(s)
         if m:
-            return float(((m.group(1) or "") + m.group(2)).replace(",", ""))
+            digits = m.group(2)
+            if "," in digits and not re.fullmatch(r"\d{1,3}(,\d{3})+(\.\d+)?", digits):
+                raise BatchError(f"{where}：{field} 的逗號只接受嚴格千分位（如 1,234.50）；小數逗號等不猜：{x!r}")
+            return float(((m.group(1) or "") + digits).replace(",", ""))
     raise BatchError(f"{where}：{field} 無法解析成數字（{x!r}）")
 
 
@@ -173,6 +201,9 @@ def build_row(r, i, idx, gid_prefix, game_type, warnings):
     if not isinstance(status, str) or not status.strip():
         raise BatchError(f"{where}：缺 status")
     status = status.strip()
+    if status in RETEST_STATUSES:
+        raise BatchError(f"{where}：runner 回傳了重測類 status {status}；重測類只由 append 依同款前次產生（PASS_ON_RETEST），"
+                         f"runner 不得自帶。請回傳觀測到的狀態（乾淨通過就回 PASS）；整批不寫入。")
     before = to_num(r.get("before_bal"), "before_bal", where)
     imm = to_num(r.get("immediate_bal"), "immediate_bal", where)
     after = to_num(r.get("after_bal"), "after_bal", where)
@@ -218,25 +249,29 @@ def build_row(r, i, idx, gid_prefix, game_type, warnings):
         if key not in CONSUMED and key not in row:
             row[key] = val
     row["_runner_note"] = (r.get("note") or "").strip()
+    row["_raw"] = dict(r)
     return row
+
+
+def _view(row):
+    """給共用述詞看的列：去掉本工具的暫存鍵。"""
+    own = {k: v for k, v in row.items() if k not in ("_runner_note", "_raw")}
+    return {**row.get("_raw", {}), **own}      # runner 原始鍵（含本工具會丟掉的 rounds／est_win 等）也要被述詞看到
 
 
 def finalize(row, warnings, downgraded, other_downgrades):
     """降級、win／est_win／win_equals_bet、rounds、note。"""
     where = f"list_idx={row['list_idx']}"
     st = row["status"]
-    if st in RETEST_STATUSES:        # 重測類先當 PASS 走同樣的證據／餘額降級，之後由 assign_retest_of 依同款前次決定
-        row["_was_retest"] = True
-        row["status"] = st = "PASS"
     if classify_status(st) == UNKNOWN:
         warnings.append(f"{where}：未知 status {st!r}（不在分級表內），原樣保留；報告會亮紅")
     ev = (row["bet_debited"] is True) or (row["bet_record_seen"] is True)
     extra = ""
     bnp_problem = None
     if st == "BET_NOT_PLACED":
-        pr = rerun_problem(row, st, True)       # 與 make_batch 共用的唯一述詞：不符「沒下注」就不得標 BET_NOT_PLACED
+        pr = rerun_problem(_view(row), st, True)       # 與 make_batch 共用的唯一述詞：不符「沒下注」就不得標 BET_NOT_PLACED
         if pr:
-            bnp_problem = f"欄位 {pr[0]} 不符「沒下注」（{pr[2]}）"
+            bnp_problem = f"鍵 {pr[0]} 不符「沒下注」（{pr[2]}）"
     if bnp_problem:
         extra = f"append 降級：runner 回報 BET_NOT_PLACED，但{bnp_problem}，改標 BET_UNCONFIRMED（下注未確認，不等於未下注）。"
         row["status"] = st = "BET_UNCONFIRMED"
@@ -247,10 +282,20 @@ def finalize(row, warnings, downgraded, other_downgrades):
                  f"依判準不得 PASS，改標 BET_UNCONFIRMED（下注未確認，不等於未下注）。")
         row["status"] = st = "BET_UNCONFIRMED"
         downgraded.append(row["list_idx"])
+    elif st == "PASS" and _debit_refuted(row) and not _record_holds(row):
+        extra = (f"append 降級：runner 回報 PASS 且 bet_debited=true，但 immediate_bal={row['immediate_bal']:g} 沒有比 "
+                 f"before_bal={row['before_bal']:g} 低（沒看到扣款），bet_record_seen={row['bet_record_seen']!r}"
+                 f"{'、紀錄筆數沒有增加' if row['bet_record_seen'] is True else ''}，沒有任何一項下注成立證據撐得住，改標 BET_UNCONFIRMED。")
+        row["status"] = st = "BET_UNCONFIRMED"
+        other_downgrades.append(f"list_idx {row['list_idx']}：PASS → BET_UNCONFIRMED（bet_debited=true 與 immediate_bal／紀錄筆數矛盾）")
     elif st == "PASS":
         miss = [f for f in ("before_bal", "after_bal", "bet") if row[f] is None]
         if row["before_bal"] is not None and row["before_bal"] <= 0:
             miss.append(f"before_bal={row['before_bal']:g}（≤0，多半是餘額還沒載入）")
+        if row["after_bal"] is not None and row["after_bal"] <= 0:
+            miss.append(f"after_bal={row['after_bal']:g}（≤0）")
+        if row["bet"] is not None and row["bet"] <= 0:
+            miss.append(f"bet={row['bet']:g}（≤0）")
         if miss:
             extra = (f"append 降級：runner 回報 PASS，但 {'、'.join(miss)} 沒有可用的觀測值，無法驗算 after = before − bet + win，"
                      f"依判準不得 PASS，改標 BAL_UNREADABLE。")
@@ -265,9 +310,9 @@ def finalize(row, warnings, downgraded, other_downgrades):
                         f"bet_record_seen={row['bet_record_seen']!r}、betid={row.get('betid')!r}），可能已下注；"
                         f"重跑前先查遊戲內投注紀錄／後台，不要直接重跑")
     if st == "LOAD_FAIL":
-        pr = rerun_problem(row, st, True)
+        pr = rerun_problem(_view(row), st, True)
         if pr:
-            warnings.append(f"{where}：LOAD_FAIL 不符「沒下注」（欄位 {pr[0]}：{pr[2]}），可能已下注；"
+            warnings.append(f"{where}：LOAD_FAIL 不符「沒下注」（鍵 {pr[0]}：{pr[2]}），可能已下注；"
                             f"make_batch 不會自動重跑它，重跑前先查遊戲內投注紀錄／後台")
     win = row["win"]
     if win is not None and row["bet"] is not None:
@@ -278,6 +323,7 @@ def finalize(row, warnings, downgraded, other_downgrades):
     if win is None and passing and None not in (row["before_bal"], row["after_bal"], row["bet"]):
         row["est_win"] = round(row["after_bal"] - row["before_bal"] + row["bet"], 2)
     row["rounds"] = 1 if passing else None      # 非通過列：實際嘗試輪數不確定（可能已下注），填 null 不填 0
+    row.pop("_raw", None)
     row["note"] = " ".join(x for x in (row.pop("_runner_note"), extra) if x) or build_note(row)
 
 
@@ -353,7 +399,7 @@ def check_duplicates(existing, new):
 
 def assign_retest_of(existing, new, warnings, pass_retries):
     """同款已有列＝重試。上一次非通過類：本列非乾淨 PASS → retest_of；乾淨 PASS → 改標 PASS_ON_RETEST＋retest_of。
-    runner 自己回傳的重測類 status 已在 finalize 先當 PASS 處理，這裡依同款前次決定；不成立就維持 PASS 並警告。"""
+    runner 自帶重測類 status 已在 build_row 整批拒收；PASS_ON_RETEST 只由這裡產生。"""
     last = {}
     is_new = {id(r) for r in new}
     for r in existing + new:
@@ -370,8 +416,6 @@ def assign_retest_of(existing, new, warnings, pass_retries):
                 pass_retries.append((k, prev.get("idx")))
             else:
                 r["retest_of"] = prev.get("idx")
-        if r.pop("_was_retest", False) and r.get("status") == "PASS":
-            warnings.append(f"list_idx={k}：runner 回報重測類 status，但同款沒有可被取代的非通過前次列，改回 PASS（重測類必須帶 retest_of）")
         last[k] = r
 
 

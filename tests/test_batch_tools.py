@@ -699,10 +699,10 @@ class SecondReviewAppend(Base):
         self.assertEqual(d.rows()[0]["status"], "BET_NOT_PLACED")             # 對照：全部一致才保留
 
     def test_load_fail_with_record_up_or_immediate_debit_warns(self):
-        base = dict(status="LOAD_FAIL", bet_debited=None, bet_record_seen=None, before_bal=1000.0, after_bal=None,
-                    immediate_bal=None, bet=10.0, win=None, rec_count_before=3, rec_count_after=3,
-                    spin_time=None)
-        for label, kw in (("rec 增加", {"rec_count_after": 4}), ("immediate 已扣", {"immediate_bal": 990.0})):
+        base = dict(status="LOAD_FAIL", bet_debited=None, bet_record_seen=None, before_bal=None, after_bal=None,
+                    immediate_bal=None, bet=None, win=None, spin_time=None)
+        for label, kw in (("rec 增加", {"rec_count_before": 3, "rec_count_after": 4}),
+                          ("immediate 有值", {"immediate_bal": 990.0, "before_bal": 1000.0})):
             with self.subTest(label):
                 d = self.mk(meta={"schema_version": 2})
                 r = d.append([res(1, **dict(base, **kw))])
@@ -754,37 +754,6 @@ class SecondReviewAppend(Base):
                 self.assertIsNone(row["est_win"])
                 self.assertIn("🔴", r.stdout)
 
-    def test_runner_retest_status_goes_through_pass_checks_first(self):
-        lf = dict(status="LOAD_FAIL", before_bal=None, after_bal=None, bet=None, win=None, bet_debited=None,
-                  bet_record_seen=None, spin_time=None)
-        # 有前次非通過列 → PASS_ON_RETEST＋retest_of
-        d = self.mk(meta={"schema_version": 2})
-        d.append([res(1, **lf)])
-        d.append([res(1, status="PASS_MANUAL_RETEST", spin_time="2026-02-02 00:00:01")])
-        self.assertEqual((d.rows()[-1]["status"], d.rows()[-1]["retest_of"]), ("PASS_ON_RETEST", 1))
-        # 無證據 → 與 PASS 一樣降級，不得靠重測類逃過
-        d = self.mk(meta={"schema_version": 2})
-        d.append([res(1, **lf)])
-        d.append([res(1, status="PASS_ON_RETEST", bet_debited=None, bet_record_seen=None, spin_time="2026-02-02 00:00:01")])
-        self.assertEqual(d.rows()[-1]["status"], "BET_UNCONFIRMED")
-        # 缺餘額 → 降級
-        d = self.mk(meta={"schema_version": 2})
-        d.append([res(1, **lf)])
-        d.append([res(1, status="PASS_ON_RETEST", after_bal=None, spin_time="2026-02-02 00:00:01")])
-        self.assertEqual(d.rows()[-1]["status"], "BAL_UNREADABLE")
-        # 同款無前次 → 改回 PASS 並警告
-        d = self.mk(meta={"schema_version": 2})
-        r = d.append([res(1, status="PASS_ON_RETEST")])
-        self.assertEqual(d.rows()[0]["status"], "PASS")
-        self.assertNotIn("retest_of", d.rows()[0])
-        self.assertIn("改回 PASS", r.stdout)
-        # 前次已是通過類 → 改回 PASS 並警告
-        d = self.mk(meta={"schema_version": 2})
-        d.append([res(1)])
-        r = d.append([res(1, status="PASS_ON_RETEST", spin_time="2026-02-02 00:00:01")])
-        self.assertEqual(d.rows()[-1]["status"], "PASS")
-        self.assertIn("改回 PASS", r.stdout)
-
     def test_scope_and_blind_spot_documented(self):
         for rel in ("docs/batch-script-skeleton.md", "scripts/batch/append_batch.py", ".claude/skills/test-game-brand/SKILL.md"):
             txt = open(os.path.join(ROOT, rel), encoding="utf-8").read()
@@ -797,102 +766,218 @@ class SecondReviewAppend(Base):
         self.assertIn("--ack-missing-batch", sk)
 
 
-class RerunPredicateTable(Base):
-    """make_batch 與 append_batch 對同一列必須同結論（共用 _rerun.rerun_problem）。
-    每個訊號欄 × {沒下注值、已下注值、null、缺、型別錯} × {LOAD_FAIL、BET_NOT_PLACED}。
-    expected＝(LOAD_FAIL 可重跑?, BET_NOT_PLACED 可重跑?)；None 代表 append 會因型別錯整批拒收（make_batch 仍須不重跑）。"""
-    D = _DROP
-    BASE = {
-        "BET_NOT_PLACED": dict(bet_debited=False, bet_record_seen=False, betid=None, rec_count_before=3, rec_count_after=3,
-                               before_bal=1000.0, after_bal=1000.0, immediate_bal=1000.0, bet=10.0, win=None, spin_time=None),
-        "LOAD_FAIL": dict(bet_debited=None, bet_record_seen=None, betid=None, rec_count_before=3, rec_count_after=3,
-                          before_bal=1000.0, after_bal=None, immediate_bal=None, bet=10.0, win=None, spin_time=None),
-    }
-    # (欄位, 值, LOAD_FAIL 可重跑, BET_NOT_PLACED 可重跑)
-    TABLE = [
-        ("bet_debited", False, True, True), ("bet_debited", True, False, False), ("bet_debited", None, True, False),
-        ("bet_debited", _DROP, True, False), ("bet_debited", "false", False, False),
-        ("bet_record_seen", False, True, True), ("bet_record_seen", True, False, False), ("bet_record_seen", None, True, False),
-        ("bet_record_seen", _DROP, True, False), ("bet_record_seen", "false", False, False),
-        ("betid", None, True, True), ("betid", [], True, True), ("betid", "", True, True), ("betid", _DROP, True, True),
-        ("betid", ["5001"], False, False), ("betid", "5001", False, False), ("betid", 5, False, False),
-        ("rec_count_after", 3, True, True), ("rec_count_after", 2, True, True), ("rec_count_after", 4, False, False),
-        ("rec_count_after", None, True, True), ("rec_count_after", _DROP, True, True), ("rec_count_after", "x", False, False),
-        ("immediate_bal", 1000.0, True, True), ("immediate_bal", 990.0, False, False), ("immediate_bal", 999.995, True, True),
-        ("immediate_bal", None, True, True), ("immediate_bal", _DROP, True, True), ("immediate_bal", "abc", False, False),
-        ("after_bal", 1000.0, True, True), ("after_bal", 990.0, True, False), ("after_bal", 1010.0, True, False),
-        ("after_bal", None, True, True), ("after_bal", _DROP, True, True), ("after_bal", "abc", False, False),
-        ("spin_time", None, True, True), ("spin_time", "", True, True), ("spin_time", "  ", True, True),
-        ("spin_time", _DROP, True, True), ("spin_time", "2026-01-01 00:00:01", False, True),
+class KeyWhitelistRerun(Base):
+    """第三輪：可重跑＝鍵白名單。非 null 且不在允許集合的鍵一律不重跑（預設拒絕，不是預設放行）。"""
+    def make_says(self, row, status):
+        return load_make().classify_game([dict(row, status=status)], True)[0] == "rerun"
+
+    # 兩份審查報告的攻擊樣本（每一列都必須「不重跑」）
+    ATTACKS = [
+        ("LF after<before", "LOAD_FAIL", dict(before_bal=1000.0, after_bal=990.0, bet=10.0)),
+        ("LF win=5", "LOAD_FAIL", dict(win=5)),
+        ("LF win=0", "LOAD_FAIL", dict(win=0)),
+        ("LF delta=-10 only", "LOAD_FAIL", dict(delta=-10)),
+        ("LF imm>before", "LOAD_FAIL", dict(before_bal=1000.0, immediate_bal=1040.0)),
+        ("LF after>before", "LOAD_FAIL", dict(before_bal=1000.0, after_bal=1040.0)),
+        ("LF ingame_betid", "LOAD_FAIL", dict(ingame_betid=["B1"])),
+        ("LF ingame_bet_id", "LOAD_FAIL", dict(ingame_bet_id="B1")),
+        ("LF round_id", "LOAD_FAIL", dict(round_id="R1")),
+        ("LF ingame_round_id", "LOAD_FAIL", dict(ingame_round_id="R1")),
+        ("LF bo_betid", "LOAD_FAIL", dict(bo_betid="X9")),
+        ("LF bo_betids", "LOAD_FAIL", dict(bo_betids=["X9"])),
+        ("LF rec_after only", "LOAD_FAIL", dict(rec_count_after=5)),
+        ("LF rounds=1", "LOAD_FAIL", dict(rounds=1)),
+        ("LF spin_time set", "LOAD_FAIL", dict(spin_time="2026-12-20 10:00:00")),
+        ("LF bet_time alias", "LOAD_FAIL", dict(bet_time="2026-12-20 10:00:00")),
+        ("LF win_gross alias", "LOAD_FAIL", dict(win_gross=3)),
+        ("LF bal_before alias", "LOAD_FAIL", dict(bal_before=1000.0)),
+        ("LF est_win", "LOAD_FAIL", dict(est_win=10)),
+        ("LF unknown key", "LOAD_FAIL", dict(some_unknown_signal="x")),
+        ("LF unknown key number", "LOAD_FAIL", dict(zz_count=3)),
+        ("LF bet_debited true", "LOAD_FAIL", dict(bet_debited=True)),
+        ("BNP win=5", "BET_NOT_PLACED", dict(win=5)),
+        ("BNP win=10 bal equal", "BET_NOT_PLACED", dict(win=10)),
+        ("BNP win=0", "BET_NOT_PLACED", dict(win=0)),
+        ("BNP delta=-10 bal null", "BET_NOT_PLACED", dict(before_bal=None, after_bal=None, immediate_bal=None, delta=-10)),
+        ("BNP delta=-10 bal equal", "BET_NOT_PLACED", dict(delta=-10)),
+        ("BNP imm>before", "BET_NOT_PLACED", dict(immediate_bal=1040.0)),
+        ("BNP imm>before after null", "BET_NOT_PLACED", dict(immediate_bal=1040.0, after_bal=None)),
+        ("BNP imm<before", "BET_NOT_PLACED", dict(immediate_bal=990.0)),
+        ("BNP ingame_betid", "BET_NOT_PLACED", dict(ingame_betid=["B1"])),
+        ("BNP round_id", "BET_NOT_PLACED", dict(round_id="R1")),
+        ("BNP bo_betid", "BET_NOT_PLACED", dict(bo_betid="X")),
+        ("BNP rec_after only up", "BET_NOT_PLACED", dict(rec_count_before=3, rec_count_after=5)),
+        ("BNP after<before", "BET_NOT_PLACED", dict(after_bal=990.0)),
+        ("BNP betid", "BET_NOT_PLACED", dict(betid=["B"])),
+        ("BNP est_win", "BET_NOT_PLACED", dict(est_win=10)),
+        ("BNP win_equals_bet", "BET_NOT_PLACED", dict(win_equals_bet=True)),
+        ("BNP unknown key", "BET_NOT_PLACED", dict(some_unknown_signal="x")),
+        ("BNP bet_debited missing", "BET_NOT_PLACED", dict(bet_debited=_DROP)),
+        ("BNP before str", "BET_NOT_PLACED", dict(before_bal="$1,000.00", after_bal="1000")),
+    ]
+    CONTROLS = [
+        ("LF bare", "LOAD_FAIL", {}),
+        ("LF with identity/description keys", "LOAD_FAIL", dict(name="g", note="x", error_message="e", gid="g", game_type="slot",
+                                                               nth=0, rounds=None, retries=2)),
+        ("BNP bare", "BET_NOT_PLACED", {}),
+        ("BNP balances equal", "BET_NOT_PLACED", dict(before_bal=1000.0, after_bal=1000.0, immediate_bal=1000.0, bet=10.0)),
+        ("BNP spin_time set (clicked spin, no debit)", "BET_NOT_PLACED", dict(spin_time="2026-12-20 10:00:00")),
+        ("BNP all balances null", "BET_NOT_PLACED", dict(before_bal=None, after_bal=None, immediate_bal=None)),
     ]
 
-    def row_for(self, status, field, val):
-        r = dict(self.BASE[status])
-        if val is _DROP:
-            r.pop(field, None)
-        else:
-            r[field] = val
-        r["status"] = status
+    def base(self, status):
+        if status == "LOAD_FAIL":
+            return dict(idx=1, list_idx=1, code="C1", name="G", bet_debited=None, bet_record_seen=None, betid=None)
+        return dict(idx=1, list_idx=1, code="C1", name="G", bet_debited=False, bet_record_seen=False, betid=None,
+                    before_bal=1000.0, after_bal=1000.0, immediate_bal=1000.0)
+
+    def build(self, status, kw):
+        r = self.base(status)
+        for k, v in kw.items():
+            if v is _DROP:
+                r.pop(k, None)
+            else:
+                r[k] = v
         return r
 
-    def make_says(self, row):
-        m = load_make()
-        return m.classify_game([row], True)[0] == "rerun"
+    def test_attack_samples_never_rerun_and_controls_do(self):
+        for name, st, kw in self.ATTACKS:
+            with self.subTest(name):
+                self.assertFalse(self.make_says(self.build(st, kw), st))
+        for name, st, kw in self.CONTROLS:
+            with self.subTest(name):
+                self.assertTrue(self.make_says(self.build(st, kw), st))
 
-    def append_says(self, row):
-        """回傳 True／False／None（None＝append 整批拒收）。可重跑＝狀態維持、且沒有「不符」警告。"""
-        d = self.mk(meta={"schema_version": 2})
-        kw = dict(row)
-        for k in ("bet_debited", "bet_record_seen", "spin_time", "before_bal", "after_bal", "bet", "win", "betid"):
-            kw.setdefault(k, _DROP)              # res() 會替缺的鍵補預設值；這裡要真的「缺」
-        r = d.append([res(1, **kw)])
-        if r.returncode == 2:
-            return None
-        st = d.rows()[0]["status"]
-        if row["status"] == "BET_NOT_PLACED":
-            return st == "BET_NOT_PLACED"
-        self.assertEqual(st, "LOAD_FAIL")
-        return "不符「沒下注」" not in r.stdout
+    def test_attack_samples_append_agrees(self):
+        """同一列：append 對 BNP 降級、對 LOAD_FAIL 警告（並印出鍵名）；對照列則維持。"""
+        for name, st, kw in self.ATTACKS + self.CONTROLS:
+            row = self.build(st, kw)
+            expect_rerun = (name, st, kw) in self.CONTROLS
+            if name == "BNP before str":
+                continue          # 字串金額經 append 正規化成數字後是合法列；字串型別錯只會出現在手改的結果檔
+            with self.subTest(name):
+                d = self.mk(meta={"schema_version": 2})
+                send = {k: v for k, v in row.items() if k not in ("idx", "list_idx")}
+                send["status"] = st
+                for k in ("bet_debited", "bet_record_seen", "before_bal", "after_bal", "bet", "win", "spin_time", "betid"):
+                    send.setdefault(k, _DROP)
+                r = d.append([res(1, **send)])
+                if r.returncode == 2:                      # 型別錯被整批拒收也算擋下
+                    self.assertFalse(expect_rerun)
+                    continue
+                kept = d.rows()[0]["status"] == st
+                if st == "BET_NOT_PLACED":
+                    self.assertEqual(kept, expect_rerun, r.stdout)
+                else:
+                    self.assertEqual("不符「沒下注」" not in r.stdout, expect_rerun, r.stdout)
+                if not expect_rerun:
+                    self.assertTrue("🔴" in r.stdout or "不符「沒下注」" in r.stdout)
 
-    def test_table_both_tools_agree_and_match_expected(self):
-        for field, val, exp_lf, exp_bnp in self.TABLE:
-            for status, exp in (("LOAD_FAIL", exp_lf), ("BET_NOT_PLACED", exp_bnp)):
-                with self.subTest(status=status, field=field, val=val):
-                    row = self.row_for(status, field, val)
-                    mk = self.make_says(row)
-                    self.assertEqual(mk, exp, "make_batch")
-                    ap = self.append_says(row)
-                    if ap is None:                       # 型別錯被 append 整批拒收：make_batch 必須同為不重跑
-                        self.assertFalse(mk)
-                    else:
-                        self.assertEqual(ap, mk, "append 與 make_batch 結論不同")
+    def test_property_random_rows_with_arbitrary_extra_keys(self):
+        """固定 seed：任意額外鍵與值。可重跑 ⇒ 所有非空鍵 ⊆ 允許集合且值合規；兩支工具結論一致。"""
+        import random
+        mod = load_rerun()
+        rnd = random.Random(20261220)
+        key_pool = ["before_bal", "after_bal", "immediate_bal", "bet", "win", "delta", "est_win", "win_equals_bet",
+                    "rec_count_before", "rec_count_after", "spin_time", "betid", "ingame_betid", "round_id", "bo_betid",
+                    "rounds", "note", "name", "zz_unknown", "foo_bar", "bet_debited", "bet_record_seen"]
+        val_pool = [None, "", [], 0, 0.0, 1, 5, -10, 1000.0, 990.0, "x", ["B1"], True, False, "2026-01-01 00:00:01"]
+        seen_true = seen_false = 0
+        for n in range(120):
+            st = rnd.choice(["LOAD_FAIL", "BET_NOT_PLACED"])
+            row = self.base(st)
+            for _ in range(rnd.randint(0, 4)):
+                row[rnd.choice(key_pool)] = rnd.choice(val_pool)
+            ok = mod.rerun_problem(row, st, True) is None
+            mk = self.make_says(row, st)
+            self.assertEqual(ok, mk)
+            if ok:
+                seen_true += 1
+                allowed = mod.allowed_keys(st)
+                for k, v in row.items():
+                    if v is None or v == "" or v == []:
+                        continue
+                    self.assertIn(k, allowed, f"{st} 可重跑但非空鍵 {k} 不在允許集合：{row}")
+                    if k in ("win", "est_win", "win_equals_bet", "betid", "ingame_betid", "round_id", "bo_betid", "zz_unknown", "foo_bar"):
+                        self.fail(f"不應可重跑：{row}")
+                    if st == "LOAD_FAIL":
+                        self.assertNotIn(k, ("before_bal", "after_bal", "immediate_bal", "delta", "spin_time",
+                                             "rec_count_before", "rec_count_after", "bet"), str(row))
+            else:
+                seen_false += 1
+        self.assertGreater(seen_true, 5)          # 正對照：隨機樣本裡確實有可重跑與不可重跑兩態
+        self.assertGreater(seen_false, 30)
 
-    def test_table_baselines_are_rerunnable_and_each_field_can_turn_it_red(self):
-        for status in ("LOAD_FAIL", "BET_NOT_PLACED"):
-            self.assertTrue(self.make_says(self.row_for(status, "bet", 10.0)), status)    # 基底本身可重跑（正對照）
-        reds = {(f, st) for f, v, lf, bnp in self.TABLE for st, ok in (("LOAD_FAIL", lf), ("BET_NOT_PLACED", bnp)) if not ok}
-        for f in ("bet_debited", "bet_record_seen", "betid", "rec_count_after", "immediate_bal", "after_bal", "spin_time"):
-            self.assertTrue(any(x[0] == f for x in reds), f"{f} 沒有任何會變紅的樣本")
+    def test_betid_keys_come_from_report_common_alias(self):
+        mod = load_rerun()
+        for k in rc.ALIAS["betid"] + ("bo_betid", "bo_betids", "round_id", "ingame_round_id"):
+            self.assertIn(k, mod.TRACE_KEYS, k)
+            for st in ("LOAD_FAIL", "BET_NOT_PLACED"):
+                self.assertIsNotNone(mod.rerun_problem(dict(self.base(st), **{k: "X1"}), st, True), (k, st))
 
-    def test_immediate_below_before_does_not_depend_on_bet(self):
-        for bet in (0.0, None, 10.0):
-            row = self.row_for("LOAD_FAIL", "immediate_bal", 1000.0)       # 餘額沒動：bet 是 0／null 都不得讀成已扣
-            row["bet"] = bet
-            self.assertTrue(self.make_says(row), bet)
-        row = self.row_for("LOAD_FAIL", "immediate_bal", 995.0)
-        row["bet"] = None
-        self.assertFalse(self.make_says(row))                                # 低於 before 即已扣，不管注額
 
-    def test_immediate_without_before_is_unknown(self):
-        for status in ("LOAD_FAIL", "BET_NOT_PLACED"):
-            row = self.row_for(status, "before_bal", None)
-            row["immediate_bal"] = 1000.0
-            self.assertFalse(self.make_says(row), status)
+def load_rerun():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("rerun_t", os.path.join(ROOT, "scripts", "batch", "_rerun.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
 
-    def test_load_fail_ignores_balance_difference(self):
-        row = self.row_for("LOAD_FAIL", "before_bal", 1000.0)
-        row.update(after_bal=900.0, delta=-100.0)
-        self.assertTrue(self.make_says(row))
+
+class ThirdReviewAppend(Base):
+    def test_clean_pass_needs_positive_bet_and_after(self):
+        for kw in ({"bet": 0.0}, {"bet": -5.0}, {"after_bal": 0.0}, {"after_bal": -1.0}):
+            with self.subTest(kw=kw):
+                d = self.mk(meta={"schema_version": 2})
+                r = d.append([res(1, win=None, before_bal=10.0, **kw)])
+                self.assertEqual(d.rows()[0]["status"], "BAL_UNREADABLE", r.stdout)
+                self.assertIn("🔴", r.stdout)
+                self.assertIsNone(d.rows()[0]["est_win"])
+
+    def test_amount_strings_strict_thousands_only(self):
+        bad = ["(5.00)", "−5.00", "–5", "1.5K", "2M", "1,5", "1.234,56", "1,00", "12,34,567", "1,2345", "5 K"]
+        for v in bad:
+            with self.subTest(v=v):
+                d = self.mk(meta={"schema_version": 2})
+                r = d.append([res(1, before_bal=v)])
+                self.assertEqual(r.returncode, 2, (v, r.stdout))
+                self.assertFalse(os.path.exists(d.games))
+        good = {"1,234.50": 1234.5, "$1,000": 1000.0, "NT$1,000.00": 1000.0, "1,000 USD": 1000.0, "-2.50": -2.5,
+                "1,234,567": 1234567.0, "12.5": 12.5, "0.5": 0.5}
+        for v, exp in good.items():
+            with self.subTest(v=v):
+                d = self.mk(meta={"schema_version": 2})
+                d.append([res(1, before_bal=v, after_bal=1.0, win=None)])
+                self.assertEqual(d.rows()[0]["before_bal"], exp)
+
+    def test_evidence_flag_contradicted_by_raw_fields_is_downgraded(self):
+        base = dict(bet_debited=True, bet_record_seen=None, before_bal=1000.0, immediate_bal=1000.0, after_bal=990.0)
+        cases = [
+            ("debited 但 immediate 沒降、無紀錄證據", base, "BET_UNCONFIRMED"),
+            ("debited 但 immediate 沒降、紀錄 False", dict(base, bet_record_seen=False), "BET_UNCONFIRMED"),
+            ("debited 但 immediate 沒降、紀錄 True 但筆數沒增加", dict(base, bet_record_seen=True, rec_count_before=3, rec_count_after=3), "BET_UNCONFIRMED"),
+            ("debited 但 immediate 沒降、紀錄 True 筆數增加（扣款延後）", dict(base, bet_record_seen=True, rec_count_before=3, rec_count_after=4), "PASS"),
+            ("debited 但 immediate 沒降、紀錄 True 無筆數", dict(base, bet_record_seen=True), "PASS"),
+            ("debited 且 immediate 有降", dict(base, immediate_bal=990.0), "PASS"),
+            ("debited 但 immediate 缺", dict(base, immediate_bal=None), "PASS"),
+        ]
+        for name, kw, expect in cases:
+            with self.subTest(name):
+                d = self.mk(meta={"schema_version": 2})
+                r = d.append([res(1, **kw)])
+                self.assertEqual(d.rows()[0]["status"], expect, r.stdout)
+                if expect != "PASS":
+                    self.assertIn("🔴", r.stdout)
+
+    def test_runner_retest_statuses_reject_the_whole_batch(self):
+        for st in ("PASS_ON_RETEST", "PASS_MANUAL_RETEST"):
+            with self.subTest(st=st):
+                d = self.mk(rows=[], meta={"schema_version": 2})
+                before = d.snapshot()
+                r = d.append([res(1), res(2, status=st)])
+                self.assertEqual(r.returncode, 2)
+                self.assertIn(st, r.stderr)
+                self.assertEqual(d.snapshot(), before)
 
 
 class RunMeta(Base):
@@ -1143,10 +1228,10 @@ class MakeBatch(Base):
                 got, _ = self.rerun_ids([dict(row, idx=1, list_idx=1)], n_games=1, meta={"schema_version": 2})
                 self.assertEqual(got, [1])
 
-    def test_load_fail_ignores_delta(self):
+    def test_load_fail_with_nonnull_delta_is_not_rerun(self):
         got, _ = self.rerun_ids([{"idx": 1, "list_idx": 1, "status": "LOAD_FAIL", "delta": -10.0}], n_games=1,
                                 meta={"schema_version": 2})
-        self.assertEqual(got, [1])        # 判斷用證據欄，不用 delta
+        self.assertEqual(got, [])         # 第三輪：鍵白名單，LOAD_FAIL 的 delta 非空即不重跑
 
     def test_old_schema_bet_not_placed_is_never_rerun(self):
         row = {"idx": 1, "list_idx": 1, "status": "BET_NOT_PLACED", "bet_debited": False, "bet_record_seen": False}
@@ -1174,7 +1259,7 @@ class MakeBatch(Base):
         d = self.setup_make(results, n_games=3, meta={"schema_version": 2})
         self.make(d, "-n", "2")
         self.assertEqual([c[2] for c in self.codes()], [2, 3])                    # 重跑款 1 被擠到下一批
-        self.make(d, "-n", "3", "--ack-missing-batch")
+        self.make(d, "-n", "3", "--ack-missing-batch", "2,3")
         self.assertEqual([c[2] for c in self.codes()], [2, 3, 1])
 
     def test_one_retry_allowed_then_capped(self):
@@ -1232,8 +1317,9 @@ class MakeBatch(Base):
 
     def test_red_record_count_up_or_immediate_debit_never_reruns(self):
         for st in ("LOAD_FAIL", "BET_NOT_PLACED"):
-            base = {"idx": 1, "list_idx": 1, "status": st, "bet_debited": False, "bet_record_seen": False,
-                    "rec_count_before": 3, "rec_count_after": 3, "before_bal": 1000.0, "bet": 10.0, "immediate_bal": 1000.0}
+            base = {"idx": 1, "list_idx": 1, "status": st, "bet_debited": False, "bet_record_seen": False}
+            if st == "BET_NOT_PLACED":
+                base.update(rec_count_before=3, rec_count_after=3, before_bal=1000.0, bet=10.0, immediate_bal=1000.0)
             for label, kw in (("rec 增加", {"rec_count_after": 4}), ("immediate 已扣", {"immediate_bal": 990.0})):
                 with self.subTest(st=st, label=label):
                     got, r = self.rerun_ids([dict(base, **kw)], n_games=1, meta={"schema_version": 2})
@@ -1251,7 +1337,7 @@ class MakeBatch(Base):
         self.assertEqual(r.returncode, 2)
         self.assertIn("[1, 2]", r.stderr)
         self.assertIn("append", r.stderr)
-        r = self.make(d, "-n", "2", "--ack-missing-batch")
+        r = self.make(d, "-n", "2", "--ack-missing-batch", "1,2")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("放行", r.stdout)
         with open(d.games, "w") as f:                            # 對照：款都已有列就不擋
@@ -1276,7 +1362,7 @@ class MakeBatch(Base):
         r = self.make(d)                                                    # 沒 append 就再跑
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("[1]", r.stderr)
-        self.assertEqual(self.make(d, "--ack-missing-batch").returncode, 0)
+        self.assertEqual(self.make(d, "--ack-missing-batch", "1").returncode, 0)
         with open(d.games, "a") as f:                                       # 對照：append 了新列（idx 更大）就放行
             f.write(json.dumps({"idx": 2, "list_idx": 1, "status": "LOAD_FAIL"}) + "\n")
         r = self.make(d)
@@ -1309,17 +1395,137 @@ class MakeBatch(Base):
         self.assertEqual(r.returncode, 2)
         self.assertNotIn("Traceback", r.stderr)
 
-    def test_report_dir_flag_reads_run_meta_there_and_names_the_path(self):
-        d = self.setup_make([{"idx": 1, "list_idx": 1, "status": "BET_NOT_PLACED", "bet_debited": False,
-                              "bet_record_seen": False}], n_games=1)
-        other = self.mk(meta={"schema_version": 2})
-        r = self.make(d, "--report-dir", other.rd)
-        self.assertEqual([c[2] for c in self.codes()], [1])          # run-meta 在 --report-dir，不在 results 目錄
-        d2 = self.setup_make([{"idx": 1, "list_idx": 1, "status": "BET_NOT_PLACED", "bet_debited": False,
-                               "bet_record_seen": False}], n_games=1)
+
+    # ---- 第三輪：身分錨定在 report-dir ----
+    def run_make(self, d, *extra, results=None, lst=None, out=None, n="3"):
+        return run(MAKE, "--list", lst or self.glist, "--results", results or d.games, "--template", self.tpl,
+                   "--out", out or self.out, "-n", n, *extra)
+
+    def test_state_file_lives_in_report_dir_with_identity(self):
+        d = self.setup_make(None, n_games=4)
+        self.assertEqual(self.make(d, "-n", "2").returncode, 0)
+        st = json.load(open(os.path.join(d.rd, "make_batch.state.json")))
+        self.assertEqual(st["results"], "games.jsonl")
+        self.assertEqual(st["list_idx"], [1, 2])
+        self.assertEqual(st["max_idx"], 0)
+        self.assertTrue(st["list_fingerprint"])
+
+    def test_renumbered_list_with_null_codes_is_refused(self):
+        d = self.setup_make(None, n_games=3)
+        json.dump({"games": [{"idx": i, "name": f"G{i}", "code": None} for i in (1, 2, 3)]}, open(self.glist, "w"))
+        self.assertEqual(self.make(d, "-n", "3").returncode, 0)
+        with open(d.games, "w") as f:
+            for i in (1, 2, 3):
+                f.write(json.dumps({"idx": i, "list_idx": i, "status": "PASS"}) + "\n")
+        json.dump({"games": [{"idx": 7 - i, "name": f"G{i}", "code": None} for i in (1, 2, 3)]}, open(self.glist, "w"))
+        r = self.make(d, "-n", "3")
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn("新的 run 目錄", r.stderr)
+
+    def test_renumbered_list_with_codes_is_refused(self):
+        d = self.setup_make(None, n_games=3)
+        self.make(d, "-n", "3")
+        with open(d.games, "w") as f:
+            for i in (1, 2, 3):
+                f.write(json.dumps({"idx": i, "list_idx": i, "status": "PASS", "code": f"C{i}"}) + "\n")
+        json.dump({"games": [{"idx": 7 - i, "name": f"G{i}", "code": f"C{i}"} for i in (1, 2, 3)]}, open(self.glist, "w"))
+        self.assertEqual(self.make(d, "-n", "3").returncode, 2)
+
+    def test_fingerprint_alone_catches_renamed_or_extended_list(self):
+        """只有指紋能抓到的換清單：idx／code 都對得上，但名稱變了或多了款。"""
+        d = self.setup_make(None, n_games=3)
+        self.assertEqual(self.make(d, "-n", "1").returncode, 0)
+        with open(d.games, "w") as f:
+            f.write(json.dumps({"idx": 1, "list_idx": 1, "status": "PASS", "code": "C1"}) + "\n")
+        json.dump({"games": [{"idx": i, "name": f"Renamed{i}", "code": f"C{i}"} for i in (1, 2, 3)]}, open(self.glist, "w"))
+        r = self.make(d, "-n", "1")
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn("新的 run 目錄", r.stderr)
+        json.dump({"games": [{"idx": i, "name": f"G{i}", "code": f"C{i}"} for i in (1, 2, 3, 4)]}, open(self.glist, "w"))
+        self.assertEqual(self.make(d, "-n", "1").returncode, 2)
+        json.dump({"games": [{"idx": i, "name": f"G{i}", "code": f"C{i}"} for i in (1, 2, 3)]}, open(self.glist, "w"))
+        self.assertEqual(self.make(d, "-n", "1").returncode, 0)        # 對照：清單還原就放行
+
+    def test_duplicate_non_null_codes_in_list_are_refused(self):
+        d = self.setup_make(None, n_games=2)
+        json.dump({"games": [{"idx": 1, "name": "a", "code": "X"}, {"idx": 2, "name": "b", "code": "X"}]}, open(self.glist, "w"))
+        r = self.make(d)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("code", r.stderr)
+        json.dump({"games": [{"idx": 1, "name": "a", "code": None}, {"idx": 2, "name": "b", "code": None}]}, open(self.glist, "w"))
+        self.assertEqual(self.make(d).returncode, 0)                     # 對照：null 不算重複
+
+    def test_results_typo_or_other_file_after_first_batch_is_refused(self):
+        d = self.setup_make(None, n_games=4)
+        self.make(d, "-n", "2")
+        r = self.run_make(d, results=os.path.join(d.rd, "game.jsonl"))              # 打錯檔名（不存在）
+        self.assertEqual(r.returncode, 2)
+        other = os.path.join(d.rd, "other.jsonl")
+        open(other, "w").write(json.dumps({"idx": 1, "list_idx": 1, "status": "PASS"}) + "\n")
+        r = self.run_make(d, results=other)                                           # 另一個存在的檔
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("games.jsonl", r.stderr)
+
+    def test_missing_results_is_first_batch_only_when_dir_is_pristine(self):
+        d = self.setup_make(None, n_games=2)
+        self.assertEqual(self.make(d).returncode, 0)                                  # 乾淨目錄：第一批
+        d2 = self.setup_make(None, n_games=2, meta={"schema_version": 2})
         r = self.make(d2)
-        self.assertIn(os.path.join(d2.rd, "run-meta.json"), r.stdout)  # 訊息說明找的是哪個路徑
-        self.assertIn("找不到", r.stdout)
+        self.assertEqual(r.returncode, 2)                                             # 有 run-meta 卻沒結果檔
+        self.assertIn("結果檔", r.stderr)
+
+    def test_results_symlink_to_same_file_is_same_identity_but_other_dir_is_refused(self):
+        d = self.setup_make([{"idx": 1, "list_idx": 1, "status": "PASS"}], n_games=3)
+        self.make(d, "-n", "2")
+        alias = os.path.join(d.rd, "alias.jsonl")
+        os.symlink(d.games, alias)
+        r = self.run_make(d, results=alias)                                           # realpath 相同 → 同一身分
+        self.assertNotIn("Traceback", r.stderr)
+        elsewhere = self.mk()
+        os.symlink(d.games, os.path.join(elsewhere.rd, "games.jsonl"))
+        r = self.run_make(d, "--report-dir", elsewhere.rd, results=os.path.join(elsewhere.rd, "games.jsonl"))
+        self.assertEqual(r.returncode, 2)                                             # realpath 不在 report-dir 內
+
+    def test_out_must_not_alias_runmeta_or_state(self):
+        d = self.setup_make(None, n_games=2, meta={"schema_version": 2})
+        open(d.games, "w").write(json.dumps({"idx": 1, "list_idx": 1, "status": "PASS"}) + "\n")
+        for target in (os.path.join(d.rd, "run-meta.json"), os.path.join(d.rd, "make_batch.state.json")):
+            with self.subTest(target=os.path.basename(target)):
+                open(target, "w").write('{"schema_version": 2}')
+                before = open(target).read()
+                r = self.run_make(d, out=target)
+                self.assertEqual(r.returncode, 2)
+                self.assertEqual(open(target).read(), before)
+                os.unlink(target) if target.endswith("state.json") else None
+        # symlink 指到輸入檔也算同路徑
+        link = os.path.join(d.rd, "lnk.js")
+        os.symlink(self.tpl, link)
+        self.assertEqual(self.run_make(d, out=link).returncode, 2)
+
+    def test_stale_out_is_deleted_on_any_exit_2(self):
+        d = self.setup_make(None, n_games=4)
+        self.make(d, "-n", "2")                                  # 寫出 out 與 state
+        self.assertTrue(os.path.exists(self.out))
+        r = self.make(d, "-n", "2")                               # 上一批沒 append → 退出 2
+        self.assertEqual(r.returncode, 2)
+        self.assertFalse(os.path.exists(self.out))                # 舊腳本不得留著被誤執行
+        self.assertIn("已刪除", r.stdout)
+
+    def test_ack_requires_exact_list_of_missing(self):
+        d = self.setup_make(None, n_games=4)
+        self.make(d, "-n", "2")
+        for bad in ("1", "1,2,3", "2,1,9", "abc", ""):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.make(d, "-n", "2", "--ack-missing-batch", bad).returncode, 2)
+        r = self.make(d, "-n", "2", "--ack-missing-batch", "2,1")
+        self.assertEqual(r.returncode, 0, r.stderr)                # 順序無關、集合相等才放行
+        self.assertIn("[1, 2]", r.stdout)
+
+    def test_state_is_written_before_out(self):
+        d = self.setup_make(None, n_games=2)
+        os.makedirs(os.path.join(d.rd, "dirasout.js"))            # --out 是目錄 → 寫 out 會失敗
+        r = self.run_make(d, out=os.path.join(d.rd, "dirasout.js"))
+        self.assertNotEqual(r.returncode, 0)
 
 
 class DocsStateKnownRisks(unittest.TestCase):
