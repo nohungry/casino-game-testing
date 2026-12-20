@@ -422,6 +422,46 @@ class Ledger(Base):
         self.assertEqual(d.batch(), [1, 2])
 
 
+class FirstBatchFlag(Base):
+    META = {"schema_version": 2}
+
+    def test_run_meta_without_ledger_or_rows_needs_flag_and_hint(self):
+        d = self.run_dir(meta=self.META, state=None)
+        r = d.mk()
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("--first-batch", r.stderr)                      # 錯誤訊息提示旗標
+        self.assertFalse(os.path.exists(d.state))
+        r = d.mk("--first-batch", n="2")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(d.batch(), [1, 2])
+        self.assertEqual(d.issued(), [1, 2])
+
+    def test_flag_with_empty_or_missing_results_is_allowed(self):
+        d = self.run_dir(meta=self.META, rows=[], state=None)          # 結果檔存在但 0 列
+        self.assertEqual(d.mk("--first-batch").returncode, 0)
+
+    def test_flag_with_rows_is_refused(self):
+        d = self.run_dir(meta=self.META, rows=[row(1)], state=None)
+        open(d.out, "w").write("old")
+        r = d.mk("--first-batch")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("第一次出批", r.stderr)
+        self.assertFalse(os.path.exists(d.state))
+        self.assertFalse(os.path.exists(d.out))
+
+    def test_flag_with_existing_ledger_is_refused_and_ledger_untouched(self):
+        d = self.run_dir()
+        d.mk(n="2")
+        before = open(d.state).read()
+        r = d.mk("--first-batch")
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(open(d.state).read(), before)
+
+    def test_rows_without_flag_hint_does_not_suggest_flag(self):
+        d = self.run_dir(rows=[row(1)], state=None)
+        self.assertNotIn("--first-batch", d.mk().stderr)
+
+
 class R5Leftovers(Base):
     """第五輪攻擊腳本 b.py 的 B5／B6：先前沒有對應測試的兩條。"""
     def test_b5_first_batch_rejected_by_append_then_make_lists_them_loudly(self):
@@ -460,7 +500,7 @@ class RandomOperations(Base):
            "clear_results", "restore_backup", "delete_state", "copy_results_to_new_dir"]
 
     def test_random_sequences(self):
-        total_make = total_batches = total_refused = total_rerun = 0
+        total_make = total_batches = total_refused = total_rerun = total_flag_refused = 0
         for seed in range(12):
             rnd = random.Random(1000 + seed)
             d = Run(n_games=rnd.randint(4, 9))
@@ -477,8 +517,13 @@ class RandomOperations(Base):
                     if op == "make_rerun" and issued:
                         rerun = sorted(rnd.sample(sorted(issued), rnd.randint(1, min(2, len(issued)))))
                     args = ("--rerun", ",".join(map(str, rerun))) if rerun else ()
+                    if rnd.random() < 0.4:
+                        args += ("--first-batch",)
                     r = d.mk(*args, n=str(rnd.randint(1, 3)))
                     total_make += 1
+                    if "--first-batch" in args and (had_state or has_rows):
+                        self.assertEqual(r.returncode, 2, "有帳本或結果列時帶 --first-batch 必須退出 2")
+                        total_flag_refused += 1
                     if r.returncode == 2:
                         total_refused += 1
                         self.assertFalse(os.path.exists(d.out), "退出 2 後舊 --out 必須已刪除")
@@ -526,6 +571,7 @@ class RandomOperations(Base):
         self.assertGreater(total_batches, 20)
         self.assertGreater(total_rerun, 3)
         self.assertGreater(total_refused, 3)
+        self.assertGreater(total_flag_refused, 1)
 
 
 class RealAppendInterop(Base):

@@ -1172,6 +1172,7 @@ class DocsStateKnownRisks(unittest.TestCase):
         self.assertNotIn("`LOAD_FAIL` / `STUCK_RECOVERED`", sec)
         self.assertIn("retest_of", sec)
         self.assertIn("自動重跑已關閉", sec)
+        self.assertIn("--first-batch", sec)
         self.assertIn("編排層（AI）不得自行帶 `--rerun`", sec)
         self.assertNotIn("--ack-missing-batch", sec)
         self.assertNotIn("確定沒下注", sec)

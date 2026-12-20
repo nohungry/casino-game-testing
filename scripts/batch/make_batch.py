@@ -24,6 +24,8 @@
   帳本與結果檔一起消失等同新的 run，工具無從得知。先寫狀態檔、後寫 --out；任何退出 2 時若 --out 已存在會刪除並印出。
   --out 不得與 --template／--list／--results／run-meta／狀態檔同一路徑（取 realpath）。
   結果檔有壞行、缺整數 list_idx、有不在清單內的 list_idx、或 code 與清單不符 → 退出 2。
+--first-batch：新 run 目錄的第一次出批（run-meta 已寫、無帳本、結果檔不存在或 0 列）才放行；編排層只在那一次帶，之後不得再帶，
+  不需使用者指定（與 --rerun 不同）。帳本已存在或結果檔有任何列時帶它一律退出 2。
 ALL_DONE ＝所有清單款都已出過批且沒有 --rerun：印出非通過款清單，並刪除既有的舊 --out。
 退出碼：0 正常（含 ALL_DONE）；2 參數／輸入錯誤。
 """
@@ -131,6 +133,9 @@ def main(argv=None):
     ap.add_argument("--rerun", metavar="LIST_IDX,...",
                     help="由使用者指定要重跑的款號（逗號分隔）。🔴 AI 編排層不得自行帶這個旗標，款號只能來自使用者明確指定；"
                          "重跑前先查遊戲內投注紀錄／後台，那些款可能已下注")
+    ap.add_argument("--first-batch", action="store_true",
+                    help="只用於新 run 目錄的第一次出批（編排層建好 run 目錄、寫完 run-meta 後的第一次 make_batch 帶，之後不得再帶；"
+                         "不需使用者指定，與 --rerun 不同）。帳本已存在或結果檔有任何列時帶此旗標一律退出 2")
     a = ap.parse_args(argv)
     if a.count < 1:
         print("-n 必須 >= 1", file=sys.stderr); return 2
@@ -183,6 +188,11 @@ def _run(a, report_dir):
 
     fp = list_fingerprint(games)
     state = None
+    if a.first_batch and (os.path.exists(state_path) or any(results.values())):
+        print(f"--first-batch 只用於新 run 目錄的第一次出批；這個 run 目錄已有"
+              f"{'出批帳本' if os.path.exists(state_path) else '結果檔列'}，不是第一批。後續出批不要帶這個旗標。沒有寫出任何檔。",
+              file=sys.stderr)
+        return 2
     if os.path.exists(state_path):
         try:
             with open(state_path, encoding="utf-8") as f:
@@ -208,10 +218,11 @@ def _run(a, report_dir):
             return 2
     else:
         has_rows = any(results.values())
-        if has_rows or os.path.exists(os.path.join(report_dir, "run-meta.json")):
+        if not a.first_batch and (has_rows or os.path.exists(os.path.join(report_dir, "run-meta.json"))):
             print(f"run 目錄 {report_dir} 沒有出批帳本（{STATE_NAME}），但已有 "
                   f"{'結果檔列' if has_rows else 'run-meta.json'}：不是第一批。沒有帳本就無法判定哪些款出過批，"
-                  f"自動往下做會把已下注的款當成待跑。請人工確認後處理，或開新的 run 目錄。沒有寫出任何檔。", file=sys.stderr)
+                  f"自動往下做會把已下注的款當成待跑。請人工確認後處理，或開新的 run 目錄。"
+                  + ("" if has_rows else "若這是新 run 目錄的第一次出批，加 --first-batch。") + "沒有寫出任何檔。", file=sys.stderr)
             return 2
         issued = set()
         if not os.path.exists(a.results):
