@@ -1196,6 +1196,9 @@ class DocsStateKnownRisks(unittest.TestCase):
         self.assertIn("做過第 5 步（已點下注）之後，任何失敗都不得回 `LOAD_FAIL`", sd)
         self.assertIn("`bet` 為 0 或 null 仍可自動重跑", sd)
         self.assertIn("rerun_marker", sd)
+        self.assertIn("`bet` 為 0 或 null 仍可自動重跑，但建議不帶", rn_ := open(os.path.join(ROOT, ".claude/agents/game-batch-runner.md"), encoding="utf-8").read())
+        self.assertIn("缺 `before_bal`／`after_bal`／`immediate_bal` 任一", sd)
+        self.assertIn("`LOAD_FAIL` 多帶不在允許集合的非空鍵只影響參考標記", sd)
         rn = open(os.path.join(ROOT, ".claude/agents/game-batch-runner.md"), encoding="utf-8").read()
         self.assertIn("任何失敗都不得回 `LOAD_FAIL`", rn)
         for rel in ("docs/batch-script-skeleton.md", ".claude/skills/test-game-brand/SKILL.md", "scripts/batch/make_batch.py"):

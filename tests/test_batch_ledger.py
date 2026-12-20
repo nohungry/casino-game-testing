@@ -642,6 +642,40 @@ class AutoRerunOnlyLoadFail(Base):
         self.assertEqual(d.batch(), [2])
 
 
+class RunnerSuppliedMarker(Base):
+    """runner 自帶的 rerun_marker 不得左右判斷：只有 append 對 LOAD_FAIL／BET_NOT_PLACED 列寫入落檔標記。"""
+    def first(self, rows):
+        d = self.run_dir(n_games=len(rows))
+        d.mk("--first-batch", n=str(len(rows)))
+        p = os.path.join(d.rd, "ret.json")
+        json.dump(rows, open(p, "w"))
+        r = run(APPEND, "--report-dir", d.rd, p)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return d, [json.loads(x) for x in open(d.games)]
+
+    def test_runner_no_trace_plus_dropped_key_never_auto_reruns(self):
+        for key, val in (("round", 1), ("est_win", 5), ("rounds", 1), ("win_equals_bet", True)):
+            with self.subTest(key):
+                d, rows = self.first([lf_ret(1, rerun_marker="no_trace", **{key: val})])
+                self.assertEqual(rows[0]["rerun_marker"], "trace_or_unknown")
+                d.mk(n="1")
+                self.assertIsNone(d.batch())
+
+    def test_runner_marker_never_lands_on_other_statuses(self):
+        pass_row = ok_ret(1, rerun_marker="no_trace")
+        unconf = ok_ret(2, bet_debited=None, bet_record_seen=None, rerun_marker="trace_or_unknown")     # 降級成 BET_UNCONFIRMED
+        stuck = lf_ret(3, status="STUCK_RECOVERED", rerun_marker="no_trace")
+        d, rows = self.first([pass_row, unconf, stuck])
+        by = {r["list_idx"]: r for r in rows}
+        self.assertEqual(by[2]["status"], "BET_UNCONFIRMED")
+        for k in (1, 2, 3):
+            self.assertNotIn("rerun_marker", by[k], by[k]["status"])
+
+    def test_runner_marker_on_load_fail_is_replaced_by_append_value(self):
+        d, rows = self.first([lf_ret(1, rerun_marker="trace_or_unknown"), lf_ret(2, rerun_marker="no_trace")])
+        self.assertEqual([r["rerun_marker"] for r in rows], ["no_trace", "no_trace"])           # 以 append 當下判斷為準（乾淨列）
+
+
 class R5Leftovers(Base):
     """第五輪攻擊腳本 b.py 的 B5／B6：先前沒有對應測試的兩條。"""
     def test_b5_first_batch_rejected_by_append_then_make_lists_them_loudly(self):

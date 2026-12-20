@@ -72,7 +72,7 @@ CONSUMED = {
     "idx", "id", "list_idx", "code", "status", "note", "name", "game_name", "list_name",
     "before_bal", "immediate_bal", "after_bal", "bet", "win", "delta", "est_win", "win_equals_bet",
     "bet_debited", "bet_record_seen", "rec_count_before", "rec_count_after", "betid", "spin_time",
-    "nth", "rounds", "round", "gid", "game_type", "retest_of",
+    "nth", "rounds", "round", "gid", "game_type", "retest_of", "rerun_marker",
 }
 
 
@@ -252,7 +252,9 @@ def build_row(r, i, idx, gid_prefix, game_type, warnings):
         if key not in CONSUMED and key not in row:
             row[key] = val
     row["_runner_note"] = (r.get("note") or "").strip()
-    row["_raw"] = dict(r)
+    row["_raw"] = {k: v for k, v in r.items() if k != "rerun_marker"}      # runner 自帶的 rerun_marker 一律丟棄，不參與判斷
+    if r.get("rerun_marker") is not None:
+        warnings.append(f"{where}：runner 回傳了 rerun_marker，已忽略（落檔標記只由本工具對 LOAD_FAIL／BET_NOT_PLACED 列寫入）")
     return row
 
 

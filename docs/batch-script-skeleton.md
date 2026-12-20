@@ -41,12 +41,12 @@ python3 scripts/batch/append_batch.py --report-dir <report_dir> <批次回傳.js
 | `spin_time` | 字串或 null | `YYYY-MM-DD HH:MM:SS`（與後台同時區）或 ISO-8601，貼近點下注瞬間 |
 | `note` | 字串 | 異常細節。**不要寫餘額數字**：晚入帳校正會改餘額，說明裡的舊數字不會被改寫 |
 
-其餘欄位（耗時、手勢等診斷資訊；`LOAD_FAIL` 列例外，見下）可以自由多帶，append 會原樣寫進該列（`LOAD_FAIL`、`BET_NOT_PLACED` 列上多帶不在參考標記允許集合的非空鍵，make_batch 與 append 會標「列上有下注跡象或無法判斷」，只是參考標記、不影響 status），不做硬編。
+其餘欄位（耗時、手勢等診斷資訊；`LOAD_FAIL` 列例外，見下）可以自由多帶，append 會原樣寫進該列，不做硬編。`LOAD_FAIL` 多帶不在允許集合的非空鍵只影響參考標記（標「列上有下注跡象或無法判斷」，不自動重跑，status 不變）；`BET_NOT_PLACED` 多帶鍵或有下注跡象會被 append 降級為 `BET_UNCONFIRMED`。runner 自帶的 `rerun_marker` 一律被丟棄。
 
 🔴 **一輪一列**：每個物件是「一款一輪」的結果。回傳含 `rounds` 或 `round` 且不是 `1`（多輪合併列、輪序 ≥2）→ append 整批拒收（退出碼 2、不寫任何東西）。**本工具不支援同款多輪**：同一 `list_idx` 再出現一列，一律視為重試（不是下一輪），不要把多輪拆成多列、也不要加總成一列。`gid`、`game_type` 若腳本有回傳而命令列沒給 `--gid-prefix`／`--game-type`，原樣寫進該列；命令列給了則以命令列為準。
 
 append 對回傳做的事（腳本作者要知道）：
-- `status` 是 `BET_NOT_PLACED` 但 `bet_debited`、`bet_record_seen` 沒有**兩欄皆 `false`**（含 `null`、缺欄、有 `true`）→ 降級為 `BET_UNCONFIRMED`。`bet_record_seen=true` 但兩個紀錄筆數都有值且沒增加、又沒有撐得住的扣款證據的 `PASS`，同樣降級 `BET_UNCONFIRMED`。
+- `status` 是 `BET_NOT_PLACED` 但 `bet_debited`、`bet_record_seen` 沒有**兩欄皆 `false`**（含 `null`、缺欄、有 `true`）→ 降級為 `BET_UNCONFIRMED`。`BET_NOT_PLACED` 缺 `before_bal`／`after_bal`／`immediate_bal` 任一（缺席不是證據）即降級為 `BET_UNCONFIRMED`。`bet_record_seen=true` 但兩個紀錄筆數都有值且沒增加、又沒有撐得住的扣款證據的 `PASS`，同樣降級 `BET_UNCONFIRMED`。
 - `status` 是 `PASS` 但缺 `before_bal`／`after_bal`／`bet` 任一，或 `before_bal`、`after_bal`、`bet` 不是正數 → 降級為 `BAL_UNREADABLE`；`bet_debited=true` 卻與 `immediate_bal`／紀錄筆數矛盾（沒看到餘額下降，且紀錄證據不成立）→ 降級 `BET_UNCONFIRMED`；runner 自帶重測類 status（`PASS_ON_RETEST` 等）→ 整批拒收（`PASS_ON_RETEST` 只由 append 產生）；金額字串逗號只收嚴格千分位，括號負數、Unicode 負號、K／M 尾綴、小數逗號整批拒收（缺值不得靠 append 寫成通過）。
 - 🔴 **「列上有沒有下注跡象」是參考標記（鍵白名單、預設拒絕），不是資金閘門**：`scripts/batch/_rerun.py` 的 `rerun_problem`／`reference_marker` 是 make_batch 與 append 共用的唯一述詞。一列只有在**所有非空的鍵都在允許集合內**、且值符合「沒看到下注」時才標「列上未見下注跡象（僅供參考）」；允許集合外的鍵只要非空（含沒看過的欄位、任何注單號別名）、別名與正名不一致、`verdict` 與 `status` 不一致，都標「列上有下注跡象或無法判斷：<鍵>」。允許集合為身分與說明欄；`before_read_time`、`after_read_time`、`retries` 不在其內（常在下注之後才寫入）。`LOAD_FAIL` 另允許 `bet_debited`／`bet_record_seen` 為 false 或 null、`bet` 為 0 或 null；`rounds_attempted`／`rounds_count` 只認 0／false。**歷史腳本的 `bet=0`、`rounds_attempted=1`、`rounds_count` 常由 status 推出或寫死，值不帶資訊；標記只看得到結果檔那一列，runner 實際下了注卻只回乾淨 `LOAD_FAIL` 時任何工具都看不出來。**append 端 `BET_NOT_PLACED` 有跡象就降級 `BET_UNCONFIRMED`（印鍵名，狀態誠實性），`LOAD_FAIL` 有跡象就警告（印鍵名）。
 - 非通過類卻回傳了 `true` 證據或注單號 → 大聲警告（可能已下注；重跑只能由使用者以 `--rerun` 指定，先查遊戲內紀錄）。
