@@ -174,6 +174,12 @@ legacy 時不評估 `required_fields`、`row_shape`、`shape_mix`（舊資料沒
 的「略過」要計入 `skipped`，沒有任何可驗列時標「未評估」而不是通過。
 **新產出必標 `schema_version`**（runner 與批次工具一律寫 `"schema_version": 2`）：舊報告缺版本號是合法的 legacy（不提醒、照舊跳過證據檢查），
 但 legacy 資料若已出現 `bet_debited`／`bet_record_seen` 欄，代表新 run 忘了標版本，`schema_version_hint` 會提醒。
+`schema_version_hint` 全掃所有列（`evaluated`＝列數），只報一筆提醒（第一個含該欄的列），總列數寫在訊息裡；欄位「存在但值為 null」也算有該欄。
+
+**已知盲區與適用範圍**
+- **0901 版 append 的回填列**：舊工具把推估值直接填進 `win`，且沒有 `est_win`／`win_is_estimate` 標記。這類列（`win` 有值、卻無 `est_win`、`win_is_estimate`）**無法與觀測值區分**，報告可能把它計為「畫面讀到中獎」，`arith_settle` 對它恆通過（`win` 由同一公式反推）。不要用 `win_source` 之類自由文字判斷（結構化欄位只放觀測值，裁決不住在自由文字）；這是已知盲區，不是已解決。
+- `arith_settle`：`rounds` 為 list 的列（舊多輪寫法，一列＝多輪合併）一律略過；`immediate_debit`：`rounds` > 1 或為 list 的列略過（`immediate_bal` 只對應其中一輪）。
+- 真人／捕魚列若 `delta` 填了數值，`arith_settle` 會照一般列評估（只有 `delta` 為 null 才略過）；這類型態以遊戲內或平台紀錄為閘門，對不上時請以紀錄為準。
 
 ## 本規格自行選定的細節（請人確認）
 - 「同款」分組（唯一定義是 `report_common.game_groups_ex` 的演算法，下列是它的描述；不是逐對規則）：

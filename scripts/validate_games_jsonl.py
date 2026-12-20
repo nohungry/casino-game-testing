@@ -439,6 +439,7 @@ def run_checks(items, bad, truncated_tail, nonblank, profile="new"):
             continue
         b, a, bet, w = g.get("before_bal"), g.get("after_bal"), g.get("bet"), g.get("win")
         if (str(g.get("status")).strip() == "PASS_WITH_ANOMALY" or not _isnum(g.get("delta"))
+                or isinstance(g.get("rounds"), list)         # 舊多輪寫法：一列是多輪合併，單輪算式不適用
                 or win_is_estimated(g)
                 or not (_isnum(b) and _isnum(a) and _isnum(bet) and _isnum(w))):
             c.skipped += 1
@@ -454,6 +455,10 @@ def run_checks(items, bad, truncated_tail, nonblank, profile="new"):
     for i, g in enumerate(rows):
         if g.get("bet_debited") is not True:
             continue
+        rs = g.get("rounds")
+        if isinstance(rs, list) or (_isnum(rs) and rs > 1):     # 多輪合併列：immediate_bal 只對應其中一輪
+            c.skipped += 1
+            continue
         im, b, bet = g.get("immediate_bal"), g.get("before_bal"), g.get("bet")
         if not (_isnum(im) and _isnum(b) and _isnum(bet)):
             c.skipped += 1
@@ -467,12 +472,12 @@ def run_checks(items, bad, truncated_tail, nonblank, profile="new"):
     # schema_version_hint：legacy 下若有列已帶新規格才有的證據欄＝新 run 忘了寫 schema_version，會被當舊格式而繞過證據檢查
     c = C["schema_version_hint"]
     if profile == "legacy":
-        for i, g in enumerate(rows):
-            c.evaluated += 1
-            if "bet_debited" in g or "bet_record_seen" in g:
-                c.viol(lines[i], idx_of(i), "疑似新資料漏標 schema_version：run-meta.json 缺 schema_version（或為 1）卻已有 "
-                       "bet_debited／bet_record_seen 欄；新產出必標版本，否則下注證據檢查被當舊格式靜默繞過", "warn")
-                break          # 一份資料提醒一次即可（列出第一個含該欄的列）
+        hit = [i for i, g in enumerate(rows) if "bet_debited" in g or "bet_record_seen" in g]
+        c.evaluated += len(rows)               # 全掃：每一列都檢查過
+        if hit:
+            i = hit[0]       # 一份資料只報一筆提醒（列出第一個含該欄的列），總數寫進訊息
+            c.viol(lines[i], idx_of(i), f"疑似新資料漏標 schema_version：run-meta.json 缺 schema_version（或為 1）卻已有 "
+                   f"bet_debited／bet_record_seen 欄（共 {len(hit)} 列）；新產出必標版本，否則下注證據檢查被當舊格式靜默繞過", "warn")
     return C
 
 
@@ -658,7 +663,7 @@ def _banner_core(v, max_items):
         items = _flat_problems(v)
         txt = (f'<b>{LEGACY_NOTE}</b>（{esc(v["profile_source"])}）：'
                + (f'發現 {n} 項格式提醒（不影響全綠判定）' if n else '未發現格式提醒')
-               + '。新規格見 docs/games-jsonl-schema.md；在 run-meta.json 寫入 schema_version 即改用新規則。')
+               + '。run 的 run-meta.json 寫入 schema_version 即改用新規則。')
         if items:
             shown = items[:max_items]
             txt += "<ul style=\"margin:6px 0 0 18px\">" + "".join(
@@ -675,7 +680,7 @@ def _banner_core(v, max_items):
         out += (f'<div style="{_RED}"><b>games.jsonl 格式驗證：{v["error_count"]} 項錯誤（不算全綠）</b>{more}'
                 f'<ul style="margin:6px 0 0 18px">{li}</ul></div>')
     elif v["warning_count"]:
-        out += f'<div style="{_GREY}">格式驗證（新規則）通過，但有 {v["warning_count"]} 項警告（見 validate_games_jsonl.py 輸出）。</div>'
+        out += f'<div style="{_GREY}">格式驗證（新規則）通過，但有 {v["warning_count"]} 項警告（逐項見驗證器的文字輸出）。</div>'
     ne = not_evaluated(v)
     if ne:
         out += (f'<div style="{_GREY}">以下檢查本次沒有可驗的資料（<b>未評估，不等於通過</b>，不影響全綠）：'

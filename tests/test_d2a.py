@@ -317,7 +317,10 @@ class SanitizeUnit(unittest.TestCase):
         self.assertEqual(S("a <b>x</b> <code>y</code> <i>z</i><br>w"), "a <b>x</b> <code>y</code> <i>z</i><br>w")
         self.assertEqual(S("x<5 & y>3"), "x&lt;5 &amp; y&gt;3")
         self.assertEqual(S(None), None)
-        self.assertEqual(S(5), 5)
+        self.assertEqual(S(5), "5")                                   # 非字串先轉文字（不再原樣放行）
+        self.assertEqual(S(["<script>"]), "['&lt;script&gt;']")
+        self.assertEqual(S('a "b" \'c\''), 'a "b" \'c\'')              # quote=False：引號不跳脫
+        self.assertEqual(S("&nbsp;"), "&amp;nbsp;")                    # 既有 entity 顯示為字面
 
     def test_only_ten_fields_and_non_strings_untouched(self):
         nar = {"title": "<b>t</b>", "sub": "<script>", "alerts": ["<script>x</script>", 5, None],
@@ -336,7 +339,7 @@ class SanitizeUnit(unittest.TestCase):
         self.assertEqual(out["method"]["coverage"], {"k": "<b>"})
         self.assertEqual(out["method"]["flow"][0]["t"], "<b>")
         self.assertEqual(out["recommendations"][0]["title"], "<b>")
-        self.assertEqual(out["alerts"], ["&lt;script&gt;x&lt;/script&gt;", 5, None])
+        self.assertEqual(out["alerts"], ["&lt;script&gt;x&lt;/script&gt;", "5", None])
         self.assertEqual(out["defects"][1], "junk")
         self.assertEqual(out["defects"][0]["observed"], "&lt;script&gt;")
         self.assertEqual(out["verdict"]["paragraphs"], ["&lt;script&gt;p&lt;/script&gt;", "<b>ok</b>"])
@@ -390,6 +393,193 @@ class SanitizeEndToEnd(Base):
         h2 = self.gen({}, "full")                                 # 沒有敘述輸入：產生器預設文案的 <b> 不被跳脫
         self.assertIn("<b>2 款乾淨通過</b>", h2)
         self.assertNotIn("&lt;b&gt;", h2)
+
+
+TEN_FIELD_SETTERS = {
+    "alerts": lambda nar, v: nar.update(alerts=[v]),
+    "defects_note": lambda nar, v: nar.update(defects_note=v),
+    "defects.observed": lambda nar, v: nar.update(defects=[dict(DEF, observed=v)]),
+    "defects.repro": lambda nar, v: nar.update(defects=[dict(DEF, repro=v)]),
+    "defects.evidence": lambda nar, v: nar.update(defects=[dict(DEF, evidence=v)]),
+    "defects.control": lambda nar, v: nar.update(defects=[dict(DEF, control=v)]),
+    "defects.excluded": lambda nar, v: nar.update(defects=[dict(DEF, excluded=v)]),
+    "defects.note": lambda nar, v: nar.update(defects=[dict(DEF, note=v)]),
+    "verdict.paragraphs": lambda nar, v: nar.update(verdict={"paragraphs": ["ok", v]}),
+    "method.pass_def": lambda nar, v: nar.update(method={"pass_def": v}),
+    "method.flow.d": lambda nar, v: nar.update(method={"flow": [{"t": "x", "d": v}]}),
+    "manual_confirms.text": lambda nar, v: nar.update(summary={"manual_confirms": [{"id": "g1", "name": "n", "text": v}]}),
+    "summary.win_note": lambda nar, v: nar.update(summary={"win_note": v}),
+    "evidence_note": lambda nar, v: nar.update(evidence_note=v),
+    "recommendations.body": lambda nar, v: nar.update(recommendations=[{"title": "r", "body": v}]),
+}
+DEF = {"id": "D1", "sev": "P2", "side": "s", "title": "t", "scope": "x", "status": "open"}
+PAYLOADS = ([["<script>alert(1)</script>"]], {"x": "<script>alert(1)</script>"}, [{"x": "<img src=x onerror=alert(1)>"}],
+            {"<script>k</script>": 1}, 12345)
+
+
+class SanitizeNonStringBypass(SanitizeEndToEnd):
+    def test_non_string_payloads_never_leave_live_markup(self):
+        for field, setter in TEN_FIELD_SETTERS.items():
+            for payload in PAYLOADS:
+                nar = {}
+                setter(nar, payload)
+                for variant in ("full", "simple"):
+                    h = self.gen(nar, variant)
+                    for live in ("<script", "<img", "onerror=alert"):
+                        if live == "onerror=alert":
+                            self.assertNotIn("<img src=x onerror", h, (field, variant))
+                        else:
+                            self.assertNotIn(live, h, (field, variant, payload))
+
+    def test_whole_field_given_as_list_or_dict(self):
+        # 應為 list 的欄位給了 dict／單一值：不得迭代出未跳脫的鍵
+        for nar in ({"alerts": {"<script>k</script>": "v"}}, {"alerts": "<script>s</script>"},
+                    {"verdict": {"paragraphs": {"<script>k</script>": "v"}}}):
+            for variant in ("full", "simple"):
+                self.assertNotIn("<script", self.gen(nar, variant), (nar, variant))
+
+    def test_stderr_warns_field_name_and_exit_zero(self):
+        d = self.mk([pr(1, 100.0, 1.0, 0.0, 99.0)], NEW, glist=gl(1))
+        inp = os.path.join(d.rd, "in.json")
+        with open(inp, "w", encoding="utf-8") as f:
+            json.dump({"evidence_note": ["<script>"]}, f)
+        p = d.run([GEN_QA, d.rd, "--variant", "full", "--out", os.path.join(d.rd, "o.html"), "--input", inp])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("evidence_note", p.stderr)
+
+    def test_string_control_still_clean(self):
+        h = self.gen({"alerts": ["純文字提醒"]}, "full")
+        self.assertIn("<li>純文字提醒</li>", h)
+
+
+class CriteriaAlwaysShown(Base):
+    WRITER = {"verdict": {"paragraphs": ["writer 結論段一", "writer 段二"]},
+              "method": {"pass_def": "writer 自寫的狀態判定"},
+              "summary": {"win_note": "writer 中獎補充"}}
+
+    def gen(self, nar, variant):
+        d = self.mk([pr(1, 100.0, 1.0, 0.0, 99.0), pr(2, 99.0, 1.0, 5.0, 103.0)], NEW, glist=gl(2))
+        inp = os.path.join(d.rd, "in.json")
+        with open(inp, "w", encoding="utf-8") as f:
+            json.dump(nar, f, ensure_ascii=False)
+        out = os.path.join(d.rd, "o.html")
+        p = d.run([GEN_QA, d.rd, "--variant", variant, "--out", out, "--input", inp])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return open(out, encoding="utf-8").read()
+
+    def test_summary_present_with_writer_overrides(self):
+        for variant in ("full", "simple"):
+            h = self.gen(self.WRITER, variant)
+            self.assertIn("writer 結論段一", h)
+            for s in ("下注成立證據二擇一", "真人／捕魚以遊戲內或平台紀錄為閘門"):
+                self.assertIn(s, h, variant)
+        hf = self.gen(self.WRITER, "full")
+        self.assertIn("writer 自寫的狀態判定", hf)                  # writer 文字仍在，只是不能取代摘要
+
+    def test_summary_not_duplicated_in_default(self):
+        for variant in ("full", "simple"):
+            self.assertEqual(self.gen({}, variant).count("下注成立證據二擇一"), 1, variant)
+
+    def test_win_class_sentence_fixed_with_writer_win_note(self):
+        h = self.gen(self.WRITER, "full")
+        self.assertIn("列畫面讀到中獎", h)
+        self.assertIn("列依餘額推定中獎", h)
+        self.assertIn("款中獎值為推估", h)
+        self.assertIn("writer 中獎補充", h)
+        self.assertLess(h.index("列畫面讀到中獎"), h.index("writer 中獎補充"))     # writer 文字接在後面
+        h0 = self.gen({}, "full")
+        self.assertIn("列畫面讀到中獎", h0)
+        self.assertIn("最大幾筆", h0)
+
+
+class NoRepoPathsInHtml(Base):
+    PAT = re.compile(r"\.py\b|docs/|\.claude/")
+
+    def check(self, d, variants=("full", "simple")):
+        for v in variants:
+            p, h = d.qa(v)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertEqual(self.PAT.findall(h), [], v)
+            yield h
+
+    def test_grey_legacy_box_has_no_filename(self):
+        rows = [pr(1, 100.0, 1.0, 0.0, 99.0, bet_debited=True)]
+        d = self.mk(rows, None, glist=gl(1))                       # 無 run-meta＝legacy 灰框
+        hs = list(self.check(d))
+        self.assertTrue(any("run-meta.json" in h for h in hs))       # run-meta.json 是 run 資料夾內的檔，不屬 repo 路徑
+
+    def test_yellow_and_grey_warning_boxes_have_no_filename(self):
+        rows = [pr(1, 100.0, 1.0, 0.0, 90.0), pr(2, 90.0, 1.0, 0.0, 89.0, bet_debited=True, immediate_bal=10.0)]
+        d = self.mk(rows, NEW, glist=gl(2))
+        hs = list(self.check(d))
+        self.assertTrue(any("結算算式對不上" in h for h in hs))
+
+    def test_validator_grey_warning_banner_has_no_filename(self):
+        res = vg.validate(self.mk([nrow(1), nrow(2, delta=None)], NEW).rd)
+        self.assertGreater(res["warning_count"], 0)                  # 正對照：確實走到「通過但有警告」灰框
+        h = vg.banner_html(res)
+        self.assertIn("格式驗證（新規則）通過，但有", h)
+        self.assertNotRegex(h, self.PAT)
+
+    def test_unknown_status_red_box_has_no_filename(self):
+        rows = [pr(1, 100.0, 1.0, 0.0, 99.0), nrow(2, "TOTALLY_NEW_STATUS")]
+        d = self.mk(rows, None, glist=gl(2))
+        hs = list(self.check(d))
+        self.assertTrue(any("TOTALLY_NEW_STATUS" in h for h in hs))
+
+
+class MoreCoverage(Base):
+    def test_hint_fires_when_both_fields_present_but_null(self):
+        rows = [pr(1, 100.0, 1.0, 0.0, 99.0, bet_debited=None, bet_record_seen=None)]
+        res = self.v(rows, None)
+        self.assertEqual(warns(res, "schema_version_hint"), 1)         # 欄位「存在」即算，不看值
+        ctrl = self.v([nrow(1, bet_debited=ABSENT, bet_record_seen=ABSENT)], None)
+        self.assertEqual(warns(ctrl, "schema_version_hint"), 0)
+
+    def test_hint_scans_all_rows_and_reports_once_with_count(self):
+        rows = [pr(1, 100.0, 1.0, 0.0, 99.0, bet_debited=ABSENT, bet_record_seen=ABSENT), pr(2, 99.0, 1.0, 0.0, 98.0), pr(3, 98.0, 1.0, 0.0, 97.0)]
+        res = self.v(rows, None)
+        j = res["checks"]["schema_version_hint"]
+        self.assertEqual(j["evaluated"], 3)                          # 全掃，不在首筆命中就停
+        self.assertEqual(warns(res, "schema_version_hint"), 1)       # 只報一筆
+        self.assertIn("共 2 列", j["examples"][0]["msg"])
+
+    def test_win_kind_without_balances_falls_back_to_delta(self):
+        g = {"status": "PASS", "win": None, "bet": 1.0, "before_bal": None, "after_bal": None, "delta": 2.0}
+        k, b = rc.win_kind(g)
+        self.assertEqual(k, "inferred")
+        self.assertIn("餘額缺值，改用 delta", b)
+        self.assertEqual(rc.win_kind(dict(g, delta=-1.0))[0], None)   # 必綠：delta = −注 ＝ 沒中
+        self.assertEqual(rc.win_kind(dict(g, delta=None))[0], None)
+
+    def test_est_win_games_counts_games_not_rows(self):
+        rows = [pr(1, 100.0, 1.0, None, 99.0, est_win=0.0, name="SameGame", code="X"),
+                pr(2, 99.0, 1.0, None, 98.0, est_win=0.0, name="SameGame", code="X")]
+        d = self.mk(rows, NEW, glist=gl(2))
+        p, _ = d.qa("full")
+        self.assertEqual(jl(p)["est_win_games"], 1)
+
+    def test_arith_skips_rounds_list(self):
+        legacy_row = pr(1, 100.0, 1.0, 0.0, 90.0, rounds=[1, 2])
+        res = self.v([legacy_row], None)
+        self.assertEqual(warns(res, "arith_settle"), 0)
+        self.assertEqual(res["checks"]["arith_settle"]["evaluated"], 0)
+        self.assertEqual(res["checks"]["arith_settle"]["skipped"], 1)
+        ctrl = self.v([pr(1, 100.0, 1.0, 0.0, 90.0, rounds=1)], None)    # 同一組數字、rounds 為整數：照報
+        self.assertEqual(warns(ctrl, "arith_settle"), 1)
+
+    def test_immediate_debit_skips_multi_round(self):
+        for rs in (3, [1, 2]):
+            res = self.v([pr(1, 100.0, 1.0, 0.0, 99.0, bet_debited=True, immediate_bal=10.0, rounds=rs)], None)
+            self.assertEqual(warns(res, "immediate_debit"), 0, rs)
+            self.assertEqual(res["checks"]["immediate_debit"]["skipped"], 1, rs)
+        ctrl = self.v([pr(1, 100.0, 1.0, 0.0, 99.0, bet_debited=True, immediate_bal=10.0, rounds=1)], None)
+        self.assertEqual(warns(ctrl, "immediate_debit"), 1)
+
+    def test_live_row_with_numeric_delta_is_evaluated(self):
+        # 文件註明：真人列若 delta 填了數值會被 arith_settle 評估（只有 delta 為 null 才略過）
+        res = self.v([pr(1, 100.0, 1.0, 0.0, 90.0)])
+        self.assertEqual(res["checks"]["arith_settle"]["evaluated"], 1)
 
 
 if __name__ == "__main__":

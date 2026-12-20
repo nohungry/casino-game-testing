@@ -465,7 +465,7 @@ def status_warnings_html(summ, bad_lines=0):
             '<div style="background:#FBE8E5;border:1px solid #EBB3AC;border-left:4px solid #BC392C;'
             'color:#7a1f16;padding:10px 14px;margin:10px 0;border-radius:4px;font-size:13.5px">'
             f'<b>未知狀態 {_rc(summ, UNKNOWN)} 列（不算通過、不算全綠）</b>：{vals}。'
-            '請確認是否為新狀態值，並登記於 report_common.py 的狀態分級表。</div>')
+            '請確認是否為新狀態值，並補進狀態分級表。</div>')
     if bad_lines:
         parts.append(
             '<div style="background:#FBE8E5;border:1px solid #EBB3AC;border-left:4px solid #BC392C;'
@@ -968,11 +968,17 @@ def win_kind(g):
 _SAFE_TAG_RE = re.compile(r"&lt;(/?)(b|code|i)&gt;|&lt;(br)&gt;", re.I)
 
 
-def sanitize_html_fragment(s):
-    """字串 → 只保留無屬性 b／code／i／br 標籤的安全片段。非字串原樣回傳。"""
+def sanitize_html_fragment(s, field=None):
+    """字串 → 只保留無屬性 b／code／i／br 標籤的安全片段。None 原樣回傳；
+    其他非字串（數字、list、dict…）先 str() 再跳脫（不讓 repr 帶活標籤進 HTML），並在 stderr 警告欄位名。
+    quote=False：只跳脫 & < >，引號不改（文字節點內不需要）；既有 entity（如 &nbsp;）會被跳脫成字面顯示。"""
+    if s is None:
+        return None
     if not isinstance(s, str):
-        return s
-    return _SAFE_TAG_RE.sub(lambda m: f"<{m.group(1) or ''}{m.group(2) or m.group(3)}>", html.escape(s))
+        import sys
+        print(f"警告：writer 欄位 {field or '?'} 預期為字串，收到 {type(s).__name__}，已轉成文字並跳脫。", file=sys.stderr)
+        s = str(s)
+    return _SAFE_TAG_RE.sub(lambda m: f"<{m.group(1) or ''}{m.group(2) or m.group(3)}>", html.escape(s, quote=False))
 
 
 _DEFECT_HTML_KEYS = ("observed", "repro", "evidence", "control", "excluded", "note")
@@ -981,11 +987,41 @@ _DEFECT_HTML_KEYS = ("observed", "repro", "evidence", "control", "excluded", "no
 def sanitize_narrative(nar):
     """回傳 nar 的深拷貝，其中 writer 十個 HTML 欄位已過白名單；其餘欄位與非預期型別原樣保留。
     欄位：alerts、defects_note、defects[].observed/repro/evidence/control/excluded/note、verdict.paragraphs、
-    method.pass_def、method.flow[].d、summary.manual_confirms[].text、summary.win_note、evidence_note、recommendations[].body。"""
+    method.pass_def、method.flow[].d、summary.manual_confirms[].text、summary.win_note、evidence_note、recommendations[].body。
+    這十欄的值凡非字串（含 list 內元素、dict 值）一律 str() 後跳脫；應為 list 的欄位若給了單一值，包成單元素 list。"""
     import copy
     out = copy.deepcopy(nar)
     if not isinstance(out, dict):
         return out
+
+    def fix_key(d, k, label=None):
+        if isinstance(d, dict) and k in d:
+            d[k] = sanitize_html_fragment(d[k], label or k)
+
+    def fix_list(d, k, label=None):
+        if isinstance(d, dict) and d.get(k) is not None:
+            v = d[k]
+            if not isinstance(v, list):
+                v = [v]
+            d[k] = [sanitize_html_fragment(x, label or k) for x in v]
+
+    def fix_items(d, k, sub_keys):
+        if isinstance(d, dict) and isinstance(d.get(k), list):
+            for it in d[k]:
+                for sk in sub_keys:
+                    fix_key(it, sk, f"{k}[].{sk}")
+
+    fix_list(out, "alerts")
+    fix_key(out, "defects_note")
+    fix_items(out, "defects", _DEFECT_HTML_KEYS)
+    fix_list(out.get("verdict"), "paragraphs", "verdict.paragraphs")
+    fix_key(out.get("method"), "pass_def", "method.pass_def")
+    fix_items((out.get("method") if isinstance(out.get("method"), dict) else {}), "flow", ("d",))
+    fix_items(out.get("summary"), "manual_confirms", ("text",))
+    fix_key(out.get("summary"), "win_note", "summary.win_note")
+    fix_key(out, "evidence_note")
+    fix_items(out, "recommendations", ("body",))
+    return out
     S = sanitize_html_fragment
 
     def fix_key(d, k):

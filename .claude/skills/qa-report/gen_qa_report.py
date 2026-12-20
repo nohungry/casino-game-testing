@@ -460,7 +460,7 @@ def main():
             + f"，<b>{npass} 款乾淨通過</b>"
             + (f"、附條件通過 {ncond} 款" if ncond else "")
             + f"、異常 {abnormal} 款；"
-            f"判定依據：{PASS_CRITERIA_SUMMARY}逐列見下方明細表"
+            "逐列見下方明細表"
             + (f"，其中 {n_betid} 列已記後台注單號可逐筆對單" if n_betid else "") + "。"])[0]
         srows = []
 
@@ -553,6 +553,7 @@ def main():
             f'<div class="kpi">{kpi_html}</div>'
             f'<div class="sub">中獎：畫面讀到 {wins_observed} 列／依餘額推定 {wins_inferred} 列（推定列於備註附依據）；{esc(est_win_text)}</div>'
             f'<div class="concl">{concl}</div>'
+            f'<div class="sub" data-fixed="criteria">判定依據：{esc(PASS_CRITERIA_SUMMARY)}</div>'
             + warn_html
             + (f'<div class="alerts"><ul>{alerts_html}</ul></div>' if alerts_html else "")
             + (f'<h2 class="dfx-t">缺陷清單 — 可直接回報</h2>{defects_tbl}' if defects_tbl else "")
@@ -613,7 +614,7 @@ def main():
             + "，結果 "
             f"<b>{npass} 款乾淨通過</b>" + (f"（{npass/n_eff*100:.0f}%）" if n_eff else "") + sup_note +
             (f"、<b>{ncond} 款附條件通過</b>" if ncond else "") +
-            f"。判定依據：{PASS_CRITERIA_SUMMARY}逐列見下方明細表。",
+            "。逐列見下方明細表。",
             f"餘額鏈<b>斷點 {nbreak}</b>" + ("（相鄰兩列的下注前／後餘額金額相接）。"
              if nbreak == 0 else "（有斷點，需人工查驗下列明細表）。"),
         ]
@@ -740,7 +741,7 @@ def main():
                        for k, v in cov.items())
     pass_def = nar.get("method", {}).get("pass_def") or (
         "狀態分級：乾淨通過（PASS）／附條件通過（" + "、".join(sorted(CONDITIONAL_PASS_STATUSES)) +
-        "）／非通過／未知。" + PASS_CRITERIA_SUMMARY)
+        "）／非通過／未知。")
     flow = nar.get("method", {}).get("flow") or [
         {"t": "開遊戲", "d": "於 lobby 以遊戲名定位 tile 啟動該款，依站點型態（新分頁／iframe）切入。"},
         {"t": "過 intro", "d": "進可玩畫面；若仍在介紹頁則補點，截圖確認已進場。"},
@@ -753,7 +754,8 @@ def main():
     method_inner = (
         '<div class="grid2" style="margin-bottom:16px">'
         f'<div class="panel"><h3>覆蓋範圍 <span class="tag">全品項</span></h3>{cov_html}</div>'
-        f'<div class="panel"><h3>狀態判定 <span class="tag">分級表</span></h3><p>{pass_def}</p></div></div>'
+        f'<div class="panel"><h3>狀態判定 <span class="tag">分級表</span></h3><p>{pass_def}</p>'
+        f'<p data-fixed="criteria"><b>判定依據（固定）</b>：{esc(PASS_CRITERIA_SUMMARY)}</p></div></div>'
         f'<div class="panel"><h3>每款執行流程</h3><div class="flow">{steps}</div></div>')
 
     # ---- 區塊：summary ----
@@ -768,10 +770,12 @@ def main():
         for g in games if (g.get("retries") or 0) > 0][:6]
     mc_html = "".join(f'<li><b>{esc(x.get("id",""))} {esc(x.get("name",""))}</b>：{x.get("text","")}</li>' for x in mc) or \
         '<li style="color:var(--muted)">本批無加轉／重試案例</li>'
-    win_note = nar.get("summary", {}).get("win_note") or (
+    # 分類句固定顯示（觀測／推定兩類＋推估款數），writer 的 win_note 只能接在後面、不得取代
+    win_fixed = (
         f"{total} 列中 <b>{wins_observed} 列畫面讀到中獎</b>（讀到的中獎值 > 0）、<b>{wins_inferred} 列依餘額推定中獎</b>"
         "（讀不到中獎值或來源不明，由「結算後餘額 > 下注前餘額 − 注額」推定，可能受前一款派彩晚入帳影響，明細表附依據句）；"
-        f"其餘列未見中獎。<b>{est_win_text}</b>。最大幾筆：")
+        f"其餘列未見中獎。<b>{est_win_text}</b>。")
+    win_note = f'<span data-fixed="win-class">{win_fixed}</span>' + (nar.get("summary", {}).get("win_note") or "最大幾筆：")
     summary_inner = (
         '<div class="grid2" style="margin-bottom:16px">'
         '<div class="panel"><h3>帳戶層級</h3><table style="border:none"><tbody>'
