@@ -339,7 +339,7 @@ class SanitizeUnit(unittest.TestCase):
         self.assertEqual(out["method"]["coverage"], {"k": "<b>"})
         self.assertEqual(out["method"]["flow"][0]["t"], "<b>")
         self.assertEqual(out["recommendations"][0]["title"], "<b>")
-        self.assertEqual(out["alerts"], ["&lt;script&gt;x&lt;/script&gt;", "5", None])
+        self.assertEqual(out["alerts"], ["&lt;script&gt;x&lt;/script&gt;", "5"])   # None 元素視為缺席
         self.assertEqual(out["defects"][1], "junk")
         self.assertEqual(out["defects"][0]["observed"], "&lt;script&gt;")
         self.assertEqual(out["verdict"]["paragraphs"], ["&lt;script&gt;p&lt;/script&gt;", "<b>ok</b>"])
@@ -443,21 +443,44 @@ class SanitizeNonStringBypass(SanitizeEndToEnd):
                         continue
                     self.assertIn(marker, h, ("正對照：跳脫後的文字必須出現", field, variant, payload))
 
-    def test_falsy_or_blank_list_fields_are_treated_as_absent(self):
-        # 回歸：空字串／False／0／空白字串不得被包成單元素 list（否則 paragraphs 不回預設、alerts 出空框）
-        for nar in ({"verdict": {"paragraphs": ""}}, {"verdict": {"paragraphs": "   "}}, {"alerts": False}, {"alerts": 0},
-                    {"alerts": ""}, {"alerts": "  "}):
+    # 兩版各自「alerts 有內容」的辨識：精簡版 div.alerts；完整版是 gen_qa_report 內聯樣式的 <ul style="background:#fff8e6…">
+    ALERT_MARK = {"simple": '<div class="alerts">', "full": '<ul style="background:#fff8e6'}
+    ABSENT_INPUTS = ("", "   ", False, 0, [""], ["   "], None, [])
+
+    def test_absent_like_values_are_treated_as_absent_table(self):
+        # 單一正規化規則：缺席類輸入 × {verdict.paragraphs, alerts} × {full, simple}
+        for val in self.ABSENT_INPUTS:
             for variant in ("full", "simple"):
-                h = self.gen(nar, variant)
-                self.assertNotIn('<div class="alerts">', h, (nar, variant))
-                if "verdict" in nar:
-                    self.assertIn("逐列見下方明細表", h, (nar, variant))          # 只出現在預設結論段（chips／KPI 卡沒有此句）
-        # 對照：非空字串仍包成 list 並渲染
-        h = self.gen({"alerts": "單一提醒", "verdict": {"paragraphs": "單一結論"}}, "full")
-        self.assertIn("單一提醒", h)
-        self.assertIn("單一結論", h)
-        self.assertIn("單一提醒", self.gen({"alerts": "單一提醒"}, "simple"))
-        self.assertIn("單一結論", self.gen({"verdict": {"paragraphs": "單一結論"}}, "simple"))
+                h = self.gen({"verdict": {"paragraphs": val}}, variant)
+                self.assertIn("逐列見下方明細表", h, ("paragraphs 缺席應回預設結論", val, variant))   # 只出現在預設結論段
+                h = self.gen({"alerts": val}, variant)
+                self.assertNotIn(self.ALERT_MARK[variant], h, ("alerts 缺席不得出框", val, variant))
+        # 正對照：非空輸入在同一組合下確實出現（否則上面的 assertNotIn 可能是辨識條件失效）
+        for variant in ("full", "simple"):
+            self.assertIn(self.ALERT_MARK[variant], self.gen({"alerts": "單一提醒"}, variant), variant)
+            self.assertIn(self.ALERT_MARK[variant], self.gen({"alerts": ["", "有字"]}, variant), variant)
+            h = self.gen({"verdict": {"paragraphs": "單一結論"}}, variant)
+            self.assertIn("單一結論", h)
+            self.assertNotIn("逐列見下方明細表", h)                      # 有 writer 結論時預設結論段不出現
+        # 混合：["", "有字"] → 「有字」為首段（精簡版只讀索引 0，不得是空白）；alerts 出現
+        for variant in ("full", "simple"):
+            h = self.gen({"verdict": {"paragraphs": ["", "有字"]}}, variant)
+            self.assertIn("有字", h, variant)
+            self.assertNotIn("逐列見下方明細表", h, variant)
+            lead = '<p class="lead">有字</p>' if variant == "full" else None
+            if lead:
+                self.assertIn(lead, h)
+            h = self.gen({"alerts": ["", "有字"]}, variant)
+            self.assertIn("<li>有字</li>" if variant == "full" else "有字", h, variant)
+            self.assertNotIn("<li></li>", h, variant)
+
+    def test_normalizer_unit_table(self):
+        for k, v in (("alerts", None), ("alerts", [None, "  ", False, 0, ""])):
+            nar = rc.sanitize_narrative({k: v})
+            self.assertNotIn(k, nar, v)
+        self.assertEqual(rc.sanitize_narrative({"alerts": ["", "有字", None, 0]})["alerts"], ["有字"])
+        self.assertEqual(rc.sanitize_narrative({"verdict": {"paragraphs": ["   ", "<b>x</b>"]}})["verdict"]["paragraphs"], ["<b>x</b>"])
+        self.assertNotIn("paragraphs", rc.sanitize_narrative({"verdict": {"paragraphs": ["   "]}})["verdict"])
 
     def test_whole_field_given_as_list_or_dict(self):
         # 應為 list 的欄位給了 dict／單一值：不得迭代出未跳脫的鍵

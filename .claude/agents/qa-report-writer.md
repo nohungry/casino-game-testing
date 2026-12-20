@@ -53,6 +53,7 @@ tools: Read, Write, Bash
      ]
    }
    ```
+   - 🔴 **敘述欄位一律寫純文字，不要自行做 HTML 跳脫**（不要寫 `&lt;`、`&gt;`、`&amp;` 等 entity；要顯示 `<` 就直接寫 `<`）。產生器載入時會先整段跳脫、只還原無屬性的 `<b>`、`<code>`、`<i>`、`<br>`，其餘標籤一律顯示成文字；已自行寫成 `&lt;` 的內容會被再跳脫成字面的 `&lt;`（報告上看到 `&lt;` 而不是 `<`）。
    - 每個區塊**都可省略**：省略時 `gen_qa_report.py` 會用資料驅動的合理預設。你要做的是把**值得人看的判斷**補上（例如裁決語氣、針對本批 note 的加轉案例、後續建議）。
    - `manual_confirms`：從 games.jsonl 挑 `retries>0` 或 note 提到「加轉/中獎抵注/respin/STUCK」等的款，用一句話說明。
    - `recommendations`：依本批實況給 2–4 條，`pri` 用 `P1/P2/P3`，`owner` 預設 QA。
