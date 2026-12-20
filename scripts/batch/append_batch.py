@@ -48,6 +48,8 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", ".claude", "skills", "qa-report"))
+sys.path.insert(0, HERE)
+from _rerun import rerun_problem  # noqa: E402
 from report_common import (CLEAN_PASS, RETEST_STATUSES, UNKNOWN, classify_status, is_passing_family, lkey,  # noqa: E402
                            load_jsonl_ex)
 
@@ -74,22 +76,6 @@ class BatchError(Exception):
 
 def _empty_betid(b):
     return b is None or b == "" or (isinstance(b, list) and all(x in (None, "") for x in b))
-
-
-def _contradiction(row, load_fail):
-    """與「沒下注」矛盾的其他觀測。BET_NOT_PLACED（load_fail=False）另含「餘額有變」。回傳原因文字或 None。不使用 delta 判 LOAD_FAIL。"""
-    def num(x):
-        return float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else None
-    rb, ra = num(row.get("rec_count_before")), num(row.get("rec_count_after"))
-    if rb is not None and ra is not None and ra > rb:
-        return f"遊戲內紀錄筆數增加（{rb:g}→{ra:g}）"
-    imm, bef, bet = num(row.get("immediate_bal")), row.get("before_bal"), row.get("bet")
-    if None not in (imm, bef, bet) and abs(imm - (bef - bet)) <= EQ_TOL:
-        return "immediate_bal 顯示已扣款（≈ before_bal − bet）"
-    if not load_fail and row.get("before_bal") is not None and row.get("after_bal") is not None \
-            and abs(row["after_bal"] - row["before_bal"]) > EQ_TOL:
-        return "結算後餘額與下注前不同（after_bal ≠ before_bal）"
-    return None
 
 
 def _betid_set(b):
@@ -248,12 +234,9 @@ def finalize(row, warnings, downgraded, other_downgrades):
     extra = ""
     bnp_problem = None
     if st == "BET_NOT_PLACED":
-        if not (row["bet_debited"] is False and row["bet_record_seen"] is False):
-            bnp_problem = f"bet_debited={row['bet_debited']!r}、bet_record_seen={row['bet_record_seen']!r} 不是「兩欄皆 false」的正面證據沒下注"
-        elif not _empty_betid(row.get("betid")):
-            bnp_problem = f"卻有注單號 {row.get('betid')!r}"
-        else:
-            bnp_problem = _contradiction(row, False)
+        pr = rerun_problem(row, st, True)       # 與 make_batch 共用的唯一述詞：不符「沒下注」就不得標 BET_NOT_PLACED
+        if pr:
+            bnp_problem = f"欄位 {pr[0]} 不符「沒下注」（{pr[2]}）"
     if bnp_problem:
         extra = f"append 降級：runner 回報 BET_NOT_PLACED，但{bnp_problem}，改標 BET_UNCONFIRMED（下注未確認，不等於未下注）。"
         row["status"] = st = "BET_UNCONFIRMED"
@@ -282,9 +265,10 @@ def finalize(row, warnings, downgraded, other_downgrades):
                         f"bet_record_seen={row['bet_record_seen']!r}、betid={row.get('betid')!r}），可能已下注；"
                         f"重跑前先查遊戲內投注紀錄／後台，不要直接重跑")
     if st == "LOAD_FAIL":
-        c = _contradiction(row, True)
-        if c:
-            warnings.append(f"{where}：LOAD_FAIL 但{c}，可能已下注；重跑前先查遊戲內投注紀錄／後台，不要直接重跑")
+        pr = rerun_problem(row, st, True)
+        if pr:
+            warnings.append(f"{where}：LOAD_FAIL 不符「沒下注」（欄位 {pr[0]}：{pr[2]}），可能已下注；"
+                            f"make_batch 不會自動重跑它，重跑前先查遊戲內投注紀錄／後台")
     win = row["win"]
     if win is not None and row["bet"] is not None:
         row["win_equals_bet"] = abs(win - row["bet"]) <= EQ_TOL

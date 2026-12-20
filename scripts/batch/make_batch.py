@@ -17,16 +17,16 @@
                                                                     → 不自動重跑，逐 status 與原因印出清單與排除數
   pending     完全沒有該款的列                                      → 排進待跑（排在 rerun 前面）
 重跑會再下一次注，所以白名單只放「有明確定義、確定沒下注」的 status（見 RERUN_SAFE_STATUSES），且每一列都要有證據：
-  BET_NOT_PLACED  bet_debited is False 且 bet_record_seen is False（任一欄 null／缺／true 都不行）且 betid 為空；
-                  run-meta schema_version 不是 2（舊資料，舊語意不保證兩欄皆有觀測）→ 一律不自動重跑
-  LOAD_FAIL       bet_debited、bet_record_seen 都不是 true，且 betid 為空（不用 delta 判斷）
-  兩者另外都要：rec_count_after 沒有大於 rec_count_before、immediate_bal 沒有顯示已扣（≈ before_bal − bet，容差 0.01）。
+  判準只有一個述詞：scripts/batch/_rerun.py 的 rerun_problem（append_batch 共用同一個）。欄位與「沒下注值」見該檔檔頭：
+  bet_debited／bet_record_seen（BET_NOT_PLACED 須皆 false，LOAD_FAIL 允許 false／null）、betid 須空、rec_count 不得增加、
+  immediate_bal 不得比 before_bal 低、BET_NOT_PLACED 的 before／after 須相等、LOAD_FAIL 有 spin_time 不重跑（都不看 delta）。
+  run-meta schema_version 不是 2（舊資料）→ BET_NOT_PLACED 一律不自動重跑。
 適用範圍：電子、一款一輪、有餘額可驗；真人、捕魚等以遊戲內／平台紀錄為閘門的型態不適用。
 重試上限：同一款白名單列達 2 筆（原跑＋1 次重試）就不再自動重跑，歸「不自動重跑」並列清單，由人決定。
 任何一列落在白名單之外，整款就不自動重跑——可能已扣錢，重跑＝重複下注，要由人看過再決定。
 run-meta.json 預設讀 --results 所在目錄，可用 --report-dir 指定；找不到會印出找的是哪個路徑，並視同舊資料。
-上一批的保護：每次寫出批次腳本時，另寫 sidecar（<out>.listidx.json，記本批 list_idx）。下次執行若 sidecar 裡有款在結果檔完全沒有列
-（批次回傳遺失、或 append 被拒收——那些款可能已下注），停下（退出 2）並列出款號；要先 append 或查遊戲內紀錄補列，
+上一批的保護：每次寫出批次腳本時，另寫 sidecar（<results>.make_batch.json，綁結果檔；記本批 list_idx 與當時結果檔最大 idx）。
+下次執行若 sidecar 裡有款在結果檔沒有 idx 更大的新列（批次回傳遺失、或 append 被拒收——那些款可能已下注；含重試批），停下（退出 2）並列出款號；要先 append 或查遊戲內紀錄補列，
 確認後才能用 --ack-missing-batch 放行（會印出放行的款號）。--out 不得與 --template／--list／--results 同一路徑。
 
 資料不完整時一律拒絕（不猜）：結果檔有壞行、或有列缺整數 list_idx（無法歸屬，可能讓已下注的款被當成沒跑）、
@@ -41,6 +41,8 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", ".claude", "skills", "qa-report"))
+sys.path.insert(0, HERE)
+from _rerun import RERUN_SAFE_STATUSES, rerun_problem  # noqa: E402
 from report_common import CLEAN_PASS, CONDITIONAL_PASS, classify_status, lkey, load_game_list, load_jsonl_ex  # noqa: E402
 
 # 「確定沒下注」的 status 白名單（正面列舉；不在此表的一律不自動重跑）。
@@ -51,53 +53,15 @@ from report_common import CLEAN_PASS, CONDITIONAL_PASS, classify_status, lkey, l
 #       可能已扣錢或狀態不明；
 #   BLOCKED／LAUNCH_BLOCKED／BLOCKED_VENDOR／FAIL 等      文件沒有「確定未進場」的定義，歷史上有被拿來裝多種情況；
 #   DRY_RUN／LAUNCH_OK／SKIPPED_BET_LIMIT／ABORT_*        不是失敗重試的對象（本來就沒打算下注或已判定不可跑）。
-RERUN_SAFE_STATUSES = frozenset({"LOAD_FAIL", "BET_NOT_PLACED"})
 
 
 REPEAT_CAP = 2     # 同款白名單列達此數（原跑＋1 次重試）就不再自動重跑
 
 
-def _empty_betid(b):
-    return b is None or b == [] or b == "" or (isinstance(b, list) and all(x in (None, "") for x in b))
-
-
-def _num(x):
-    return float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else None
-
-
-def _contradiction(row):
-    """與「確定沒下注」矛盾的其他觀測：遊戲內紀錄筆數增加、結算前餘額已顯示扣款。回傳原因或 None。不使用 delta。"""
-    rb, ra = _num(row.get("rec_count_before")), _num(row.get("rec_count_after"))
-    if rb is not None and ra is not None and ra > rb:
-        return f"遊戲內紀錄筆數增加（{rb:g}→{ra:g}）"
-    imm, bef, bet = _num(row.get("immediate_bal")), _num(row.get("before_bal")), _num(row.get("bet"))
-    if None not in (imm, bef, bet) and abs(imm - (bef - bet)) <= 0.01:
-        return "immediate_bal 顯示已扣款（≈ before_bal − bet）"
-    return None
-
-
 def rerun_evidence_problem(row, schema2):
-    """白名單 status 的這一列證據是否相符。回傳 None＝相符（可重跑）；否則回傳不符原因（給人看）。"""
-    st = row.get("status")
-    st = st.strip() if isinstance(st, str) else st
-    deb, rec = row.get("bet_debited"), row.get("bet_record_seen")
-    if st == "BET_NOT_PLACED":
-        if not schema2:
-            return "舊資料（run-meta 的 schema_version 不是 2 或缺）BET_NOT_PLACED 不保證兩欄皆有觀測"
-        if not (deb is False and rec is False):
-            return f"證據不符：BET_NOT_PLACED 須 bet_debited 與 bet_record_seen 皆 false（現為 {deb!r}／{rec!r}）"
-        if not _empty_betid(row.get("betid")):
-            return "證據不符：BET_NOT_PLACED 但有注單號"
-        c = _contradiction(row)
-        return f"證據不符：BET_NOT_PLACED 但{c}" if c else None
-    if st == "LOAD_FAIL":
-        if deb is True or rec is True:
-            return f"證據不符：LOAD_FAIL 但有下注成立證據（bet_debited={deb!r}、bet_record_seen={rec!r}）"
-        if not _empty_betid(row.get("betid")):
-            return "證據不符：LOAD_FAIL 但有注單號"
-        c = _contradiction(row)
-        return f"證據不符：LOAD_FAIL 但{c}" if c else None
-    return "status 不在白名單"
+    """白名單 status 的這一列證據是否相符（唯一述詞在 _rerun.py）。回傳 None＝可重跑；否則回傳給人看的原因。"""
+    pr = rerun_problem(row, row.get("status"), schema2)
+    return None if pr is None else f"證據不符：{pr[2]}" if pr[0] not in ("status", "run-meta") else pr[2]
 
 
 def read_results(path, games=None):
@@ -237,22 +201,28 @@ def main(argv=None):
         print(f"結果檔不存在（{a.results}），視為第一批")
     report_dir = a.report_dir or os.path.dirname(os.path.abspath(a.results))
     schema2, meta_why = read_schema2(report_dir)
-    sidecar = a.out + ".listidx.json"
+    sidecar = a.results + ".make_batch.json"      # 綁結果檔（同一份結果檔不論 --out 換不換名都會觸發）
     if os.path.exists(sidecar):
         try:
             with open(sidecar, encoding="utf-8") as f:
-                prev_batch = [lkey(x) for x in json.load(f)]
+                sc = json.load(f)
+            prev_batch = [lkey(x) for x in sc["list_idx"]]
+            max_idx = sc["max_idx"]
+            assert isinstance(max_idx, int) and not isinstance(max_idx, bool)
         except Exception as e:  # noqa: BLE001
-            print(f"上一批的 sidecar {sidecar} 無法解析（{e}）；無法確認上一批款是否已併入結果檔，先修復或刪除它（確認過再刪）。", file=sys.stderr)
+            print(f"上一批的 sidecar {sidecar} 無法解析（{type(e).__name__}）；無法確認上一批款是否已併入結果檔，先修復或刪除它（確認過再刪）。", file=sys.stderr)
             return 2
-        missing = sorted(k for k in prev_batch if k is not None and not results.get(k))
+        def has_new_row(k):
+            return any(isinstance(r.get("idx"), int) and not isinstance(r.get("idx"), bool) and r["idx"] > max_idx
+                       for r in results.get(k, []))
+        missing = sorted(k for k in prev_batch if k is not None and not has_new_row(k))
         if missing:
             if not a.ack_missing_batch:
-                print(f"上一批腳本的款在結果檔完全沒有列：list_idx {missing}。批次回傳可能遺失，或 append 被拒收——"
+                print(f"上一批腳本的款在結果檔沒有新列（idx > {max_idx}）：list_idx {missing}。批次回傳可能遺失，或 append 被拒收——"
                       f"這些款可能已下注，直接往下做會把它們當成待跑而重複下注。先到遊戲內投注紀錄（或後台）確認並用 append_batch 補列；"
                       f"確認都沒下注後，加 --ack-missing-batch 放行。沒有寫出任何檔。", file=sys.stderr)
                 return 2
-            print(f"🔴 已用 --ack-missing-batch 放行：上一批的 list_idx {missing} 結果檔仍沒有列（請確認過它們沒下注）")
+            print(f"🔴 已用 --ack-missing-batch 放行：上一批的 list_idx {missing} 結果檔仍沒有新列（請確認過它們沒下注）")
     p = plan(games, results, a.count, schema2)
     todo = p["todo"]
     nb = {k: len(v) for k, v in p["buckets"].items()}
@@ -288,7 +258,9 @@ def main(argv=None):
     with open(a.out, "w", encoding="utf-8") as f:
         f.write(tpl.replace(a.placeholder, codes))
     with open(sidecar, "w", encoding="utf-8") as f:
-        json.dump([lkey(g["idx"]) for g in todo], f)
+        json.dump({"max_idx": max([r["idx"] for rs in results.values() for r in rs
+                                   if isinstance(r.get("idx"), int) and not isinstance(r.get("idx"), bool)], default=0),
+                   "list_idx": [lkey(g["idx"]) for g in todo]}, f)
     print(f"本批 {len(todo)} 款：list_idx {[lkey(g['idx']) for g in todo]}"
           + (f"（其中重跑 {len(rr)} 款：{rr}）" if rr else ""))
     print(f"本批後剩餘可自動執行 {p['queue_len'] - len(todo)} 款")

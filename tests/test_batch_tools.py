@@ -700,7 +700,8 @@ class SecondReviewAppend(Base):
 
     def test_load_fail_with_record_up_or_immediate_debit_warns(self):
         base = dict(status="LOAD_FAIL", bet_debited=None, bet_record_seen=None, before_bal=1000.0, after_bal=None,
-                    immediate_bal=None, bet=10.0, win=None, rec_count_before=3, rec_count_after=3)
+                    immediate_bal=None, bet=10.0, win=None, rec_count_before=3, rec_count_after=3,
+                    spin_time=None)
         for label, kw in (("rec 增加", {"rec_count_after": 4}), ("immediate 已扣", {"immediate_bal": 990.0})):
             with self.subTest(label):
                 d = self.mk(meta={"schema_version": 2})
@@ -794,6 +795,104 @@ class SecondReviewAppend(Base):
         self.assertIn("偵測不到", sk)
         self.assertIn("被拒收", sk)
         self.assertIn("--ack-missing-batch", sk)
+
+
+class RerunPredicateTable(Base):
+    """make_batch 與 append_batch 對同一列必須同結論（共用 _rerun.rerun_problem）。
+    每個訊號欄 × {沒下注值、已下注值、null、缺、型別錯} × {LOAD_FAIL、BET_NOT_PLACED}。
+    expected＝(LOAD_FAIL 可重跑?, BET_NOT_PLACED 可重跑?)；None 代表 append 會因型別錯整批拒收（make_batch 仍須不重跑）。"""
+    D = _DROP
+    BASE = {
+        "BET_NOT_PLACED": dict(bet_debited=False, bet_record_seen=False, betid=None, rec_count_before=3, rec_count_after=3,
+                               before_bal=1000.0, after_bal=1000.0, immediate_bal=1000.0, bet=10.0, win=None, spin_time=None),
+        "LOAD_FAIL": dict(bet_debited=None, bet_record_seen=None, betid=None, rec_count_before=3, rec_count_after=3,
+                          before_bal=1000.0, after_bal=None, immediate_bal=None, bet=10.0, win=None, spin_time=None),
+    }
+    # (欄位, 值, LOAD_FAIL 可重跑, BET_NOT_PLACED 可重跑)
+    TABLE = [
+        ("bet_debited", False, True, True), ("bet_debited", True, False, False), ("bet_debited", None, True, False),
+        ("bet_debited", _DROP, True, False), ("bet_debited", "false", False, False),
+        ("bet_record_seen", False, True, True), ("bet_record_seen", True, False, False), ("bet_record_seen", None, True, False),
+        ("bet_record_seen", _DROP, True, False), ("bet_record_seen", "false", False, False),
+        ("betid", None, True, True), ("betid", [], True, True), ("betid", "", True, True), ("betid", _DROP, True, True),
+        ("betid", ["5001"], False, False), ("betid", "5001", False, False), ("betid", 5, False, False),
+        ("rec_count_after", 3, True, True), ("rec_count_after", 2, True, True), ("rec_count_after", 4, False, False),
+        ("rec_count_after", None, True, True), ("rec_count_after", _DROP, True, True), ("rec_count_after", "x", False, False),
+        ("immediate_bal", 1000.0, True, True), ("immediate_bal", 990.0, False, False), ("immediate_bal", 999.995, True, True),
+        ("immediate_bal", None, True, True), ("immediate_bal", _DROP, True, True), ("immediate_bal", "abc", False, False),
+        ("after_bal", 1000.0, True, True), ("after_bal", 990.0, True, False), ("after_bal", 1010.0, True, False),
+        ("after_bal", None, True, True), ("after_bal", _DROP, True, True), ("after_bal", "abc", False, False),
+        ("spin_time", None, True, True), ("spin_time", "", True, True), ("spin_time", "  ", True, True),
+        ("spin_time", _DROP, True, True), ("spin_time", "2026-01-01 00:00:01", False, True),
+    ]
+
+    def row_for(self, status, field, val):
+        r = dict(self.BASE[status])
+        if val is _DROP:
+            r.pop(field, None)
+        else:
+            r[field] = val
+        r["status"] = status
+        return r
+
+    def make_says(self, row):
+        m = load_make()
+        return m.classify_game([row], True)[0] == "rerun"
+
+    def append_says(self, row):
+        """回傳 True／False／None（None＝append 整批拒收）。可重跑＝狀態維持、且沒有「不符」警告。"""
+        d = self.mk(meta={"schema_version": 2})
+        kw = dict(row)
+        for k in ("bet_debited", "bet_record_seen", "spin_time", "before_bal", "after_bal", "bet", "win", "betid"):
+            kw.setdefault(k, _DROP)              # res() 會替缺的鍵補預設值；這裡要真的「缺」
+        r = d.append([res(1, **kw)])
+        if r.returncode == 2:
+            return None
+        st = d.rows()[0]["status"]
+        if row["status"] == "BET_NOT_PLACED":
+            return st == "BET_NOT_PLACED"
+        self.assertEqual(st, "LOAD_FAIL")
+        return "不符「沒下注」" not in r.stdout
+
+    def test_table_both_tools_agree_and_match_expected(self):
+        for field, val, exp_lf, exp_bnp in self.TABLE:
+            for status, exp in (("LOAD_FAIL", exp_lf), ("BET_NOT_PLACED", exp_bnp)):
+                with self.subTest(status=status, field=field, val=val):
+                    row = self.row_for(status, field, val)
+                    mk = self.make_says(row)
+                    self.assertEqual(mk, exp, "make_batch")
+                    ap = self.append_says(row)
+                    if ap is None:                       # 型別錯被 append 整批拒收：make_batch 必須同為不重跑
+                        self.assertFalse(mk)
+                    else:
+                        self.assertEqual(ap, mk, "append 與 make_batch 結論不同")
+
+    def test_table_baselines_are_rerunnable_and_each_field_can_turn_it_red(self):
+        for status in ("LOAD_FAIL", "BET_NOT_PLACED"):
+            self.assertTrue(self.make_says(self.row_for(status, "bet", 10.0)), status)    # 基底本身可重跑（正對照）
+        reds = {(f, st) for f, v, lf, bnp in self.TABLE for st, ok in (("LOAD_FAIL", lf), ("BET_NOT_PLACED", bnp)) if not ok}
+        for f in ("bet_debited", "bet_record_seen", "betid", "rec_count_after", "immediate_bal", "after_bal", "spin_time"):
+            self.assertTrue(any(x[0] == f for x in reds), f"{f} 沒有任何會變紅的樣本")
+
+    def test_immediate_below_before_does_not_depend_on_bet(self):
+        for bet in (0.0, None, 10.0):
+            row = self.row_for("LOAD_FAIL", "immediate_bal", 1000.0)       # 餘額沒動：bet 是 0／null 都不得讀成已扣
+            row["bet"] = bet
+            self.assertTrue(self.make_says(row), bet)
+        row = self.row_for("LOAD_FAIL", "immediate_bal", 995.0)
+        row["bet"] = None
+        self.assertFalse(self.make_says(row))                                # 低於 before 即已扣，不管注額
+
+    def test_immediate_without_before_is_unknown(self):
+        for status in ("LOAD_FAIL", "BET_NOT_PLACED"):
+            row = self.row_for(status, "before_bal", None)
+            row["immediate_bal"] = 1000.0
+            self.assertFalse(self.make_says(row), status)
+
+    def test_load_fail_ignores_balance_difference(self):
+        row = self.row_for("LOAD_FAIL", "before_bal", 1000.0)
+        row.update(after_bal=900.0, delta=-100.0)
+        self.assertTrue(self.make_says(row))
 
 
 class RunMeta(Base):
@@ -1168,6 +1267,28 @@ class MakeBatch(Base):
         r = self.make(d, "-n", "2")
         self.assertEqual(r.returncode, 2)
         self.assertIn("[2]", r.stderr)
+
+    # ---- 送審前收斂 1：重試批被拒收／遺失（款已有舊列）也要擋；sidecar 綁結果檔不綁 --out ----
+    def test_rerun_batch_not_appended_stops_next_make(self):
+        d = self.setup_make([{"idx": 1, "list_idx": 1, "status": "LOAD_FAIL"}], n_games=1, meta={"schema_version": 2})
+        r = self.make(d)
+        self.assertEqual([c[2] for c in self.codes()], [1])                 # 排它重試
+        r = self.make(d)                                                    # 沒 append 就再跑
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("[1]", r.stderr)
+        self.assertEqual(self.make(d, "--ack-missing-batch").returncode, 0)
+        with open(d.games, "a") as f:                                       # 對照：append 了新列（idx 更大）就放行
+            f.write(json.dumps({"idx": 2, "list_idx": 1, "status": "LOAD_FAIL"}) + "\n")
+        r = self.make(d)
+        self.assertEqual(r.returncode, 0, r.stderr)                         # 此時該款到上限 → ALL_DONE，不被擋
+
+    def test_sidecar_binds_to_results_not_out_name(self):
+        d = self.setup_make(None, n_games=4)
+        self.assertEqual(self.make(d, "-n", "2").returncode, 0)
+        other = os.path.join(d.rd, "batch2.js")
+        r = run(MAKE, "--list", self.glist, "--results", d.games, "--template", self.tpl, "--out", other, "-n", "2")
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertFalse(os.path.exists(other))
 
     # ---- S5／S6／S8 ----
     def test_out_must_not_alias_inputs(self):
