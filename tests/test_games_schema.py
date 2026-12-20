@@ -397,10 +397,11 @@ class ValidatorChecks(Base):
         self.assertRed(self.v([nrow(1), nrow(2, before_bal="")]), "null_vs_zero")
         self.assertRed(self.v([nrow(1), nrow(2, delta="-10")]), "null_vs_zero")     # 字串數字
         self.assertRed(self.v([nrow(1), nrow(2, win=True)]), "null_vs_zero")
-        z = self.v([nrow(1), nrow(2, bet=0.0)])
+        # D2a：fixture 的餘額須與注額算術一致（否則新增的 arith_settle 提醒會多算一個警告），故同步補 after_bal／delta
+        z = self.v([nrow(1), nrow(2, bet=0.0, after_bal=980.0, delta=0.0)])
         self.assertClean(z)
         self.assertEqual(z["warning_count"], 1)                                      # 0 只警告
-        self.assertEqual(self.v([nrow(1), nrow(2, before_bal=0)])["warning_count"], 1)
+        self.assertEqual(self.v([nrow(1), nrow(2, before_bal=0, after_bal=-10.0)])["warning_count"], 1)
         # 必綠：delta=0／win=0 是合法值（保本、輸局），不得警告
         ok = self.v([nrow(1), nrow(2, delta=0.0, win=0.0, status="PASS_PARTIAL")])
         self.assertClean(ok)

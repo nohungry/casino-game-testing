@@ -29,6 +29,9 @@ description: 把一次 run 的測試結果產成「QA Manager 視角」的單檔
    - 關鍵數字（總款數 / 乾淨通過 / 附條件通過 / 異常款 / 餘額鏈斷點 / 截圖數 / 淨 delta）—— 以腳本輸出為準。
    - 資料品質提醒（例：此 run 無 `spin_time`/`win` → 明細表該兩欄空白屬正常）。
    - 🔴 腳本輸出 JSON 的 `pass` **只算乾淨通過**；另有 `conditional_pass`、`fail`、`unknown`、`all_green`、`bad_lines`。`all_green` 為 false（附條件通過／非通過／未知／壞行任一不為 0，或 games.jsonl 驗證器（new 規則）有錯、覆蓋不足、有 idx 非整數的列；JSON 另有 `coverage`、`coverage_reasons`）時不得回報成全綠；敘述若與判定矛盾（非全綠卻寫全綠、或寫「無假 PASS」），報告頂端會亮紅警示；未知狀態與壞行報告內會亮紅。
+   - 🔴 **黃色提醒框**（驗證器的提醒類檢查）：結算算式對不上（`arith_settle`）、點下注後餘額與「下注前 − 注額」不符（`immediate_debit`）、疑似新資料漏標 `schema_version`（`schema_version_hint`）。這些**只提醒、不改狀態、不擋 `all_green`**；有出現就在回報中列出 idx 請人對照截圖，不要因為它是黃色就略過。容差 0.01，規格見 `docs/games-jsonl-schema.md`。已知盲區：0901 版 append 回填的列（`win` 有值卻無 `est_win`／`win_is_estimate`）無法辨識，可能被計為「畫面讀到」、`arith_settle` 對其恆通過，見規格文件。
+   - 🔴 **中獎與推估的呈現**：報告摘要有「N 款中獎值為推估（待後台對帳）」（只統計、不影響全綠）；「中獎」分「畫面讀到」與「依餘額推定」兩類，推定列在明細附依據句（結算後 > 下注前 − 注額，可能受前一款派彩晚入帳影響）；只對通過類列推定（下注沒成立的列餘額沒動，不等式恆成立，不能算中獎）。回報時不要把推定說成「觀察到中獎」。JSON 另有 `wins_observed`、`wins_inferred`、`est_win_games`、`list_idx_bad`（`wins`＝兩類合計，保留給舊讀者）。
+   - 🔴 **清單編號有誤（`list_idx_bad`）時報告不顯示「款數/清單款數」分母**，並加註「清單編號有誤，分母不可信」。
    - 若有非乾淨通過款或餘額鏈斷點，**特別點出**，並說明已在報告 verdict／建議中標示。🔴 餘額鏈斷點**只標出、不擋全綠**（`all_green` 不看斷點）；它只能佐證金額相接，查驗靠逐款明細表。
 
 ## 產出內容
@@ -39,6 +42,8 @@ description: 把一次 run 的測試結果產成「QA Manager 視角」的單檔
 - `alerts`（字串 list，可含簡單 HTML）：**兩版無條件渲染**的警示框（完整版接在「測試結論」裁決段內、精簡版接在核對結論之後、明細表之前）。發現的問題一律放這裡，不要只寫進 `verdict.paragraphs[1:]`（精簡版只取首段，會漏掉）。
 - `defects`（list，缺席則整節不輸出）：缺陷登記表，每項 `id`、`sev`（`P1`／`P2`／`P3`，其他值原樣顯示並標紅，不會被靜默改成 P3）、`side`（歸屬側）、`title`、`scope`、`status`；完整版另有逐項卡片欄 `observed`／`repro`／`evidence`／`control`／`excluded`／`note`；精簡版只出彙總表。`defects_note`＝缺陷節的說明段。
 - 餘額鏈斷點（相鄰兩列的前款 `after_bal` 與後款 `before_bal` 不相接）：比對往前帶**錨點**（最後一個有數值的 `after_bal`，只用 `after_bal`），中間 `after_bal` 非數的列不會被靜默跳過；報告同時給 `anchor_idx` 與跨越列數，說明斷點歸屬位置的模糊範圍。
+- **HTML 白名單**：writer 的十個敘述欄位（`alerts`、`defects_note`、`defects` 的 `observed`／`repro`／`evidence`／`control`／`excluded`／`note`、`verdict.paragraphs`、`method.pass_def`、`method.flow[].d`、`summary.manual_confirms[].text`、`summary.win_note`、`evidence_note`、`recommendations[].body`）在產生器載入輸入時統一處理：先全部跳脫，只還原**無屬性**的 `<b>`、`<code>`、`<i>`、`<br>`。其他標籤與屬性（`<script>`、`<img onerror=…>`、`<a href=…>`、`<br/>`、`<strong>`）會變成可見文字，不會生效。需要強調請只用這四種。這十欄若給了非字串（數字、list、dict），一律先轉成文字再跳脫（stderr 會警告欄位名）；既有 HTML entity（如 `&nbsp;`）也會被跳脫而以字面顯示。PASS 判準摘要（方法節一段、精簡版一行）與中獎分類句（畫面讀到 X／依餘額推定 Y）由產生器固定顯示，`pass_def`、`verdict.paragraphs`、`win_note` 都無法取代，writer 文字只接在後面或另列。
+- **判準摘要內嵌**：完整版方法節固定段、精簡版結論下固定行直接寫出電子遊戲的通過判準（預設結論段不含判準；下注成立證據二擇一、結算讀兩次一致、`after == before − bet + win`、推估款金額待後台對帳；真人／捕魚以遊戲內或平台紀錄為閘門），不再引用 repo 內部路徑。writer 自寫 `pass_def` 時同樣不要引用 repo 內部檔案路徑。
 - **敘述與判定矛盾警示（N3）**：產生器掃 input 的所有字串，`all_green` 為 false 卻寫了未被否定的「全綠」、或出現「無假 PASS」，報告頂端亮紅警示（不改 `all_green`）。這是字串規則，有漏報與誤報（否定寫法、同義說法未涵蓋），**不能當作敘述已審過的證據**；寫敘述時自己避免這些說法。
 
 ## 鐵則
