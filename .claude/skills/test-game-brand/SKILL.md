@@ -67,6 +67,7 @@ description: 批次測試第三方電子遊戲平台的某個品牌。三個 mod
 - 對每批，用 **Agent 工具 spawn `game-batch-runner`**（subagent_type: `game-batch-runner`），prompt 帶入：完整 `brand_params`、`lobby_url`、該批 `games`、`report_dir` 絕對路徑、`flags`、**`expected_start_balance`**（上一批回報的結束餘額；首批＝canary 後餘額）——runner 開批第一款讀到的 before 若明顯偏離（>1 個注額），note 記「疑前批晚結算入帳/錢包同步」供對帳留意，不擋跑。
 - `batch.parallel_batches==1`（預設）：**一批跑完再下一批**（共用同一個瀏覽器分頁，不能並行搶滑鼠/座標）。>1 時才考慮多分頁並行（目前保守，先序列）。
 - 每個 batch-runner 自己 append `games.jsonl`；你收集它的回報。
+- 🔴 **臨時批次腳本開跑前先跑缺陷檢查器**：為某家供應商臨時寫（或改寫）瀏覽器批次腳本時，每次重寫後、開跑前先 `python3 scripts/known_defects_check.py <腳本>`（下注用的腳本走預設 `--profile run`）；**退出碼非 0 不得開跑**——1＝有規則 FAIL，修腳本；3＝規則全部 NOT_EVALUATED（沒有任何可評估的程式碼形狀，不是通過），要先說明為什麼沒評估到。規則只認特定拼法，PASS 不保證沒有缺陷，見 `docs/known-defects-check.md`。腳本必須回傳的欄位與流程骨架見 `docs/batch-script-skeleton.md`，結果用 `scripts/batch/append_batch.py` 併入 games.jsonl。
 
 ### 6.5 收尾重試一輪（LOAD_FAIL / STUCK）
 - 全批跑完後，收集 status 為 `LOAD_FAIL` / `STUCK_RECOVERED`（未完成驗證）的款，**重試一次**（款數少編排層自跑、多就再派一小批）。
