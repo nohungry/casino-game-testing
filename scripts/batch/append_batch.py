@@ -14,12 +14,25 @@
   2. idx＝結果檔既有最大 idx ＋ 1（不是行數＋1），本批依序遞增；list_idx（清單序）每款必填，缺則報錯。
   3. 下注成立證據：bet_debited、bet_record_seen 一律寫入（runner 沒回傳 → null）；不由 betid 或其他欄位推證據。
      status 為 PASS 但兩證據都不是 true → 降級為 BET_UNCONFIRMED，並印出款數與清單（降級要大聲）。
+     status 為 BET_NOT_PLACED 但沒有「兩欄皆 false」（含 null／缺／有 true）→ 降級為 BET_UNCONFIRMED（大聲）。
+     乾淨 PASS 缺 before_bal／after_bal／bet 任一 → 降級為 BAL_UNREADABLE（大聲；不得靠缺值寫成通過）。
+     非通過類卻有 true 證據或注單號 → 大聲警告（可能已下注，重跑前先查遊戲內紀錄），不改狀態。
   4. win 只放觀測值：讀不到 → win=null、win_equals_bet=null，est_win＝after − before + bet（通過類才算；報告會標「推估」）。
   5. 不壓狀態：status 原樣寫入；不在分級表內的未知狀態原樣保留並警告。
   6. 晚入帳校正：本批第一款（或本批內相鄰款）的起手餘額與上一款的結算後餘額差 > 0.001，且兩款都是 PASS →
      只改上一款的 after_bal／delta；上一款的 win 是觀測值就不動，win 為 null 時改 est_win；不另存原值。
      順序：降級在前、校正在後（被降級的款不再參與校正）。
-  7. 寫檔用暫存檔＋rename（校正會改寫既有最後一列，半途失敗不得留下半份檔）。
+     保護：下一款起手餘額 ≤0 或讀不到（常是還沒載入）→ 不校正並警告；差額為負（少錢方向）仍校正，但印 🔴 紅字；
+     校正到既有最後一列（跨批界）另列一行標明。
+     🔴 已知風險：少錢也會被當成上一款輸局（after_bal 被改低、est_win 被吸收）。win 為觀測值時驗證器 arith_settle 會黃色提醒；
+     win 為 null 時差額由 est_win 吸收、arith_settle 恆略過，只能靠後台對帳發現。
+  7. 重試列：同款（list_idx）已有列時，本列即重試。上一次是非通過類且本列不是乾淨 PASS → 寫 retest_of（指向該款上一次的 idx），
+     status 照觀測寫、不改。乾淨 PASS 的重試列不寫 retest_of（schema 規定帶 retest_of 的列不得是乾淨 PASS；同款取 idx 最大一列），
+     並印出說明。上一次已是通過類 → 不寫 retest_of、警告。
+  8. 防線（整批拒收、退出 2、不寫任何東西）：rounds 或 round 存在且不是 1（本工具一輪一列，多輪請每輪回傳一列，
+     並各自給 round 以外的方式區分；見 docs/batch-script-skeleton.md）；新列與既有同款列 spin_time 相同或 betid 有交集（重複 append）；
+     既有列 idx 不是整數（含缺）。runner 有回傳而命令列沒給的 gid、game_type 原樣保留；命令列給了則以命令列為準。
+  9. 寫檔用暫存檔＋rename（校正會改寫既有最後一列，半途失敗不得留下半份檔）。
 退出碼：0 成功；2 輸入或前置條件錯誤（沒寫任何東西）。
 """
 import argparse
@@ -31,7 +44,8 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", ".claude", "skills", "qa-report"))
-from report_common import UNKNOWN, classify_status, is_passing_family, lkey, load_jsonl_ex  # noqa: E402
+from report_common import (CLEAN_PASS, RETEST_STATUSES, UNKNOWN, classify_status, is_passing_family, lkey,  # noqa: E402
+                           load_jsonl_ex)
 
 SCHEMA_VERSION = 2
 LATE_TOL = 0.001          # 晚入帳校正的差額門檻（沿用舊工具）
@@ -42,7 +56,7 @@ CONSUMED = {
     "idx", "id", "list_idx", "code", "status", "note", "name", "game_name", "list_name",
     "before_bal", "immediate_bal", "after_bal", "bet", "win", "delta", "est_win", "win_equals_bet",
     "bet_debited", "bet_record_seen", "rec_count_before", "rec_count_after", "betid", "spin_time",
-    "nth", "rounds", "round", "gid", "game_type",
+    "nth", "rounds", "round", "gid", "game_type", "retest_of",
 }
 
 
@@ -51,6 +65,17 @@ _AMOUNT_RE = re.compile(r"^\s*([+-])?\s*[^\d+\-.]*\s*(\d[\d,]*(?:\.\d+)?|\.\d+)\
 
 class BatchError(Exception):
     pass
+
+
+def _empty_betid(b):
+    return b is None or b == "" or (isinstance(b, list) and all(x in (None, "") for x in b))
+
+
+def _betid_set(b):
+    if b is None:
+        return set()
+    xs = b if isinstance(b, list) else [b]
+    return {str(x).strip() for x in xs if x not in (None, "") and str(x).strip()}
 
 
 def to_num(x, field, where):
@@ -130,6 +155,13 @@ def build_row(r, i, idx, gid_prefix, game_type, warnings):
     if k is None:
         raise BatchError(f"{where}：缺整數 list_idx（清單序，必填；runner 要把清單項的 idx 回傳成 list_idx）")
     where = f"第 {i + 1} 項(list_idx={k})"
+    for rk in ("rounds", "round"):
+        v = r.get(rk)
+        if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or v != 1):
+            raise BatchError(f"{where}：{rk}={v!r}。本工具一輪一列（一款一輪、一輪回傳一列），不收多輪合併列；"
+                             f"整批不寫入。多輪請拆成每輪一個物件（或一款只跑一輪）。")
+    if r.get("retest_of") is not None:
+        warnings.append(f"{where}：runner 回傳了 retest_of，已忽略（由本工具依同款上一次的 idx 決定）")
     status = r.get("status")
     if not isinstance(status, str) or not status.strip():
         raise BatchError(f"{where}：缺 status")
@@ -158,8 +190,12 @@ def build_row(r, i, idx, gid_prefix, game_type, warnings):
     }
     if gid_prefix and r.get("code") is not None:
         row["gid"] = f"{gid_prefix}{r['code']}"
+    elif r.get("gid") is not None:
+        row["gid"] = r["gid"]
     if game_type:
         row["game_type"] = game_type
+    elif r.get("game_type") is not None:
+        row["game_type"] = r["game_type"]
     if r.get("list_name") and r.get("list_name") != row["name"]:
         row["lobby_name"] = r["list_name"]
     row.update({"before_bal": before, "immediate_bal": imm, "after_bal": after, "delta": delta,
@@ -177,7 +213,7 @@ def build_row(r, i, idx, gid_prefix, game_type, warnings):
     return row
 
 
-def finalize(row, warnings, downgraded):
+def finalize(row, warnings, downgraded, other_downgrades):
     """降級、win／est_win／win_equals_bet、rounds、note。"""
     where = f"list_idx={row['list_idx']}"
     st = row["status"]
@@ -185,16 +221,33 @@ def finalize(row, warnings, downgraded):
         warnings.append(f"{where}：未知 status {st!r}（不在分級表內），原樣保留；報告會亮紅")
     ev = (row["bet_debited"] is True) or (row["bet_record_seen"] is True)
     extra = ""
-    if st == "PASS" and not ev:
+    if st == "BET_NOT_PLACED" and not (row["bet_debited"] is False and row["bet_record_seen"] is False):
+        extra = (f"append 降級：runner 回報 BET_NOT_PLACED，但 bet_debited={row['bet_debited']!r}、"
+                 f"bet_record_seen={row['bet_record_seen']!r}，不是「兩欄皆 false」的正面證據沒下注，改標 BET_UNCONFIRMED"
+                 f"（下注未確認，不等於未下注）。")
+        row["status"] = st = "BET_UNCONFIRMED"
+        other_downgrades.append(f"list_idx {row['list_idx']}：BET_NOT_PLACED → BET_UNCONFIRMED（兩證據欄不是皆 false）")
+    elif st == "PASS" and not ev:
         extra = (f"append 降級：runner 回報 PASS，但 bet_debited={row['bet_debited']!r}、"
                  f"bet_record_seen={row['bet_record_seen']!r}，兩項下注成立證據都沒有觀測到 true，"
                  f"依判準不得 PASS，改標 BET_UNCONFIRMED（下注未確認，不等於未下注）。")
         row["status"] = st = "BET_UNCONFIRMED"
         downgraded.append(row["list_idx"])
-    elif is_passing_family(st) and not ev:
+    elif st == "PASS":
+        miss = [f for f in ("before_bal", "after_bal", "bet") if row[f] is None]
+        if miss:
+            extra = (f"append 降級：runner 回報 PASS，但 {'、'.join(miss)} 沒有觀測值，無法驗算 after = before − bet + win，"
+                     f"依判準不得 PASS，改標 BAL_UNREADABLE。")
+            row["status"] = st = "BAL_UNREADABLE"
+            other_downgrades.append(f"list_idx {row['list_idx']}：PASS → BAL_UNREADABLE（缺 {'、'.join(miss)}）")
+    if is_passing_family(st) and not ev:
         warnings.append(f"{where}：通過類 status {st} 兩項下注成立證據都不是 true（本工具只降級 PASS，不改其他狀態；"
                         f"驗證器在 new profile 會報錯）")
     passing = is_passing_family(st)
+    if not passing and (ev or not _empty_betid(row.get("betid"))):
+        warnings.append(f"{where}：非通過類 status {st} 卻有下注成立證據或注單號（bet_debited={row['bet_debited']!r}、"
+                        f"bet_record_seen={row['bet_record_seen']!r}、betid={row.get('betid')!r}），可能已下注；"
+                        f"重跑前先查遊戲內投注紀錄／後台，不要直接重跑")
     win = row["win"]
     if win is not None and row["bet"] is not None:
         row["win_equals_bet"] = abs(win - row["bet"]) <= EQ_TOL
@@ -216,16 +269,29 @@ def build_note(row):
     parts = [f"下注成立證據：立即扣款={row['bet_debited']}、紀錄多一筆={row['bet_record_seen']}"]
     if row.get("betid"):
         parts.append("注單 " + "、".join(str(b) for b in row["betid"]))
-    parts.append("win 為觀測值" if row["win"] is not None else "win 讀不到，est_win 為推估值")
+    if row["win"] is not None:
+        parts.append("win 為觀測值")
+    elif row.get("est_win") is not None:
+        parts.append("win 讀不到，est_win 為推估值")
+    else:
+        parts.append("win 讀不到，也無法推估")
     return "；".join(parts) + "。"
 
 
 def late_credit_fix(prev, cur, fixes, warnings):
-    """prev／cur 都是 PASS 時，用 cur 的起手餘額校正 prev 的結算後餘額。回傳是否有改。"""
+    """prev／cur 都是 PASS 時，用 cur 的起手餘額校正 prev 的結算後餘額。回傳是否有改。
+    保護：cur 起手餘額讀不到或 ≤0（常是遊戲還沒載入）不校正，否則上一款會被改成 0、推估中獎虛增。"""
     if prev.get("status") != "PASS" or cur.get("status") != "PASS":
         return False
     a, b = prev.get("after_bal"), cur.get("before_bal")
-    if a is None or b is None or abs(a - b) <= LATE_TOL:
+    if a is None:
+        return False
+    if b is None or b <= 0:
+        if b is None or abs(a - b) > LATE_TOL:
+            warnings.append(f"idx={prev['idx']}：下一款（idx={cur.get('idx')}）起手餘額讀不到或 ≤0"
+                            f"（常是遊戲還沒載入），不校正上一款的結算後餘額；若上一款有晚入帳，請以後台對帳確認")
+        return False
+    if abs(a - b) <= LATE_TOL:
         return False
     old = a
     prev["after_bal"] = b
@@ -233,12 +299,54 @@ def late_credit_fix(prev, cur, fixes, warnings):
         prev["delta"] = round(b - prev["before_bal"], 2)
     if prev.get("win") is None and prev.get("bet") is not None and prev.get("delta") is not None:
         prev["est_win"] = round(prev["delta"] + prev["bet"], 2)
+        warnings.append(f"idx={prev['idx']}：win 為 null，校正差額已由 est_win 吸收；驗證器 arith_settle 對 win 為 null／推估列恆略過，"
+                        f"這類校正只能靠後台對帳發現")
     elif prev.get("win") is not None:
-        warnings.append(f"idx={prev['idx']}：win 是觀測值、校正時不動，校正後 after_bal 與 before−bet+win 可能對不上（算術檢查要等報告／驗證器的算術提醒上線，在那之前只能靠後台對帳發現）")
+        warnings.append(f"idx={prev['idx']}：win 是觀測值、校正時不動，校正後 after_bal 與 before−bet+win 可能對不上；"
+                        f"驗證器 arith_settle 會黃色提醒（報告黃色提醒框列 idx），請核對")
     prev["note"] = ((prev.get("note") or "") + " 晚入帳校正：結算後餘額依下一款起手餘額更正（只改 after_bal／delta"
                     + ("／est_win" if prev.get("win") is None else "") + "，不動觀測的 win）。").strip()
     fixes.append((prev["idx"], old, b))
     return True
+
+
+def check_duplicates(existing, new):
+    """新列與既有同款列 spin_time 相同（非 null）或 betid 有交集 → 視為重複 append，拒收。"""
+    by = {}
+    for r in existing:
+        by.setdefault(lkey(r.get("list_idx")), []).append(r)
+    hits = []
+    for row in new:
+        for e in by.get(row["list_idx"], []):
+            st_new, st_old = row.get("spin_time"), e.get("spin_time")
+            same_time = st_new is not None and st_new == st_old
+            shared = _betid_set(row.get("betid")) & _betid_set(e.get("betid"))
+            if same_time or shared:
+                why = "spin_time 相同" if same_time else f"betid 重疊 {sorted(shared)}"
+                hits.append(f"list_idx={row['list_idx']} 與既有 idx={e.get('idx')}（{why}）")
+                break
+    if hits:
+        raise BatchError("疑似重複 append（同一批回傳被併了兩次）：" + "；".join(hits)
+                         + "。重複併入會讓同款多出一列、後台對帳多算；確認是同一批就不要再併，確認不是請檢查 spin_time／betid。")
+
+
+def assign_retest_of(existing, new, warnings, pass_retries):
+    """同款已有列＝重試。上一次非通過類且本列不是乾淨 PASS → retest_of＝上一次的 idx。"""
+    last = {}
+    is_new = {id(r) for r in new}
+    for r in existing + new:
+        k = lkey(r.get("list_idx"))
+        if id(r) in is_new and k in last:
+            prev = last[k]
+            if is_passing_family(prev.get("status")):
+                warnings.append(f"list_idx={k}：同款已有通過類列（idx={prev.get('idx')}）卻又新增一列，不寫 retest_of；請確認是不是重複執行")
+            elif classify_status(r.get("status")) == CLEAN_PASS:
+                pass_retries.append((k, prev.get("idx")))
+            else:
+                r["retest_of"] = prev.get("idx")
+        elif id(r) in is_new and r.get("status") in RETEST_STATUSES:
+            warnings.append(f"list_idx={k}：status {r['status']} 是重測類但找不到同款上一次的列，驗證器會報 retest_of 缺漏")
+        last[k] = r
 
 
 def main(argv=None):
@@ -260,20 +368,27 @@ def main(argv=None):
             if bad:
                 raise BatchError(f"結果檔有 {bad} 行壞資料；不在壞檔上追加（會讓 idx 與校正都不可靠），先修復")
         create_meta = check_meta(a.report_dir, existing)
-        ints = [r["idx"] for r in existing if isinstance(r.get("idx"), int) and not isinstance(r.get("idx"), bool)]
-        base = max(ints) if ints else 0
-        warnings, downgraded, fixes = [], [], []
+        badidx = [(n, r.get("idx")) for n, r in enumerate(existing, 1)
+                  if not isinstance(r.get("idx"), int) or isinstance(r.get("idx"), bool)]
+        if badidx:
+            raise BatchError(f"結果檔有 {len(badidx)} 列的 idx 不是整數（含缺欄；第幾列, 值：{badidx[:5]}）；"
+                             f"idx＝最大值＋1 與晚入帳校正都靠它，先修復再追加")
+        base = max((r["idx"] for r in existing), default=0)
+        warnings, downgraded, other_dg, fixes, pass_retries = [], [], [], [], []
         new = []
         for i, r in enumerate(data):
             row = build_row(r, i, base + i + 1, a.gid_prefix, a.game_type, warnings)
-            finalize(row, warnings, downgraded)
+            finalize(row, warnings, downgraded, other_dg)
             new.append(row)
+        check_duplicates(existing, new)
+        assign_retest_of(existing, new, warnings, pass_retries)
         seen = {}
         for row in new:
             seen[row["list_idx"]] = seen.get(row["list_idx"], 0) + 1
         dup = sorted(k for k, c in seen.items() if c > 1)
         if dup:
-            warnings.append(f"本批內 list_idx 重複：{dup}（同款多列；統計以最後一列為準，若是重測請用 retest_of 另行標記）")
+            warnings.append(f"本批內 list_idx 重複：{dup}（同款多列；後列為前列的重試時 retest_of 由本工具依上一列寫入，"
+                            f"否則統計以 idx 最大一列為準）")
         # 晚入帳校正（降級已完成）：既有最後一列與本批第一款、本批內相鄰款
         seq = ([existing[-1]] if existing else []) + new
         for p, c in zip(seq, seq[1:]):
@@ -310,8 +425,23 @@ def main(argv=None):
     if downgraded:
         print(f"🔴 降級 {len(downgraded)} 款：runner 回報 PASS 但兩項下注成立證據都不是 true → 已改標 BET_UNCONFIRMED；"
               f"list_idx {downgraded}。請檢查批次腳本是否真的有回傳 bet_debited／bet_record_seen。")
+    for line in other_dg:
+        print(f"🔴 降級：{line}")
+    if pass_retries:
+        print(f"重試列 {len(pass_retries)} 款已通過（list_idx, 上一次 idx：{pass_retries}）：乾淨 PASS 不寫 retest_of"
+              f"（schema 規定帶 retest_of 的列不得是乾淨 PASS），同款以 idx 最大一列為準，上一次的失敗列仍保留在檔內")
     if fixes:
-        print(f"晚入帳校正 {len(fixes)} 款（idx, 原 after_bal → 新）：{fixes}")
+        last_idx = existing[-1]["idx"] if existing else None
+        cross = [f for f in fixes if f[0] == last_idx]
+        inside = [f for f in fixes if f[0] != last_idx]
+        if inside:
+            print(f"晚入帳校正 {len(inside)} 款（idx, 原 after_bal → 新）：{inside}")
+        if cross:
+            print(f"晚入帳校正（跨批界：改寫上一批最後一列）{len(cross)} 款（idx, 原 after_bal → 新）：{cross}")
+        less = [f for f in fixes if f[2] < f[1]]
+        if less:
+            print(f"🔴 少錢方向的校正 {len(less)} 款（idx, 原 → 新）：{less}。少錢也被當成上一款輸局（after_bal 被改低），"
+                  f"可能是真的少錢而非晚入帳；驗證器看不出來，請以後台對帳確認。")
     for w in warnings:
         print(f"⚠ {w}")
     return 0
