@@ -434,16 +434,44 @@ class RetestOf(Base):
         self.assertEqual(d.rows()[-1]["status"], "PASS_UNSETTLED")
         self.assertEqual(d.rows()[-1]["retest_of"], 1)
 
-    def test_clean_pass_retry_has_no_retest_of_because_validator_forbids_it(self):
-        """schema 規定帶 retest_of 的列不得是乾淨 PASS；PASS 重試列不帶（同款取 idx 最大），並印出說明。"""
+    def test_clean_pass_retry_becomes_pass_on_retest_with_retest_of(self):
+        """使用者裁示：上一次非通過類、本次觀測為乾淨 PASS → status 改寫 PASS_ON_RETEST＋retest_of，且驗證器 0 錯誤。"""
         d = self.mk(meta={"schema_version": 2})
         d.append([self.lf(1)])
         r = d.append([res(1, spin_time="2026-02-02 00:00:01")])
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertNotIn("retest_of", d.rows()[-1])
-        self.assertIn("重試", r.stdout)
+        row = d.rows()[-1]
+        self.assertEqual((row["status"], row["retest_of"]), ("PASS_ON_RETEST", 1))
+        self.assertEqual(row["rounds"], 1)
+        self.assertIn("PASS_ON_RETEST", r.stdout)
         rc_, rep = d.validate()
-        self.assertEqual(rep["checks"]["retest_of"]["errors"], 0, json.dumps(rep["checks"]["retest_of"], ensure_ascii=False))
+        self.assertEqual(rep["error_count"], 0, json.dumps(rep["checks"], ensure_ascii=False)[:2000])
+        self.assertEqual(rc_, 0)
+
+    def test_retest_without_evidence_is_still_downgraded_not_retest_pass(self):
+        d = self.mk(meta={"schema_version": 2})
+        d.append([self.lf(1)])
+        d.append([res(1, bet_debited=None, bet_record_seen=None, spin_time="2026-02-02 00:00:01")])
+        row = d.rows()[-1]
+        self.assertEqual(row["status"], "BET_UNCONFIRMED")
+        self.assertEqual(row["retest_of"], 1)
+
+    def test_retest_row_est_win_and_late_credit_participation(self):
+        d = self.mk(meta={"schema_version": 2})
+        d.append([self.lf(1)])
+        r = d.append([res(1, win=None, before_bal=990.0, after_bal=1000.0, spin_time="2026-02-02 00:00:01"),
+                      res(2, before_bal=1010.0, after_bal=1000.0)])
+        rows = d.rows()
+        self.assertEqual(rows[1]["status"], "PASS_ON_RETEST")
+        self.assertEqual(rows[1]["after_bal"], 1010.0)             # 重測列作為「上一款」被晚入帳校正
+        self.assertEqual(rows[1]["est_win"], 30.0)                 # 校正後淨 +20、注 10；未校正前是 20
+        self.assertIsNone(rows[1]["win"])
+        d2 = self.mk(meta={"schema_version": 2})
+        d2.append([self.lf(1)])
+        d2.append([res(2, before_bal=1000.0, after_bal=990.0),
+                   res(1, before_bal=1000.0, after_bal=990.0, spin_time="2026-02-02 00:00:01")])
+        self.assertEqual(d2.rows()[1]["after_bal"], 1000.0)        # 重測列作為「下一款」其起手餘額也校正上一款
+        self.assertEqual(d2.rows()[-1]["status"], "PASS_ON_RETEST")
 
     def test_runner_supplied_retest_of_is_ignored(self):
         d = self.mk(meta={"schema_version": 2})

@@ -47,7 +47,7 @@ append 對回傳做的事（腳本作者要知道）：
 - `status` 是 `BET_NOT_PLACED` 但 `bet_debited`、`bet_record_seen` 沒有**兩欄皆 `false`**（含 `null`、缺欄、有 `true`）→ 降級為 `BET_UNCONFIRMED`。make_batch 也只重跑兩欄皆 `false` 的款；`LOAD_FAIL` 要兩欄都不是 `true` 且 `betid` 為空才會被重跑。
 - `status` 是 `PASS` 但缺 `before_bal`／`after_bal`／`bet` 任一 → 降級為 `BAL_UNREADABLE`（缺值不得靠 append 寫成通過）。
 - 非通過類卻回傳了 `true` 證據或注單號 → 大聲警告（可能已下注，重跑前先查遊戲內紀錄）。
-- 同款（`list_idx`）已有上一列時，本列視為重試：上一次非通過類且本列不是乾淨 `PASS` → append 寫 `retest_of`（指向上一次的 `idx`）；`status` 照觀測寫。乾淨 `PASS` 的重試列不寫 `retest_of`（schema 規定帶 `retest_of` 的列不得是乾淨 `PASS`），同款以 `idx` 最大一列為準。
+- 同款（`list_idx`）已有上一列時，本列視為重試：上一次非通過類且本列不是乾淨 `PASS` → append 寫 `retest_of`（指向上一次的 `idx`）；`status` 照觀測寫。觀測為乾淨 `PASS` 的重試列（重試成功）→ append 將 status 改寫為 `PASS_ON_RETEST` 並寫 `retest_of`（schema 規定帶 `retest_of` 的列不得是乾淨 `PASS`）；`PASS_ON_RETEST` 與 `PASS` 一樣參與晚入帳校正。
 - 新列與既有同款列 `spin_time` 相同（非 null）或 `betid` 有交集 → 視為重複 append，整批拒收。
 - `status` 是 `PASS` 但 `bet_debited`、`bet_record_seen` 都不是 `true`（含兩個都沒回傳）→ 降級為 `BET_UNCONFIRMED` 並印出款數。**腳本漏回傳證據欄不會被靜默當成通過。**
 - `win` 為 `null` → 寫 `win=null`、`win_equals_bet=null`，`est_win＝after − before + bet`；絕不把推估填進 `win`。

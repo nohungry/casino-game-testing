@@ -27,8 +27,9 @@
      🔴 已知風險：少錢也會被當成上一款輸局（after_bal 被改低、est_win 被吸收）。win 為觀測值時驗證器 arith_settle 會黃色提醒；
      win 為 null 時差額由 est_win 吸收、arith_settle 恆略過，只能靠後台對帳發現。
   7. 重試列：同款（list_idx）已有列時，本列即重試。上一次是非通過類且本列不是乾淨 PASS → 寫 retest_of（指向該款上一次的 idx），
-     status 照觀測寫、不改。乾淨 PASS 的重試列不寫 retest_of（schema 規定帶 retest_of 的列不得是乾淨 PASS；同款取 idx 最大一列），
-     並印出說明。上一次已是通過類 → 不寫 retest_of、警告。
+     status 照觀測寫；觀測為乾淨 PASS 時改寫為 PASS_ON_RETEST（schema 規定帶 retest_of 的列不得是乾淨 PASS）並印出說明。
+     證據不足而被降級的列不算乾淨 PASS，照降級後的 status 寫。上一次已是通過類 → 不寫 retest_of、警告。
+     PASS_ON_RETEST 與 PASS 一樣參與晚入帳校正。
   8. 防線（整批拒收、退出 2、不寫任何東西）：rounds 或 round 存在且不是 1（本工具一輪一列，多輪請每輪回傳一列，
      並各自給 round 以外的方式區分；見 docs/batch-script-skeleton.md）；新列與既有同款列 spin_time 相同或 betid 有交集（重複 append）；
      既有列 idx 不是整數（含缺）。runner 有回傳而命令列沒給的 gid、game_type 原樣保留；命令列給了則以命令列為準。
@@ -48,6 +49,7 @@ from report_common import (CLEAN_PASS, RETEST_STATUSES, UNKNOWN, classify_status
                            load_jsonl_ex)
 
 SCHEMA_VERSION = 2
+LATE_OK = ("PASS", "PASS_ON_RETEST")   # 晚入帳校正只認這兩種（重測後通過是已結算的乾淨回合）
 LATE_TOL = 0.001          # 晚入帳校正的差額門檻（沿用舊工具）
 EQ_TOL = 0.01             # win_equals_bet 的容差（與驗證器一致）
 
@@ -281,7 +283,7 @@ def build_note(row):
 def late_credit_fix(prev, cur, fixes, warnings):
     """prev／cur 都是 PASS 時，用 cur 的起手餘額校正 prev 的結算後餘額。回傳是否有改。
     保護：cur 起手餘額讀不到或 ≤0（常是遊戲還沒載入）不校正，否則上一款會被改成 0、推估中獎虛增。"""
-    if prev.get("status") != "PASS" or cur.get("status") != "PASS":
+    if prev.get("status") not in LATE_OK or cur.get("status") not in LATE_OK:
         return False
     a, b = prev.get("after_bal"), cur.get("before_bal")
     if a is None:
@@ -341,6 +343,10 @@ def assign_retest_of(existing, new, warnings, pass_retries):
             if is_passing_family(prev.get("status")):
                 warnings.append(f"list_idx={k}：同款已有通過類列（idx={prev.get('idx')}）卻又新增一列，不寫 retest_of；請確認是不是重複執行")
             elif classify_status(r.get("status")) == CLEAN_PASS:
+                # 驗證器規定帶 retest_of 的列不得是乾淨 PASS → 重試成功改標 PASS_ON_RETEST（使用者裁示）
+                r["status"] = "PASS_ON_RETEST"
+                r["retest_of"] = prev.get("idx")
+                r["note"] = ((r.get("note") or "") + f" 重試後成功：append 將 PASS 改標 PASS_ON_RETEST，retest_of 指向 idx={prev.get('idx')}。").strip()
                 pass_retries.append((k, prev.get("idx")))
             else:
                 r["retest_of"] = prev.get("idx")
@@ -428,8 +434,8 @@ def main(argv=None):
     for line in other_dg:
         print(f"🔴 降級：{line}")
     if pass_retries:
-        print(f"重試列 {len(pass_retries)} 款已通過（list_idx, 上一次 idx：{pass_retries}）：乾淨 PASS 不寫 retest_of"
-              f"（schema 規定帶 retest_of 的列不得是乾淨 PASS），同款以 idx 最大一列為準，上一次的失敗列仍保留在檔內")
+        print(f"重試成功 {len(pass_retries)} 款（list_idx, 上一次 idx：{pass_retries}）：status 由 PASS 改標 PASS_ON_RETEST、"
+              f"retest_of 指向上一次（驗證器規定帶 retest_of 的列不得是乾淨 PASS）；上一次的失敗列仍保留在檔內")
     if fixes:
         last_idx = existing[-1]["idx"] if existing else None
         cross = [f for f in fixes if f[0] == last_idx]
