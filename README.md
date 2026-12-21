@@ -5,20 +5,23 @@
 兩個核心堅持：
 
 - **品牌無預設** — repo 不存任何品牌參數；每個品牌的 SPIN 座標等由 AI 在 `calibrate` 模式自己探出，寫到本機 `brands/<brand>.yaml`（gitignored；本機快取，座標類只當提示、run 時現場驗證）。
-- **站點無預設** — repo 不存帳號/網址；**使用者自己開瀏覽器、登入、建議停在該品牌遊戲大廳**（另開好後台投注報表分頁），Skill 從當前頁接手。**Skill 不跨站、不登入**；品牌內選款/進入/退出遊戲由 AI 操作，同站停錯品牌 AI 會宣告後自行切換，做「批次驅動 + 餘額驗證 + 報告產出」。
+- **站點無預設** — repo 不存帳號/網址；**瀏覽器由 AI 開啟（開場／初次進站只開空白頁、不導航站點）；使用者在該視窗導航到站點、登入、建議停在該品牌遊戲大廳**（並自行開好後台投注報表分頁），Skill 從當前頁接手。**Skill 不跨站、不登入**；品牌內選款/進入/退出遊戲由 AI 操作，同站停錯品牌 AI 會宣告後自行切換，做「批次驅動 + 餘額驗證 + 報告產出」。
 
 ---
 
-## QA 上手 5 步
+## QA 上手 6 步
 
 1. `git clone` 此專案，然後 `cp .mcp.json.example .mcp.json`（`.mcp.json` 是本機檔、不入 repo）。
-2. 在專案資料夾啟動 Claude Code → MCP 自動裝/跑 → **Chromium 視窗自動跳出**。
+2. 在專案資料夾啟動 Claude Code（MCP 自動裝/跑）。
    - ⚠️ **不同 OS 可能要改 `.mcp.json`**，見下方「跨平台注意」。
-3. **你自己**：把 Chromium 視窗**拉到滿版**（座標靠滿版維持一致，過程中別改視窗大小），登入站點、進到對應品牌的遊戲列表頁（大廳）；**建議同時開好後台投注報表分頁**（run 前會檢查，缺了會提醒）。之後選款/進遊戲都由 AI 操作，你不用自己開遊戲；同站內停錯品牌也沒關係，AI 會宣告後自行切到目標品牌（跨站/登入仍是你的責任）。
-4. 在 Claude Code 輸入：
+3. 在 Claude Code 下指令：
    - 首次跑某品牌 → `/test-game-brand calibrate <brand>`（先校準參數；AI 自挑大廳第一款當 sample）
    - 已有參數 → `/test-game-brand run <brand>`（批次跑）
-5. 跑完，後台 bet-report 篩好條件 → `/test-game-brand post <brand>`（對帳；含詳情彈窗遊戲名正面確認）。
+
+   AI 會呼叫 `browser_tabs list` **帶起（或接上）空白頁（about:blank）瀏覽器視窗**，若只有空白頁就會停下等你；視窗大小由 MCP config 決定，AI 讀 viewport 比對、不一致會停下請你處理（首次 calibrate 無基準，改請你確認視窗為滿版），過程中別改視窗大小。**看不到視窗請回報。**（「AI 以 `browser_tabs list` 開瀏覽器」只在本機 WSL 驗過；macOS、第二台 Windows 未驗，見 `docs/mac-dryrun-checklist.md`。）
+4. **你**：在該視窗導航到站點、登入、進到對應品牌的遊戲列表頁（大廳）；**建議同時開好後台投注報表分頁**（run 前會檢查，缺了會提醒）。之後選款/進遊戲都由 AI 操作，你不用自己開遊戲；同站內停錯品牌也沒關係，AI 會宣告後自行切到目標品牌（跨站/登入仍是你的責任）。
+5. 回覆 AI 繼續；AI 會重驗登入態後接手。
+6. 跑完，後台 bet-report 篩好條件 → `/test-game-brand post <brand>`（對帳；含詳情彈窗遊戲名正面確認）。
 
 ---
 
@@ -145,11 +148,11 @@ bash scripts/secret-scan.sh --all      # 想手動全庫體檢時
 
 ## 流程總覽（Workflow）
 
-整條測試流水線：**你手動準備頁面 → calibrate（首次）→ run → qa-report →（可選）post 對帳**。Skill 只從你開好的當前頁接手。
+整條測試流水線：**AI 開空白瀏覽器 → 你導航/登入/準備頁面 → calibrate（首次）→ run → qa-report →（可選）post 對帳**。Skill 只從你導航好的當前頁接手。
 
 ```mermaid
 flowchart TD
-    U["👤 你：開瀏覽器 · 登入 · 視窗滿版 · 停在品牌大廳<br/>(+後台投注報表分頁；Skill 不跨站、不登入)"] --> Q{"首次測此品牌?"}
+    U["🤖 AI 開空白瀏覽器 → 👤 你：導航站點 · 登入 · 停在品牌大廳（AI 讀 viewport 比對；首次 calibrate 請你確認滿版）<br/>(+後台投注報表分頁；Skill 不跨站、不登入)"] --> Q{"首次測此品牌?"}
     Q -- "是" --> CAL["/test-game-brand calibrate &lt;brand&gt;<br/>AI 自挑大廳第一款當 sample 探 SPIN座標 · 餘額讀法 · intro · 退出"]
     CAL --> CY[("brands/&lt;brand&gt;.yaml<br/>+ calib-meta.json 校準耗時")]
     Q -- "否（已有參數）" --> RUN["/test-game-brand run &lt;brand&gt;<br/>讀+比對 viewport · 抓清單 · 分批 · 逐款驗餘額"]

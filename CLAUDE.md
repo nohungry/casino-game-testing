@@ -8,14 +8,14 @@
 
 ## 核心不變量（不可違反）
 - **品牌無預設、站點無預設** — repo 不存任何品牌參數、帳號、網址。
-- **Skill 不跨站、不登入** — 使用者自己開瀏覽器、登入、滿版、**建議停在該品牌遊戲大廳**（另開好後台投注報表分頁），Skill 從當前頁接手；**品牌內選款、進入/退出遊戲由 AI 自行操作**（calibrate 自挑大廳第一款當 sample、run 逐款自開）。**同站內品牌切換 AI 可代勞**：當前分頁已是目標站點、只是停在別的品牌分類時，AI 先宣告再切到目標品牌；**不在目標站點／未登入／多站分不清目標**才停下請使用者處理。跨站導航與登入永不代勞。
+- **Skill 不跨站、不登入** — **瀏覽器由 AI 開啟**（`browser_tabs list` 帶起空白頁；AI 開場／初次進站只開空白頁、**不得導航到站點網址**；卡住復原回本次 run 已記下的 lobby_url、同站內品牌切換不在此限），使用者在該視窗導航到站點、登入、**建議停在該品牌遊戲大廳**並自行開好後台投注報表分頁，Skill 從當前頁接手；**品牌內選款、進入/退出遊戲由 AI 自行操作**（calibrate 自挑大廳第一款當 sample、run 逐款自開）。**同站內品牌切換 AI 可代勞**：當前分頁已是目標站點、只是停在別的品牌分類時，AI 先宣告再切到目標品牌；**不在目標站點／未登入／多站分不清目標**才停下請使用者處理。跨站導航與登入永不代勞。
 - **驗餘額才能 PASS（debit-then-credit 協定）** — 只 click SPIN 不驗餘額＝假 PASS（先前 65 款翻車根因）。PASS ⇔ 下注成立（證據二擇一：① 點下注後、結算前觀測到餘額先扣款 `immediate_bal ≈ before_bal − bet`，`bet_debited` 為真；② 觀測到遊戲內投注紀錄或注單筆數多一筆，`bet_record_seen` 為真）∧ 結算讀值穩定（讀兩次一致）∧ `after_bal == before_bal − bet + win`。
   - **保本局**：`win == bet`、淨 `delta` 為 0 是合法的乾淨 PASS，但必須用結構化欄位標記（`win_equals_bet`，不是只寫 note）；欄位定義見 `docs/games-jsonl-schema.md`。
   - **兩項證據都沒觀測到**（含讀不到、不確定、沒去看）一律不准 PASS：標 `BET_UNCONFIRMED`（下注未確認，非通過類，不等於未下注）；只有**正面證據沒下注**（餘額沒動且紀錄沒多一筆，兩欄皆 `false`）才標 `BET_NOT_PLACED`；讀不到餘額標 `BAL_UNREADABLE`。淨額為 0 本身不是判準，要看下注有沒有成立。
   - **讀不到 win**：下注成立證據已有＋結算讀值穩定 → 仍是乾淨 `PASS`；`win` 與 `win_equals_bet` 留 null，推算值（`after − before + bet`）寫進 `est_win` 並在報告標「推估」。`PASS_WITH_ANOMALY` 只用於「觀測到的 win」代入公式對不上。
   - 真人／捕魚等以遊戲內或平台紀錄為閘門的型態，`delta` 可為 null 的既有規則照舊（見 `docs/games-jsonl-schema.md`），本協定不改它。
 - **注額規則** — 用該款當下可選的**最低注**直接跑，不需請示（brand yaml 的 `bet.*` 只當提示，注額以現場畫面為準）。仍要先請示的三種：① 無法用最低注；② 刻意押高；③ 單注佔主錢包 >10%。調注一律逐格截圖確認，防回捲（按到底可能跳回最大值）；絕不點「全押／all-in」；crash 類「兩注面板」同回合兩注合計也要算進單注金額。
-- **滿版、不 resize** — 座標靠瀏覽器滿版維持一致；**一律不呼叫 `browser_resize`**。viewport 只「讀+比對」，不一致 fail-fast。
+- **滿版、不 resize** — 座標靠瀏覽器滿版維持一致；**一律不呼叫 `browser_resize`**。viewport 只「讀+比對」，不一致 fail-fast。AI 無法、也不負責把視窗調成滿版（resize 被 hook 擋）：視窗大小由 MCP config 決定，AI 開啟瀏覽器後讀 viewport 與品牌 yaml `spin.viewport` 比對，不一致就大聲停下請使用者處理（首次 calibrate 無基準，改請使用者確認滿版；重新 calibrate（已有 yaml）遇不一致改為告知新舊 WxH 並問是否覆蓋、不 fail-fast；頁面內無法判斷視窗是否真的滿版，只能靠這個比對）。
 - **卡住換新分頁** — 60s 無回應 → 開新 tab 從 lobby URL 重啟，標 `STUCK_RECOVERED`，不在原頁 debug。
 
 （「不 resize」與「截圖歸位」兩條已由 `.claude/settings.json` 的 PreToolUse hook **機器強制**：`browser_resize` 一律 deny、裸檔名截圖一律 deny。被擋到就照提示改，不要繞。）

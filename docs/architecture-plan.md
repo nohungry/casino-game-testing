@@ -6,7 +6,7 @@
 
 本專案目標：把流程抽象成可重用的 Skill + Subagent，但**保持「品牌無預設、站點無預設」**：
 - **brand 參數**（SPIN 座標等）：由 AI 在 calibrate 模式產生，寫到本機 `brands/<brand>.yaml`（gitignored）
-- **站點與帳號**：使用者自己開瀏覽器、登入、建議停在該品牌遊戲大廳（另開好後台投注報表分頁），Skill 從當前頁面接手
+- **站點與帳號**：瀏覽器由 AI 開啟（只開空白頁、不導航站點）；使用者在該視窗導航到站點、登入、建議停在該品牌遊戲大廳（並自行開好後台投注報表分頁），Skill 從當前頁面接手
 - **Skill 不跨站不登入**：品牌內選款/進入/退出遊戲、同站內品牌切換由 AI 操作（切換前宣告）；只做「批次驅動 + 餘額驗證 + 報告產出」
 
 QA 整組（Win/Mac/Linux/WSL）共用同一份 repo；跨平台 MCP 自啟 Chromium，不依賴 9225 port 轉發。
@@ -18,7 +18,7 @@ QA 整組（Win/Mac/Linux/WSL）共用同一份 repo；跨平台 MCP 自啟 Chro
 | 原則 | 表現 |
 |------|------|
 | 品牌無預設 | repo 不存任何 brand yaml 種子；calibrate 才產生；產出在 `brands/`（gitignored） |
-| 站點無預設 | repo 無 `sites/`、不 commit 任何站點設定（本機 `.env` 不 commit）；每次跑由使用者開瀏覽器準備好狀態 |
+| 站點無預設 | repo 無 `sites/`、不 commit 任何站點設定（本機 `.env` 不 commit）；每次跑由 AI 開空白瀏覽器、使用者導航/登入準備好狀態 |
 | Skill 不跨站不登入 | 使用者建議停在品牌大廳；品牌內選款/進入遊戲、同站品牌切換由 AI 操作（先宣告）；不在目標站點/未登入才停下 |
 | 跨平台 | `.mcp.json` 不寫死 CDP URL；MCP 自啟 Chromium |
 | 下注成立後派彩才能 PASS | subagent 強制流程 BEFORE → 下注 → 確認下注成立 → 等結算 → AFTER → 驗 `after == before − bet + win`；規則本文只在 `CLAUDE.md` |
@@ -32,7 +32,7 @@ QA 整組（Win/Mac/Linux/WSL）共用同一份 repo；跨平台 MCP 自啟 Chro
 
 ```mermaid
 flowchart TD
-    PREP["👤 使用者準備：開瀏覽器 · 登入 · 視窗滿版 · 停在品牌大廳 (+後台投注報表分頁)"] --> SK["編排層 Skill /test-game-brand<br/>(不跨站、不登入，從當前頁接手；品牌內選款由 AI 操作)"]
+    PREP["🤖 AI 開空白瀏覽器 → 👤 使用者準備：導航站點 · 登入 · 停在品牌大廳 (+後台投注報表分頁) → 🤖 AI 讀 viewport（有 yaml 時比對，首次 calibrate 無基準未比對）"] --> SK["編排層 Skill /test-game-brand<br/>(不跨站、不登入，從當前頁接手；品牌內選款由 AI 操作)"]
     SK --> MODE{"mode?"}
 
     %% ---------- calibrate ----------
@@ -93,7 +93,7 @@ flowchart TD
 
 ```
 ~/project/casino-game-testing/
-├── README.md                              # QA 上手 5 步
+├── README.md                              # QA 上手 6 步
 ├── .gitignore                             # brands/*.yaml、reports/、tmp/、settings.local.json
 ├── .mcp.json                              # playwright + chrome-devtools，不寫死 CDP URL
 ├── .claude/
@@ -185,7 +185,7 @@ locate img[alt=name].nth(n)  → load (load_timeout_ms)
 
 ### 跨平台 `.mcp.json`
 
-範本與跨平台安裝步驟（Node／Chromium／系統依賴／字型／WSL 路徑）只維護在 [`README.md`](../README.md)「跨平台安裝」，此處不重複；QA 上手 5 步同樣見 README。MCP 自啟 Chromium 視窗，QA 任何 OS 都可用，不依賴 CDP port 轉發。
+範本與跨平台安裝步驟（Node／Chromium／系統依賴／字型／WSL 路徑）只維護在 [`README.md`](../README.md)「跨平台安裝」，此處不重複；QA 上手 6 步同樣見 README。MCP 自啟 Chromium 視窗，QA 任何 OS 都可用，不依賴 CDP port 轉發。
 
 ## 建置歷程（摘要）
 
@@ -210,7 +210,7 @@ locate img[alt=name].nth(n)  → load (load_timeout_ms)
 - **stuck tab**：60s 無回應直接開新 tab、navigate 到 run 開始時記下的 lobby URL（見 `CLAUDE.md`）
 - **calibrate fallback**：找不到 SPIN 座標時不准用 default 偷渡，必須寫 `_calibration_gaps` 請使用者確認
 - **權限隔離**：`settings.local.json` gitignored，避免個人權限污染團隊
-- **使用者前置責任**：Skill 不負責跨站導航/登入/後台篩選；使用者跑前停在品牌大廳＋開好後台投注報表分頁即可（品牌內選款/進遊戲由 AI 操作），跑錯頁面 Skill 會 fail-fast（讀 URL 確認模式對不上就停）
+- **使用者前置責任**：Skill 不負責跨站導航/登入/後台篩選；使用者在 AI 開好的空白視窗導航到站點、登入、停在品牌大廳＋開好後台投注報表分頁即可（品牌內選款/進遊戲由 AI 操作），跑錯頁面 Skill 會 fail-fast（讀 URL 確認模式對不上就停）
 
 ## 未決事項
 

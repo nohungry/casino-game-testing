@@ -59,8 +59,8 @@ README 刻意不存站點/帳號（站點無預設），所以這些要**另外�
 ---
 
 ## 4. Chromium 視窗 + 滿版
-- [ ] **觀察點 A**：Chromium 視窗**有自動跳出**嗎？
-- [ ] **觀察點 B**：跳出後**是不是滿版**？（config 用 `--start-maximized`，這 flag 在 Mac 不一定有效）
+- [ ] **觀察點 A（未驗）**：下指令後，AI 呼叫 `browser_tabs list` 開瀏覽器（about:blank），視窗是否**看得見**？（本機 WSL 已驗；Mac、第二台 Windows 未驗。是否在啟動 Claude Code 時就自動跳出：未確認，不假設）
+- [ ] **觀察點 B（未驗）**：視窗**是不是滿版**？AI 讀到的 `window.innerWidth/innerHeight` 為何？（config 用 `--start-maximized`，這 flag 在 Mac 不一定有效；頁面內無法判斷是否真滿版，只能你目視＋viewport 比對）
 - [ ] 若沒滿版，你怎麼弄滿版的？（手動拖、按綠色鈕全螢幕、還是…）
 
 📝 結果（`--start-maximized` 在你的 Mac 有效嗎？滿版的正確做法是什麼？）：

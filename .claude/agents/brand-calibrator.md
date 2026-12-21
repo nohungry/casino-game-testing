@@ -17,7 +17,7 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 
 > 🕒 **一接手就先** Bash `date '+%Y-%m-%d %H:%M:%S'` 記下 `started_at`，**全部探完回傳前**再記 `ended_at`，一起回報（這是「座標計算與判定」耗時，編排層會寫進 calib-meta.json／報告）。
 
-1. **viewport（唯讀；CLAUDE.md 鐵則不 resize，`browser_resize` 已被 hook 硬擋）**：用 `browser_evaluate` 讀當前 `window.innerWidth/innerHeight`，記為 `spin.viewport`。你只記錄當下實際大小（校準前編排層會提醒使用者滿版），run 時會比對它。所有座標都相對此 viewport，務必記準。
+1. **viewport（唯讀；CLAUDE.md 鐵則不 resize，`browser_resize` 已被 hook 硬擋）**：用 `browser_evaluate` 讀當前 `window.innerWidth/innerHeight`，記為 `spin.viewport`。你只記錄當下實際大小（校準前編排層已開啟瀏覽器並讀 viewport；首次校準無基準、未比對，僅告知使用者確認滿版），run 時會比對它。所有座標都相對此 viewport，務必記準。
 2. **載入/靜置**：觀察並給 `load_timeout_ms`、`post_load_settle_ms` 的保守值（不確定就給寬鬆預設並標 med）。
 3. **intro**：截圖看是否有 splash/intro/CLICK TO CONTINUE。試點畫面中央，數要點幾次才進到可玩畫面 → `intro.clicks` / `click_xy` / `interval_ms`。
 4. **🔴 spin.xy（最關鍵）**：
