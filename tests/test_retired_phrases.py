@@ -52,7 +52,41 @@ RETIRED = [
      "已觀測到扣款，但公式對不上，或 `win` 讀不到而無法驗公式 → 不標乾淨 `PASS`"),
     ("no_env_claim", r"無\s*`\.env`",
      "repo 無 `sites/`、無 `.env`；每次跑由使用者開瀏覽器準備好狀態"),
+    # 瀏覽器改由 AI 開啟（開場只開空白頁）；使用者只負責導航站點、登入、開後台分頁。
+    # 注意：「後台分頁由使用者開」仍是合法語意，pattern 不得誤殺（不再由…、…開瀏覽器分頁、已手動開好後台）。
+    ("user_opens_browser_self", r"(使用者|你)自己開瀏覽器",
+     "- **站點與帳號**：使用者自己開瀏覽器、登入、建議停在該品牌遊戲大廳（另開好後台投注報表分頁）"),
+    ("user_opens_browser_by", r"(?<!不再)由使用者開瀏覽器(?!分頁)",
+     "每次跑由使用者開瀏覽器準備好狀態"),
+    # 下兩條 pattern 相同，因為舊句分屬 README 與 architecture-plan 兩種節點寫法，各要一句正對照
+    ("user_label_opens_browser", r"(你|使用者準備)[：:]\s*開瀏覽器",
+     'U["👤 你：開瀏覽器 · 登入 · 視窗滿版 · 停在品牌大廳<br/>(+後台投注報表分頁)"]'),
+    ("user_label_opens_browser_prep", r"(你|使用者準備)[：:]\s*開瀏覽器",
+     'PREP["👤 使用者準備：開瀏覽器 · 登入 · 視窗滿版 · 停在品牌大廳 (+後台投注報表分頁)"]'),
+    ("user_prepared_current_page", r"(使用者已開好的|你開好的)當前頁",
+     "站點隱含於使用者已開好的當前頁面。"),
+    ("user_prepared_current_page_you", r"(使用者已開好的|你開好的)當前頁",
+     "Skill 只從你開好的當前頁接手。"),
+    ("user_manually_prepares_page", r"你手動準備頁面",
+     "整條測試流水線：**你手動準備頁面 → calibrate（首次）→ run"),
+    ("user_drags_to_maximize", r"把 Chromium 視窗\*{0,2}拉到滿版",
+     "3. **你自己**：把 Chromium 視窗**拉到滿版**（座標靠滿版維持一致"),
+    ("remind_user_maximize", r"跑前先提醒使用者維持滿版",
+     "跑前先提醒使用者維持滿版、過程中不要改視窗大小"),
+    ("remind_user_maximize_calibrator", r"編排層會提醒使用者滿版",
+     "（校準前編排層會提醒使用者滿版）"),
+    ("runner_user_opened_browser", r"使用者已開好、已登入",
+     "在**使用者已開好、已登入、已停在大廳**的瀏覽器分頁上"),
 ]
+
+
+# 本次「AI 開瀏覽器」新增的規則名（負對照測試用）
+NEW_BROWSER_RULES = {
+    "user_opens_browser_self", "user_opens_browser_by", "user_label_opens_browser",
+    "user_label_opens_browser_prep", "user_prepared_current_page", "user_prepared_current_page_you",
+    "user_manually_prepares_page", "user_drags_to_maximize", "remind_user_maximize",
+    "remind_user_maximize_calibrator", "runner_user_opened_browser",
+}
 
 
 def _scan_files(root=ROOT):
@@ -102,6 +136,31 @@ class RetiredPhrases(unittest.TestCase):
         # 正對照：pattern 必須命中改前的真實舊句，否則這條規則是壞的（恆綠）
         for name, pat, old in RETIRED:
             self.assertRegex(old, pat, f"規則 {name} 命中不了它自己的舊句：pattern 壞了")
+
+    def test_new_browser_wording_not_hit_by_browser_rules(self):
+        # 負對照：新寫法與仍合法的語意（後台分頁由使用者開）不得被本次新增的規則命中
+        new_sentences = [
+            "**瀏覽器由 AI 開啟**（`browser_tabs list` 帶起空白頁），使用者在該視窗導航到站點、登入。",
+            "🤖 AI 開空白瀏覽器 → 👤 你：導航站點 · 登入 · 停在品牌大廳",
+            "👤 使用者準備：導航站點 · 登入 · 停在品牌大廳",
+            "每次跑由 AI 開空白瀏覽器、使用者導航/登入準備好狀態",
+            "不再由使用者開瀏覽器，改由 AI 開啟空白頁。",
+            "後台分頁仍由使用者開瀏覽器分頁並篩好條件。",
+            "後台頁面由使用者手動開好、已篩好條件；使用者已登入、已停在大廳。",
+            "請把視窗拉到滿版後再繼續。",
+            "請使用者把視窗弄成滿版，AI 不代勞。",
+            "Skill 只從你導航好的當前頁接手。視窗大小由 MCP config 決定。",
+        ]
+        evaluated = 0
+        for name, pat, _old in RETIRED:
+            if name not in NEW_BROWSER_RULES:
+                continue
+            evaluated += 1
+            for sent in new_sentences:
+                self.assertNotRegex(sent, pat, f"規則 {name} 誤殺新寫法：{sent}")
+        # 防空轉：被評估的規則數必須等於預期（改名／漏掛會讓上面迴圈變空而恆綠）
+        self.assertEqual(evaluated, len(NEW_BROWSER_RULES))
+        self.assertGreaterEqual(evaluated, 11)
 
     def test_planted_old_text_turns_red(self):
         # 必紅：把每條舊句植入暫存根目錄的文件，走實際掃描路徑（_scan_files＋scan_root）必須抓到那一條規則

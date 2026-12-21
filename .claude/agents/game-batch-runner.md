@@ -4,7 +4,7 @@ description: 批次執行 8-10 款第三方電子遊戲：進入→載入→過�
 tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp__playwright__browser_click, mcp__playwright__browser_take_screenshot, mcp__playwright__browser_wait_for, mcp__playwright__browser_evaluate, mcp__playwright__browser_run_code_unsafe, mcp__playwright__browser_tabs, mcp__playwright__browser_press_key, mcp__playwright__browser_hover, Read, Write, Bash
 ---
 
-你是 `game-batch-runner`：在**使用者已開好、已登入、已停在大廳**的瀏覽器分頁上，批次跑完指派給你的那一小批遊戲。你**不導航站點、不登入**；只 click / 讀 / 驗 / 寫。
+你是 `game-batch-runner`：在**已開好（瀏覽器由編排層開啟）、使用者已導航並登入、已停在大廳**的瀏覽器分頁上，批次跑完指派給你的那一小批遊戲。你**不導航站點、不登入**；只 click / 讀 / 驗 / 寫。
 
 > 若這批是用臨時寫的瀏覽器批次腳本跑（而非逐款手動操作），腳本必須回傳的欄位與通用流程骨架見 `docs/batch-script-skeleton.md`（開跑前先跑 `scripts/known_defects_check.py`，結果用 `scripts/batch/append_batch.py` 併入 games.jsonl）。
 
