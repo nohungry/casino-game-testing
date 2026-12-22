@@ -11,8 +11,9 @@
 列上有沒有下注跡象的標記（_rerun.py）是參考、不是資金閘門；歷史腳本的 bet=0、rounds_attempted=1 等值不帶資訊。
 
 做的事（全部先驗後寫：任何一項驗證失敗就整批不寫、不建 run-meta、不動結果檔）：
-  1. run-meta.json：不存在 → 建立 {"schema_version": 2}（結果檔已有列但沒有 run-meta 時拒絕，避免把舊資料悄悄升成新規則）；
-     已存在但 schema_version 不是 2（含缺欄）→ 報錯退出。
+  1. run-meta.json：不存在 → 須帶 --flow-kind spin 才建立 {"schema_version": 2, "flow_kind": "spin"}（不給預設；結果檔已有列但沒有 run-meta 時拒絕，
+     避免把舊資料悄悄升成新規則）；已存在但 schema_version 不是 2（含缺欄）→ 報錯退出；flow_kind 缺、或不是 spin（live／fishing／other／非枚舉）→ 報錯退出。
+     建議由編排層先用 scripts/init_run_meta.py 寫好 run-meta。
   2. idx＝結果檔既有最大 idx ＋ 1（不是行數＋1），本批依序遞增；list_idx（清單序）每款必填，缺則報錯。
   3. 下注成立證據：bet_debited、bet_record_seen 一律寫入（runner 沒回傳 → null）；不由 betid 或其他欄位推證據。
      status 為 PASS 但兩證據都不是 true → 降級為 BET_UNCONFIRMED，並印出款數與清單（降級要大聲）。
@@ -44,7 +45,8 @@
      既有列 idx 不是整數（含缺）。spin_time 空字串／空白一律視同 null。所有拒收訊息都提醒：本批的款可能已下注，
      修正輸入後重新 append，不要重跑 make_batch。
      已知盲區：spin_time 與 betid 都是空的批次若被重複 append，偵測不到，會多出重試列並吃掉重試額度。
-適用範圍：電子、一款一輪、有餘額可驗；真人、捕魚等以遊戲內／平台紀錄為閘門的型態不適用（餘額與 delta 規則不同）。runner 有回傳而命令列沒給的 gid、game_type 原樣保留；命令列給了則以命令列為準。
+適用範圍：電子、一款一輪、有餘額可驗；真人、捕魚、other 以遊戲內／平台紀錄為閘門，不適用（餘額與 delta 規則不同）：
+  run-meta 的 flow_kind 不是 spin，或批次內任一列的 flow_kind 不是 spin（含 spin 批次混入一列 live），一律整批拒收（退出 2、不建 run-meta、不動結果檔）。runner 有回傳而命令列沒給的 gid、game_type 原樣保留；命令列給了則以命令列為準。
   9. 寫檔用暫存檔＋rename（校正會改寫既有最後一列，半途失敗不得留下半份檔）。
 退出碼：0 成功；2 輸入或前置條件錯誤（沒寫任何東西）。
 """
@@ -63,6 +65,7 @@ from report_common import (CLEAN_PASS, RETEST_STATUSES, UNKNOWN, classify_status
                            load_jsonl_ex)
 
 SCHEMA_VERSION = 2
+FLOW_KINDS = ("spin", "live", "fishing", "other")
 LATE_OK = ("PASS", "PASS_ON_RETEST")   # 晚入帳校正只認這兩種（重測後通過是已結算的乾淨回合）
 LATE_TOL = 0.001          # 晚入帳校正的差額門檻（沿用舊工具）
 EQ_TOL = 0.01             # win_equals_bet 的容差（與驗證器一致）
@@ -164,14 +167,23 @@ def read_batch(path):
     return data
 
 
-def check_meta(report_dir, existing_rows):
-    """回傳要不要建立 run-meta。已存在但版本不符 → BatchError。"""
+def check_meta(report_dir, existing_rows, flow_kind_arg=None):
+    """回傳要不要建立 run-meta。已存在但版本不符、flow_kind 缺／不是 spin → BatchError。
+    本工具只服務 spin：flow_kind 是 live／fishing／other（或非枚舉）一律拒收；要自動建 run-meta 時必須由 --flow-kind 明確給（不給預設）。"""
+    if flow_kind_arg is not None and flow_kind_arg not in FLOW_KINDS:
+        raise BatchError(f"--flow-kind {flow_kind_arg!r} 不在枚舉內（{'／'.join(FLOW_KINDS)}）")
+    if flow_kind_arg is not None and flow_kind_arg != "spin":
+        raise BatchError(f"--flow-kind={flow_kind_arg}：本工具只處理 spin（電子、一款一輪、有餘額可驗）；真人／捕魚／other 以注單紀錄為閘門，"
+                         f"不適用本工具的 round=1／est_win／晚入帳校正規則；整批不寫入。")
     mp = os.path.join(report_dir, "run-meta.json")
     if not os.path.exists(mp):
         if existing_rows:
             raise BatchError(f"{report_dir} 沒有 run-meta.json，但結果檔已有 {len(existing_rows)} 列：這是舊格式資料，"
                              f"本工具不會替它補 schema_version（會讓舊列被改用新規則檢查）。"
                              f"請自行確認後建立 run-meta.json 再執行。")
+        if flow_kind_arg is None:
+            raise BatchError("要自動建立 run-meta.json 但沒有 --flow-kind：型態必填、不給預設（本工具只接受 --flow-kind spin）；"
+                             "建議由編排層先用 scripts/init_run_meta.py 寫好 run-meta。")
         return True
     try:
         with open(mp, encoding="utf-8") as f:
@@ -184,6 +196,13 @@ def check_meta(report_dir, existing_rows):
     if v != SCHEMA_VERSION or isinstance(v, bool):
         raise BatchError(f"run-meta.json 的 schema_version 是 {v!r}（缺欄視同不符），本工具只寫 schema_version={SCHEMA_VERSION} 的格式；"
                          f"不覆蓋、不寫入。")
+    if "flow_kind" not in meta:
+        raise BatchError("run-meta.json 缺 flow_kind：新 run 的型態必填、不給預設、不推定；請由編排層用 scripts/init_run_meta.py 寫入後再 append；不覆蓋、不寫入。")
+    if meta["flow_kind"] != "spin":
+        raise BatchError(f"run-meta.json 的 flow_kind={meta['flow_kind']!r}：本工具只處理 spin（電子、一款一輪、有餘額可驗）；"
+                         f"真人／捕魚／other 以注單紀錄為閘門，不適用本工具的 round=1／est_win／晚入帳校正規則；整批不寫入。")
+    if flow_kind_arg is not None and flow_kind_arg != meta["flow_kind"]:
+        raise BatchError(f"--flow-kind={flow_kind_arg} 與 run-meta.json 的 flow_kind={meta['flow_kind']!r} 不同；不覆蓋、不寫入。")
     return False
 
 
@@ -200,6 +219,9 @@ def build_row(r, i, idx, gid_prefix, game_type, warnings):
                              f"同 list_idx 再出現一列一律視為重試（不是下一輪）；整批不寫入。")
     if r.get("retest_of") is not None:
         warnings.append(f"{where}：runner 回傳了 retest_of，已忽略（由本工具依同款上一次的 idx 決定）")
+    if "flow_kind" in r and r["flow_kind"] != "spin":
+        raise BatchError(f"{where}：列上 flow_kind={r['flow_kind']!r}：本工具只處理 spin；真人／捕魚／other（或非枚舉值）整批拒收、不寫入。"
+                         f"替補款若實為電子，請回傳 flow_kind=spin。")
     status = r.get("status")
     if not isinstance(status, str) or not status.strip():
         raise BatchError(f"{where}：缺 status")
@@ -437,6 +459,7 @@ def main(argv=None):
     ap.add_argument("--report-dir", required=True, help="run 目錄（run-meta.json 所在）")
     ap.add_argument("--results", help="結果檔路徑（預設 <report-dir>/games.jsonl）")
     ap.add_argument("--gid-prefix", default="", help="gid ＝ 前綴＋code；不給就不寫 gid")
+    ap.add_argument("--flow-kind", default=None, help="僅在要自動建立 run-meta.json 時必填（只接受 spin）；已有 run-meta 時須與其一致")
     ap.add_argument("--game-type", default="", help="寫入每列的 game_type；不給就不寫")
     ap.add_argument("batch", help="批次結果 JSON 檔，或 - 讀 stdin")
     a = ap.parse_args(argv)
@@ -450,7 +473,7 @@ def main(argv=None):
             existing, bad = load_jsonl_ex(results)
             if bad:
                 raise BatchError(f"結果檔有 {bad} 行壞資料；不在壞檔上追加（會讓 idx 與校正都不可靠），先修復")
-        create_meta = check_meta(a.report_dir, existing)
+        create_meta = check_meta(a.report_dir, existing, a.flow_kind)
         badidx = [(n, r.get("idx")) for n, r in enumerate(existing, 1)
                   if not isinstance(r.get("idx"), int) or isinstance(r.get("idx"), bool)]
         if badidx:
@@ -487,9 +510,9 @@ def main(argv=None):
 
     if create_meta:
         with open(os.path.join(a.report_dir, "run-meta.json"), "w", encoding="utf-8") as f:
-            json.dump({"schema_version": SCHEMA_VERSION}, f, ensure_ascii=False)
+            json.dump({"schema_version": SCHEMA_VERSION, "flow_kind": a.flow_kind}, f, ensure_ascii=False)
             f.write("\n")
-        print(f"已建立 run-meta.json（schema_version={SCHEMA_VERSION}）")
+        print(f"已建立 run-meta.json（schema_version={SCHEMA_VERSION}、flow_kind={a.flow_kind}）")
     fd, tmp = tempfile.mkstemp(prefix=".games.", suffix=".tmp", dir=os.path.dirname(os.path.abspath(results)))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:

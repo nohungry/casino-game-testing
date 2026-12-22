@@ -363,7 +363,7 @@ class BetEvidenceRuns(unittest.TestCase):
         r = Run(rows)
         self.addCleanup(r.close)
         if new_profile:
-            _write(os.path.join(r.rd, "run-meta.json"), json.dumps({"schema_version": 2}))
+            _write(os.path.join(r.rd, "run-meta.json"), json.dumps({"schema_version": 2, "flow_kind": "spin"}))
             _write(os.path.join(r.rd, "full-game-list.json"),
                    json.dumps([{"idx": g["idx"], "name": g["name"]} for g in rows]))
         p, html = r.qa()

@@ -21,7 +21,8 @@
   - --rerun <款號,...> 只能由使用者指定（AI 編排層不得自行帶 --rerun）；拒收清單外款號、已是通過類（乾淨或附條件）的款。
 參考標記不是資金閘門：歷史腳本在 LOAD_FAIL 列上寫死的 bet、rounds_attempted=1、retries 等可能代表下注回合，舊格式列不會被自動重跑；
 新腳本的 LOAD_FAIL 列只回身分、狀態、說明（見 docs/batch-script-skeleton.md）。
-適用範圍：電子、一款一輪、有餘額可驗；真人、捕魚等以遊戲內／平台紀錄為閘門的型態不適用。
+適用範圍：電子、一款一輪、有餘額可驗；真人、捕魚等以遊戲內／平台紀錄為閘門的型態不適用——run-meta 的 flow_kind 是 live／fishing／other、
+  或 schema_version=2 卻缺 flow_kind、或全新目錄（無 run-meta 且結果檔 0 列，或帶 --first-batch）沒有 run-meta、或結果檔有列的 flow_kind 不是 spin → 退出 2（不寫帳本、不寫 --out）。
 🔴 不要手動刪除、還原或編輯 make_batch.state.json；需要重來就開新的 run 目錄。
 
 身分錨定在 run 目錄（--report-dir，預設＝--results 所在目錄；--results 必須在其內）：
@@ -99,6 +100,51 @@ def read_schema2(report_dir):
     if v == 2 and not isinstance(v, bool):
         return True, ""
     return False, f"{mp} 的 schema_version 是 {v!r}，不是 2"
+
+
+def flow_kind_problem(report_dir, results, first_batch=False):
+    """本工具只服務 spin 型態（電子、一款一輪、有餘額可驗）。回傳 None（可以出批）或拒收原因。
+    run-meta：schema_version==2 時 flow_kind 必填且須為 spin（缺／非枚舉／live／fishing／other 一律拒收，不給預設）；
+    其他版本的 run-meta 或沒有 run-meta（舊資料）：有 flow_kind 且不是 spin 也拒收。結果檔任何一列的 flow_kind 不是 spin（含非枚舉）也拒收。"""
+    mp = os.path.join(report_dir, "run-meta.json")
+    meta = None
+    fresh = first_batch or (not any(results.values()) and not os.path.exists(os.path.join(report_dir, STATE_NAME)))
+    if fresh:
+        # 全新目錄：run-meta 必須是可解析的 JSON object、schema_version 為整數 2（非 bool／2.0）、flow_kind=="spin"；任何其他內容都不放行
+        hint = ("；請由編排層先用 scripts/init_run_meta.py --report-dir <dir> --flow-kind spin 寫好 run-meta 再出批"
+                "（舊目錄＝結果檔已有列，維持照舊）")
+        try:
+            with open(mp, encoding="utf-8") as f:
+                m0 = json.load(f)
+        except FileNotFoundError:
+            return "全新的 run 目錄沒有 run-meta.json：型態（flow_kind）必填、不給預設" + hint
+        except Exception as e:  # noqa: BLE001
+            return f"全新的 run 目錄的 run-meta.json 無法解析（{type(e).__name__}）" + hint
+        if not isinstance(m0, dict):
+            return "全新的 run 目錄的 run-meta.json 頂層不是 JSON object" + hint
+        sv = m0.get("schema_version")
+        if type(sv) is not int or sv != 2:
+            return f"全新的 run 目錄的 run-meta.json schema_version={sv!r}，須為整數 2" + hint
+        if m0.get("flow_kind") != "spin":
+            return f"全新的 run 目錄的 run-meta.json flow_kind={m0.get('flow_kind')!r}，本工具只出 spin 批（缺欄也不放行）" + hint
+    if os.path.exists(mp):
+        try:
+            with open(mp, encoding="utf-8") as f:
+                meta = json.load(f)
+        except Exception:  # noqa: BLE001
+            meta = None
+    if isinstance(meta, dict):
+        fk = meta.get("flow_kind")
+        if "flow_kind" in meta and fk != "spin":
+            return f"run-meta.json 的 flow_kind={fk!r}：本工具只服務 spin（電子）；真人／捕魚／other 不適用（一輪一列、整款完成判定與重跑規則都不同）"
+        if meta.get("schema_version") == 2 and "flow_kind" not in meta:
+            return ("run-meta.json 缺 flow_kind：新 run 的型態必填、不給預設、不推定；請由編排層用 scripts/init_run_meta.py 寫入 "
+                    "（--flow-kind spin）後再出批")
+    bad = sorted({repr(r.get("flow_kind")) for rs in results.values() for r in rs
+                  if "flow_kind" in r and r.get("flow_kind") != "spin"})
+    if bad:
+        return f"結果檔有列的 flow_kind 不是 spin（{', '.join(bad)}）：本工具不處理真人／捕魚／other 列"
+    return None
 
 
 def list_fingerprint(games):
@@ -246,6 +292,9 @@ def _run(a, report_dir):
     if unknown:
         print(f"--rerun 的款號不在清單內：{unknown}。沒有寫出任何檔。", file=sys.stderr); return 2
     schema2, meta_why = read_schema2(report_dir)
+    fk_problem = flow_kind_problem(report_dir, results, a.first_batch)
+    if fk_problem:
+        print(f"拒收（沒有寫出任何檔，帳本未動）：{fk_problem}", file=sys.stderr); return 2
     # 有結果列但帳本沒記的款（人工補列／舊資料）一律視為出過批：不得再被當成待跑
     issued_eff = issued | {k for k, rs in results.items() if rs}
     cls = {k: classify_game(results.get(k, [])) for k in by_idx}

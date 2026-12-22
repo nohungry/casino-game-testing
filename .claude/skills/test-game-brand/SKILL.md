@@ -56,7 +56,8 @@ description: 批次測試第三方電子遊戲平台的某個品牌。三個 mod
 ### 4. 建報告資料夾
 - `reports/<brand>-<YYYYMMDD-HHMM>/`，內含 `screenshots/`。
 - 時間戳用 `date +%Y%m%d-%H%M`（Bash 取，不要自己編）。
-- 寫一個 `run-meta.json`：brand、lobby_url、range、總款數、batch size、起始時間，以及 **`"schema_version": 2`**（驗證器據此用新規則檢查 games.jsonl；缺欄＝舊版規則、只提醒）。
+- 🔴 **每段開跑前先跑 `python3 scripts/init_run_meta.py --report-dir <report_dir> --flow-kind <spin|live|fishing|other> [--extra '{"brand":…,"lobby_url":…,…}']`**：它寫入 `"schema_version": 2` 與 `flow_kind`（型態分流鍵，必填、無預設、不從遊戲名推定；電子＝`spin`、真人＝`live`、捕魚＝`fishing`、sports／lottery／單注等其餘分類＝`other`，一律從嚴）。已存在的 run-meta 只補缺的鍵、值衝突即報錯（不覆蓋）。沒有這一步，驗證器把 run 當舊資料、新規則永遠不會觸發。型態由編排層在這裡決定，runner 不自報；捕魚段若某列實為替補的電子款，由該列覆寫 `flow_kind=spin` 並在 `note` 註明替補。欄位定義見 `docs/games-jsonl-schema.md`。
+- 其餘欄位寫進同一個 `run-meta.json`（可用上面的 `--extra`）：brand、lobby_url、range、總款數、batch size、起始時間（`schema_version: 2` 讓驗證器用新規則檢查 games.jsonl；缺欄＝舊版規則、只提醒）。批次工具 `make_batch`／`append_batch` 只服務 `spin`：run 或列的 `flow_kind` 是 `live`／`fishing`／`other`（或 v2 缺 `flow_kind`）一律退出 2、不寫任何檔——真人／捕魚／other 不走批次工具。⚠ 捕魚對帳 `rounds_mismatch`（一場一列對多張後台單）是已知口徑缺口，不是供應商缺陷，勿誤判。
 - 🔴 **預定範圍 `planned_list_idx`（覆蓋判定用）**＝預定要跑的清單序（使用者指定，或依使用者指令由 AI 挑出）。**寫入時點是「範圍確定、開跑前」**，不一定是建資料夾當下：
   - 使用者明確指定（只跑 1 款、抽樣 N 款、`--range`、`--resume-from K`＝K 到清單尾）→ 建資料夾時就能寫；
   - 使用者只說數量、由 AI 自挑款（例：「電子跑 1 款 10 輪」）→ **挑完、派批／開跑前**才把挑出的清單序寫進 `planned_list_idx`；

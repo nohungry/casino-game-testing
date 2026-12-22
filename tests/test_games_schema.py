@@ -102,7 +102,7 @@ def _read(path):
         return f.read()
 
 
-NEW = {"schema_version": 2}
+NEW = {"schema_version": 2, "flow_kind": "spin"}
 
 
 def gl(n):
