@@ -77,6 +77,17 @@ RETIRED = [
      "（校準前編排層會提醒使用者滿版）"),
     ("runner_user_opened_browser", r"使用者已開好、已登入",
      "在**使用者已開好、已登入、已停在大廳**的瀏覽器分頁上"),
+    # 拿掉驗證器的 legacy（舊格式）profile：只有 schema_version=2 一種格式，缺版本即致命。下列舊說法不得復活。
+    ("legacy_profile_phrase", r"以舊版規則檢查|legacy\s*(profile|不擋全綠|只提示|只當提醒|不評估)|--profile\s+auto|缺欄＝舊版規則",
+     "**缺欄或 `schema_version=1` → legacy**（同樣檢查只當提醒，輸出明示「以舊版規則檢查」，不影響全綠判定）。"),
+    ("legacy_profile_phrase_cli", r"以舊版規則檢查|legacy\s*(profile|不擋全綠|只提示|只當提醒|不評估)|--profile\s+auto|缺欄＝舊版規則",
+     "`uv run scripts/validate_games_jsonl.py <report_dir> [--profile auto|new|legacy] [--json]`；rc：0 無錯（或 legacy）"),
+    ("profile_leftover", r"在\s*new profile|不分 profile|new profile\s*(下|一律)",
+     "通過類列（`PASS`…）在 new profile 一律必帶 `bet_debited`、`bet_record_seen`"),
+    ("profile_leftover_doc", r"在\s*new profile|不分 profile|new profile\s*(下|一律)",
+     "`bad_idx_rows`（games 有 `idx` 非整數的列；不分 profile、含不可列舉都加）"),
+    ("old_data_not_blocking_green", r"舊資料[^\n]{0,12}不擋全綠|run-meta 沒有版本＝驗證器當舊資料|驗證器把 run 當舊資料",
+     "沒有這一步，驗證器把 run 當舊資料、新規則永遠不會觸發。"),
 ]
 
 

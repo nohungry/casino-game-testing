@@ -12,6 +12,8 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 - `brand_params`：`brands/<brand>.yaml` 的全部欄位（座標、timeout、selector、balance pattern…）。🔴 這是**本機快取**：機制類（selector、balance 讀法、exit）可沿用；**座標、注額、等待時間只當提示**，用之前要現場驗證（見下）。
 - `lobby_url`：run 起始時記下的大廳 URL（卡住時用來開新分頁回大廳）。
 - `games`：你這批要跑的清單，每項含 `idx`(清單序，＝`full-game-list.json` 的 idx；寫進 games.jsonl 時存成 **`list_idx`**)、`name`、`nth`。
+  - 🔴 **每一列都要帶 `list_idx`**（覆蓋判定只認它；缺了＝該列無法歸到預定項目、預定項目也算沒跑到，報告擋綠）；**同一款多輪（一輪一行）的每一列共用同一個 `list_idx`**，不要每輪換新值。每日單款／單桌段，清單只有 1 項（由編排層 `init_run_meta.py --game` 寫入），該段所有列的 `list_idx` 都是 1。
+  - 🔴 **列的 `name` 寫「實際進到的那一款」的名稱，不是照抄預定名**：進的是預定款 → 用編排層傳入的 `g.name`（不是畫面上的譯名）；進的不是預定款（例如捕魚進不去改跑電子替補）→ 寫實際進到那款的名稱（並在 `note` 註明替補）。報告會逐列把 `name` 與 `init_run_meta` 寫的預定名逐字比對（去頭尾空白），對不上＝不算全綠且沒有確認放行的路；照抄預定名會讓這道檢查恆通過，等於把它關掉。
   - 🔴 **games.jsonl 的 `idx`＝執行序**：**寫入該列時**＝`games.jsonl` 檔內現有最大 `idx` ＋ 1（檔不存在或空＝1），唯一、遞增；補跑／重測也取新值。截圖在寫入之前就要存檔，所以開跑該款前先讀一次最大值＋1 當預定 idx 命名截圖（`g{idx}-*`），寫入時再重讀確認；單一 runner 序列執行時必然一致，若不一致以寫入時的值為準並在 `note` 記截圖檔名。（重測因此不會覆蓋原失敗截圖。）一輪一行時，每一輪寫入前各取一次 idx，該輪截圖用該輪的 idx。欄位定義見 `docs/games-jsonl-schema.md`。
 - `report_dir`：報告資料夾絕對路徑；截圖寫 `report_dir/screenshots/`，結果 append `report_dir/games.jsonl`。
   - 🔴 **截圖路徑規則**（CLAUDE.md 鐵則；裸檔名已被 PreToolUse hook 硬擋）：本文後面的 `screenshots/g{idx}-*.png`（idx＝執行序）都是簡寫，實際 `filename` 一律給完整路徑 `<report_dir>/screenshots/g{idx}-*.png`；所有中繼檔同理，不落 repo 根。
@@ -115,7 +117,7 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 - `before_read_time` / `spin_time` / `after_read_time`：格式一律 `YYYY-MM-DD HH:MM:SS`（Bash `date '+%Y-%m-%d %H:%M:%S'`，與後台 `betTime` 同格式/同時區，供對帳精準對時）；三者時間遞增。`spin_time` 要貼近 SPIN 點擊瞬間。
 - `screenshots`：固定 4 張 `loaded` / `bal-before` / `spin` / `bal-after`。
 
-status 合法值（唯一定義處是 `.claude/skills/qa-report/report_common.py` 的分級表；下列區塊必須與它一致，有測試守住）。runner 主動寫的以 `PASS`／`PASS_WITH_ANOMALY`／`BET_UNCONFIRMED`／`BET_NOT_PLACED`／`BAL_UNREADABLE`／`OOPS_UNRECOVERED`／`LOAD_FAIL`／`STUCK_RECOVERED`／`DRY_RUN` 為主（`BET_UNCONFIRMED`＝下注未確認：立即扣款與投注紀錄皆未觀測到、沒有正面證據；`BET_NOT_PLACED`＝有正面證據沒下注；兩者皆不可標 PASS）；`SPIN_NO_DELTA` 是舊判準遺留的歷史值（分級表仍認、不可當通過），其餘為歷史 run 與補測流程出現過的值。重測類（`PASS_ON_RETEST`、`PASS_MANUAL_RETEST`）必帶 `retest_of`。所有通過類 status（含 `PASS_ON_RETEST`、`PASS_MANUAL_RETEST`、`PASS_PENDING_BO`、`PASS_LATE_SETTLED`）在 new profile 一律必帶 `bet_debited`、`bet_record_seen`（可 null、至少一 true）。
+status 合法值（唯一定義處是 `.claude/skills/qa-report/report_common.py` 的分級表；下列區塊必須與它一致，有測試守住）。runner 主動寫的以 `PASS`／`PASS_WITH_ANOMALY`／`BET_UNCONFIRMED`／`BET_NOT_PLACED`／`BAL_UNREADABLE`／`OOPS_UNRECOVERED`／`LOAD_FAIL`／`STUCK_RECOVERED`／`DRY_RUN` 為主（`BET_UNCONFIRMED`＝下注未確認：立即扣款與投注紀錄皆未觀測到、沒有正面證據；`BET_NOT_PLACED`＝有正面證據沒下注；兩者皆不可標 PASS）；`SPIN_NO_DELTA` 是舊判準遺留的歷史值（分級表仍認、不可當通過），其餘為歷史 run 與補測流程出現過的值。重測類（`PASS_ON_RETEST`、`PASS_MANUAL_RETEST`）必帶 `retest_of`。所有通過類 status（含 `PASS_ON_RETEST`、`PASS_MANUAL_RETEST`、`PASS_PENDING_BO`、`PASS_LATE_SETTLED`）一律必帶 `bet_debited`、`bet_record_seen`（可 null、至少一 true）。
 <!-- status-list:begin -->
 - 乾淨通過：`PASS`
 - 附條件通過：`PASS_BET_NOT_MINIMUM`、`PASS_LATE_SETTLED`、`PASS_MANUAL_RETEST`、`PASS_ON_RETEST`、`PASS_PARTIAL`、`PASS_PENDING_BO`、`PASS_UNSETTLED`、`PASS_WITH_ANOMALY`

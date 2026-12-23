@@ -5,51 +5,61 @@
 程式端的別名與狀態分級在 `.claude/skills/qa-report/report_common.py`。
 
 ## 規則版本（schema_version）
-- `run-meta.json` 的 `schema_version`（整數）決定驗證器用哪套規則：**>=2 → new**（錯誤計入、報告頂端亮紅且不算全綠）；
-  **缺欄或 `schema_version=1` → legacy**（同樣檢查只當提醒，輸出明示「以舊版規則檢查」，不影響全綠判定）。
-- `run-meta.json` 存在但壞掉、或 `schema_version` 是怪值（非整數、<1）＝致命，不會靜默降為 legacy。
-- 目前版本：**2**。run mode 建 `run-meta.json` 時一律寫 `"schema_version": 2`，且**每段開跑前**由編排層呼叫 `scripts/init_run_meta.py --report-dir <dir> --flow-kind <型態>` 同時寫入 `schema_version` 與 `flow_kind`（不靠散文記得；run-meta 沒有版本＝驗證器當舊資料、新規則永不觸發）。
-- 舊 run 不回填；新規則沒有真實資料驗過，只靠合成樣本測試（見 `tests/test_games_schema.py`）。
+- **只有一種格式：`schema_version=2`**。`run-meta.json` 必須存在、可解析、`schema_version` 為整數 2；驗證器的錯誤計入 rc、報告頂端亮紅且不算全綠。
+- **缺 run-meta、缺 `schema_version`、`schema_version=1`（或任何不是 2 的值）、run-meta 壞掉＝致命（rc 2）**，報告頂端亮紅「致命」、`all_green=false`；不降級成提醒、不默默當成 2。沒有「舊格式」、沒有 `--profile` 選項。
+  致命訊息依結果檔有無列分流：結果檔 0 列＝尚未初始化（請先對該 run 目錄執行 `init_run_meta`）；結果檔已有列＝舊資料、不支援（`init_run_meta` 對「已有列且缺 run-meta／缺版本」的目錄會拒絕（exit 2），所以不叫人去初始化，改請**開新的 run 目錄重跑**）。
+- **每段開跑前**由編排層呼叫 `scripts/init_run_meta.py --report-dir <dir> --flow-kind <型態> [--game <名稱>]…`，同時寫入 `schema_version`、`flow_kind` 與預定清單（`full-game-list.json`，見下節）；不靠散文記得。run mode 建 `run-meta.json` 時一律寫 `"schema_version": 2`。
+- 過去的 run（沒有 `schema_version`）不補版本、不補產報告：重產只會得到「致命：缺版本，請開新目錄」；要再測請開新目錄重跑。
+- 驗證器輸出的 `profile` 欄（報告 JSON 的 `schema_profile`）只剩兩種值：`"new"`（有合格 run-meta、進入檢查）與 `null`（致命）；沒有 `"legacy"`。
 
 ## run-meta 欄位（覆蓋判定用，PR-C2）
 `run-meta.json` 除 `schema_version` 外，下列欄位由 SKILL 編排層寫入，`report_common.coverage_check` 讀取（三支產生器共用）。
 | 欄 | 型別 | 說明 |
 |---|---|---|
-| `schema_version` | 整數 | 見上節；決定 new／legacy（缺欄與 `schema_version=1` 都屬 legacy）。**legacy 不擋全綠，覆蓋只提示**（用款數比：「清單 N 款只跑 M 款」；無清單提示「覆蓋率未知」）。 |
-| `flow_kind` | 字串 | **型態分流鍵，new profile 必填**（`spin`／`live`／`fishing`／`other`）。由編排層開跑前寫入（`init_run_meta.py`），runner 不自報；**缺或非枚舉＝錯誤，不給預設、不從 `game_type` 或遊戲名推定**。`other`＝sports／lottery／單注類等枚舉以外的分類，一律從嚴（與真人同閘門）。**列上可覆寫**：該列自帶 `flow_kind` 時只認列上的值（例：捕魚段的 crash 替補款覆寫成 `spin` 並在 `note` 註明替補；列上值非枚舉＝錯誤，不退回 run 層級）。舊 run 不回填。 |
-| `planned_list_idx` | 非空整數 list | **預定要跑的清單序**（使用者指定，或依使用者指令由 AI 挑出）：指定範圍（1 款、抽樣、`--range`、`--resume-from`；`--resume-from K` ＝K 到清單尾）所含的 `list_idx`，或 AI 自挑款時「挑完、開跑前」寫入的清單序。換款時**只能追加、不能刪除**（原款須留失敗列）。**必須是 `full-game-list.json` idx 的子集**，否則擋綠。未指定範圍就**不寫**（預期＝全清單）；不可列舉清單不需要寫。canary 不寫進 games.jsonl，不算 planned。 |
+| `schema_version` | 整數 | 見上節；**必填且只能是 2**，缺欄或其他值＝致命。 |
+| `flow_kind` | 字串 | **型態分流鍵，必填**（`spin`／`live`／`fishing`／`other`）。由編排層開跑前寫入（`init_run_meta.py`），runner 不自報；**缺或非枚舉＝錯誤，不給預設、不從 `game_type` 或遊戲名推定**。`other`＝sports／lottery／單注類等枚舉以外的分類，一律從嚴（與真人同閘門）。**列上可覆寫**：該列自帶 `flow_kind` 時只認列上的值（例：捕魚段的 crash 替補款覆寫成 `spin` 並在 `note` 註明替補；列上值非枚舉＝錯誤，不退回 run 層級）。舊 run 不回填（沒有版本＝致命，見上節）。 |
+| `planned_list_idx` | 非空整數 list | **預定要跑的清單序**（使用者指定，或依使用者指令由 AI 挑出）：指定範圍（1 款、抽樣、`--range`、`--resume-from`；`--resume-from K` ＝K 到清單尾）所含的 `list_idx`，或 AI 自挑款時「挑完、開跑前」寫入的清單序。換款時**只能追加、不能刪除**（原款須留失敗列）。**必須是 `full-game-list.json` idx 的子集**，否則擋綠。未指定範圍就**不寫**（預期＝全清單）；不可列舉清單不需要寫。canary 不寫進 games.jsonl，不算 planned。**對預定清單（init `--game` 寫出，或 run-meta 有 `planned_games`）無效**：一律忽略並在報告加註，預期集合固定為整份預定清單（不判形狀錯，因為 SKILL 流程會讓 AI 寫下合法的 `[1]` 或 `[1,2]`）。 |
 | `planned_source` | 字串 | 使用者指令原文（只用於報告提示，不參與判定）；有 `planned_list_idx` 卻缺或為空時只提示、不擋。 |
-| `partial_confirmed` | object | 測試人員確認：`missing_list_idx`（整數 list，**須與實際缺款完全相同**；對缺款、預期範圍內 0 款、有列缺 `list_idx` 都適用）、`no_list: true`（確認本次無清單）、`list_unusable`（字串，**值須等於當前原因碼** `"empty_list"` 或 `"list_idx_bad"`，確認清單不可用）；`note` 為說明。對不上＝未確認。 |
+| `partial_confirmed` | object | 測試人員確認：`missing_list_idx`（整數 list，**須與實際缺款完全相同**；對缺款、預期範圍內 0 款、有列缺 `list_idx` 都適用）、`no_list: true`（確認本次無清單）、`list_unusable`（字串，**值須等於當前原因碼** `"empty_list"` 或 `"list_idx_bad"`，確認清單不可用）；`note` 為說明。對不上＝未確認。**對預定清單一律無效**（見下方封閉規則）。 |
 
-覆蓋判定（new）：清單項的 `idx` 必須是互不重複的整數；缺、壞（小數、布林、非數字）或重複→擋綠並指出是哪些項，須 `list_unusable:"list_idx_bad"` 確認才放行（legacy 只提示）。空清單檔（`[]`／`{"games":[]}`，且無不可列舉標記）＝形狀錯，擋綠；`no_list` 不適用，須 `partial_confirmed.list_unusable` 確認（legacy 只提示）。已跑集合＝games 列的 `list_idx`（任何狀態都算跑過，不看 status）；預期集合＝`planned_list_idx`，無則＝清單全部 idx；
+覆蓋判定：清單項的 `idx` 必須是互不重複的整數；缺、壞（小數、布林、非數字）或重複→擋綠並指出是哪些項，須 `list_unusable:"list_idx_bad"` 確認才放行。空清單檔（`[]`／`{"games":[]}`，且無不可列舉標記）＝形狀錯，擋綠；`no_list` 不適用，須 `partial_confirmed.list_unusable` 確認。已跑集合＝games 列的 `list_idx`（任何狀態都算跑過，不看 status）；預期集合＝`planned_list_idx`，無則＝清單全部 idx；
 缺款＝預期−已跑。缺款為空→放行（有 planned 且小於清單時提示「依指定範圍只跑 M/N 款」）；缺款非空→只有 `partial_confirmed.missing_list_idx` 與缺款集合完全相同才放行
 （提示「測試人員確認本次只跑 M/N 款」；有缺 `list_idx` 的列、預期範圍內實跑 0 款也一樣，確認吻合就放行），否則擋綠，原因「清單 N 款只跑 M 款，缺 list_idx …」。清單外的款只提示、不算覆蓋；缺 `list_idx` 的列無法歸位、不算覆蓋。
-無清單檔→擋綠「覆蓋率未知（無清單）」，`partial_confirmed.no_list: true` 才放行。上列欄位形狀錯（new）→擋綠並說明。
+無清單檔→擋綠「覆蓋率未知（無清單）」，`partial_confirmed.no_list: true` 才放行。上列欄位形狀錯→擋綠並說明。
+**預定清單由 init 寫入**：`init_run_meta.py --game NAME`（可重複，順序＝清單序、`idx` 從 1 起）寫出 `full-game-list.json`＝`{"games":[{"idx":1,"name":"NAME","nth":0,"source":"init_run_meta"},…]}`（清單只能由 init 寫，不得手改或覆寫）。每日單款／單桌段只有 1 項（帶一個 `--game`）；**games 列的 `list_idx` 必須帶對應清單項的 `idx`，同一款多輪（一輪一行）的列共用同一個 `list_idx`**（覆蓋以 `list_idx` 的集合判定，多列共用同一個不會誤判）。預定清單內的款／桌沒跑到（沒有任何帶該 `list_idx` 的列）＝擋綠；沒給 `--game` 就沒有清單，報告因「無清單」不算全綠（除非 `partial_confirmed.no_list` 確認）。**預定清單的封閉規則**（清單只要有**任一項**帶 `"source"` 鍵，**或** run-meta 有 `planned_games` 錨點，就套用；`init --game` 寫出的每項都帶 `"source":"init_run_meta"`）：
+1. 每一列都必須歸到某個預定項（`list_idx` 在清單內）且 `name`（Python `str.strip()`：去頭尾空白，含全形空白與 NBSP，**不去零寬空白**；內部逐字）等於預定名；缺 `list_idx`、`list_idx` 在清單外、名稱不符一律擋綠（`plan_unbound_rows`／`name_mismatch`，`data_fix`），報告列「預定名 vs 實際名」與 idx。被重測取代的錯名列仍計入（保守、可見）。
+2. **第二錨點 `planned_games`**：`init --game` 同時在 run-meta 寫 `"planned_games":[名稱…]`（依序對應 idx 1..N；只補不覆蓋、相同冪等、不同退出 2；`--extra` 不得帶此鍵）。run-meta 有此鍵＝init 曾寫預定清單，之後清單被洗掉標記、換成不可列舉檔、刪除、清空、頂層放 `source`、名稱或順序被改，一律 `plan_shape`（`data_fix`）；錨點本身形狀錯（非空字串 list 以外）也是 `plan_shape`。清單有標記但 run-meta 無錨點時照本規則其餘各點（不放寬）。此鍵不影響驗證器的其他檢查。
+3. **不接受任何確認放行**：`partial_confirmed` 的 `missing_list_idx`／`no_list`／`list_unusable` 對這種清單一律無效（報告註明已忽略）。每日段的預定項沒測到（含捕魚進不去改跑電子替補）**沒有任何方法變綠**，替補款自己的下注驗證照常。
+4. 標記形狀不對就擋（`plan_shape`）：部分項有標記部分沒有、`source` 值不是 `"init_run_meta"`（拼錯不會被當成沒標記）、帶標記項 `name` 不是非空字串（空名稱會讓比對恆通過）。
+5. 報告（四個輸出）印一行：「預定名稱比對：N 項已比對」；非 init 寫的清單印「未套用（清單非 init 寫入）」。
+沒有任何項帶 `source` 的清單（SKILL run mode 抓的清單、手寫清單）完全不套用：全庫實測有清單名與列名不同語言的 run（5 個目錄），不同源。
+**名稱比對的極限**：比的是 runner 寫進列的 `name`（runner 須寫「實際進到那一款」的名稱）；若 runner 進了 B 卻寫 A，機械上看不出來，只能靠截圖／後台遊戲名人工核對。錨點同理只防「清單被改」，防不了 runner 寫錯 `name`；預定項沒測到（含替補）沒有任何方法變綠。**批次工具流程的限制**：`append_batch` 以 `game_name or name or list_name` 回填列名，腳本沒回遊戲內名稱時回填的是清單名，名稱比對恆通過；若回填譯名則誤紅。預定清單（`init --game`）主要給每日段手動 runner，搭配批次工具時名稱比對的保證較弱。**已知極限**：未帶 `--game` 的段，事後手寫的清單不論有沒有標記，機械上都分不出是不是預定的，可以綠；init 拒收只擋住透過 init 補錨點這條路。
+已存在 `full-game-list.json` 時 init：內容相同＝冪等；不同＝退出 2、不覆蓋。結果檔已有列且尚無清單時帶 `--game`＝退出 2（預定清單須在開跑前寫入，不可事後補）。**區分**：每日段（一段 1 款或 1 桌）一律用 `init --game` 寫預定清單；「不可列舉標記檔」只限 SKILL run mode 的真人品牌批次、無法事先列出桌清單時。
 `full-game-list.json` 可為頂層 list 或 `{"games":[…]}`；檔案存在但 JSON 壞／形狀不對＝產生器非零退出，不當作沒清單。
-**不可列舉清單**：頂層是 object、`games` 缺或為空 list、且帶任一標記（`source` 必須**完全等於小寫** `"unenumerable"`，大小寫或空白不同不算；`"source":"unenumerable"`、`"enumerable":false`、`"unenumerable":true`）的標記檔（真人等無法列出遊戲的型態；例 `{"source":"unenumerable","note":"…","games":[]}`）→ 覆蓋率顯示「不可列舉（以對帳為準）」，**不分 new／legacy 都不擋全綠、不需 `partial_confirmed`**；但 games 有效列數為 0 時判非全綠（原因「不可列舉清單且無任何測試紀錄」）。`games` 非空時有標記也照一般清單處理。沒有標記的空清單＝形狀錯；object 既無 `games` 也無標記＝形狀錯、非零退出。**例外**：不可列舉時 run-meta 的 `planned_list_idx`／`partial_confirmed` 形狀錯只提示、不擋全綠（沒有清單可比對，這些欄位不參與判定）。
+**不可列舉清單**：頂層是 object、`games` 缺或為空 list、且帶任一標記（`source` 必須**完全等於小寫** `"unenumerable"`，大小寫或空白不同不算；`"source":"unenumerable"`、`"enumerable":false`、`"unenumerable":true`）的標記檔（真人等無法列出遊戲的型態；例 `{"source":"unenumerable","note":"…","games":[]}`）→ 覆蓋率顯示「不可列舉（以對帳為準）」，**不擋全綠、不需 `partial_confirmed`**；但 games 有效列數為 0 時判非全綠（原因「不可列舉清單且無任何測試紀錄」）。`games` 非空時有標記也照一般清單處理。沒有標記的空清單＝形狀錯；object 既無 `games` 也無標記＝形狀錯、非零退出。**例外**：不可列舉時 run-meta 的 `planned_list_idx`／`partial_confirmed` 形狀錯只提示、不擋全綠（沒有清單可比對，這些欄位不參與判定）。
 覆蓋率顯示字樣（run-summary「覆蓋率」與 qa 報告 KPI 一致，「總款數」在無法得知時也用同一字樣）：
 - `X/N`：清單內跑過 X 款／清單 N 款（未寫 `planned_list_idx`）；
 - `指定範圍 M/K；清單內跑過 X/N`：有 `planned_list_idx` 時；
-- `未知（無清單）`（沒有清單檔）、`未知（空清單）`（清單檔存在但 0 項）、`未知（清單 idx 有誤）`（清單項 idx 缺／壞／重複，legacy 同樣顯示但只提示）、`不可列舉（以對帳為準）`（不可列舉標記檔）。
-清單項必須用 `idx` 欄存清單序（`run_idx`／`lobby_idx` 不當別名；缺 `idx` 時 new 擋綠並提示偵測到的欄名）。清單 `idx` 接受整數或純數字字串（如 `"3"`）；games 列的 `list_idx` 必須是整數（字串不算、視為缺）。
+- `未知（無清單）`（沒有清單檔）、`未知（空清單）`（清單檔存在但 0 項）、`未知（清單 idx 有誤）`（清單項 idx 缺／壞／重複）、`不可列舉（以對帳為準）`（不可列舉標記檔）。
+清單項必須用 `idx` 欄存清單序（`run_idx`／`lobby_idx` 不當別名；缺 `idx` 時擋綠並提示偵測到的欄名）。清單 `idx` 接受整數或純數字字串（如 `"3"`）；games 列的 `list_idx` 必須是整數（字串不算、視為缺）。
 `partial_confirmed` 放行還要求預期範圍內實跑至少 1 款（有 `planned_list_idx` 看指定範圍內，沒有看清單內），否則擋綠。
 run-summary「覆蓋率」：未寫 `planned_list_idx` 時＝清單內跑過的款／清單款（X/N）；有 `planned_list_idx` 時分開顯示「指定範圍 M/K；清單內跑過 X/N」（M＝預期範圍內跑過、K＝預期款數、X＝清單內跑過、N＝清單款數；實跑超出指定範圍的款另以提示列出）。無清單時顯示「未知（無清單）」。qa 報告另保留「通過類款數」（乾淨＋附條件通過）。
-另：`idx` 不是整數的列（null、小數、布林、字串、缺欄）不進餘額鏈、報告註明列數，且**不分 profile 一律不算全綠**。
+另：`idx` 不是整數的列（null、小數、布林、字串、缺欄）不進餘額鏈、報告註明列數，且一律不算全綠。
 
 ## 編號
 | 欄 | 意義 |
 |---|---|
 | `idx` | **執行序**：寫入該列時「檔內現有最大 idx ＋ 1」，整檔唯一、遞增。補跑／重測也是新 idx。餘額鏈、截圖檔名（`g{idx}-*.png`）都用它。 |
 | `id` | 執行序識別字串（如 `g001`）。**不是代碼來源**：報告的代碼欄只認 `code`，或以 `list_idx` 查清單且名稱吻合；查無／被名稱守門拒絕時一律留空，不從 `id` 推。 |
-| `list_idx` | **清單序**：對應 `full-game-list.json` 的 `idx`。code／名稱查表用它（無 `list_idx` 才退回 `idx`，僅限舊資料）。`--range` 指的是它。 |
+| `list_idx` | **清單序**：對應 `full-game-list.json` 的 `idx`。code／名稱查表用它（無 `list_idx` 才退回 `idx`，僅供名稱／代碼查表；覆蓋判定只認 `list_idx`）。`--range` 指的是它。 |
 
-`lobby_idx`、`run_idx` 等不是別名（舊資料有重複／語義不明），驗證器與報告不讀。
+`lobby_idx`、`run_idx` 等不是別名（曾有重複／語義不明的情形），驗證器與報告不讀。
 
 ## 兩種列形（同款不得混用）
 - **一款一行**：必填 `rounds`（整數 >=0，該列含幾輪）；`bet`／`delta`／`win` 為該款合計。
 - **一輪一行**：必填 `round`（輪序整數 >=1），同款多列；每列是該輪的 `bet`／`delta`／`win`。
 - 通過類（`PASS` 與附條件通過）列的 `rounds` 必須 >=1；非通過列可填實際嘗試輪數、`0` 或 `null`（沒量到）。
-- `rounds` 與 `round` 不得同列並存；`rounds` 不得是 list（舊版寫法）；局號不可寫進 `round`（用 `round_id`）。
+- `rounds` 與 `round` 不得同列並存；`rounds` 不得是 list（已不接受的寫法）；局號不可寫進 `round`（用 `round_id`）。
 - 同款（判定規則見最後一節：`code` 優先，其次 `list_idx`，其次正規化 `name`；union-find 分組）若既有 `rounds` 列又有 `round` 列＝混用，驗證器報錯；
   同款同 `round` 重複出現且後者沒有 `retest_of`＝報錯。
 
@@ -61,10 +71,10 @@ run-summary「覆蓋率」：未寫 `planned_list_idx` 時＝清單內跑過的�
 - 重測類 status 必帶 `retest_of`；帶 `retest_of` 的列 status 不得是乾淨 `PASS`（否則一個假 PASS 就能抹掉原列的失敗）。
 - `retest_of` 須指向**存在、唯一、idx 較小、同款**的列；多列重測同一原列（分叉）視為歧義，報錯且不採用。
 - 統計與覆蓋率「同款取最後一次」：被合法 `retest_of` 指到的原列不計入統計（`report_common.effective_rows`）；
-  一輪一行時重測列與原列的 `round` 必須相同，否則視為斷鏈。斷鏈一律不採用、全部列照計並由驗證器報錯。legacy 資料若帶合法 `retest_of`，一樣套用取代。**餘額鏈永遠算全部列。**
+  一輪一行時重測列與原列的 `round` 必須相同，否則視為斷鏈。斷鏈一律不採用、全部列照計並由驗證器報錯。**餘額鏈永遠算全部列。**
 
 ## 型態分流與注單紀錄閘門（`flow_kind`）
-`flow_kind` 決定一列走哪套通過閘門（run-meta 層級，列上可覆寫；見上節）。維持 `schema_version=2`：同一個 v2 的 new profile 下 `flow_kind` 必填。
+`flow_kind` 決定一列走哪套通過閘門（run-meta 層級，列上可覆寫；見上節）。維持 `schema_version=2`：`flow_kind` 必填。
 
 | 型態 | 通過類列的閘門 |
 |---|---|
@@ -99,7 +109,7 @@ run-summary「覆蓋率」：未寫 `planned_list_idx` 時＝清單內跑過的�
 - 顯示注單號時 `bo_betid` 優先、退回 `betid`（`betid_str`）；`betid` 不再從 `bo_betid` 回填。
 
 ## 與對帳（reconcile_bo.py）的對應
-- 每列預期輪數：`rounds_count`→`rounds_attempted`→`rounds`（整數，舊版 list 取長度）→一輪一行列（`round` 為 1..1000 的整數、無 `rounds`）固定 1。
+- 每列預期輪數：`rounds_count`→`rounds_attempted`→`rounds`（整數；list 寫法已不接受，由驗證器報錯）→一輪一行列（`round` 為 1..1000 的整數、無 `rounds`）固定 1。
   一輪一行**只檢查每列 1 張單，不檢查同款逐輪列數**。輪數與後台張數不符會擋全平。
 - 後台標準檔 `bo-rows.jsonl` 的局號正名 `round_id`（`round` 為向下相容別名），與 games 的 `round`（輪序）無關。
 
@@ -133,8 +143,8 @@ run-summary「覆蓋率」：未寫 `planned_list_idx` 時＝清單內跑過的�
 - 報告呈現（D2a）：摘要列「N 款中獎值為推估（待後台對帳）」（`est_win` 有值、`win` 與 `est_win` 並存、或 `win_is_estimate` 為 true 的款；只統計，不影響全綠）。
   「中獎」分兩類：**畫面讀到**（`win` 為觀測值且 >0，只看 `win`）／**依餘額推定**（`win` 為 null 或來源不明時，結算後 > 下注前 − 注額；明細附依據句，
   可能受前一款派彩晚入帳影響；**只對通過類列推定**——下注沒成立的列〔`BET_NOT_PLACED`、`LOAD_FAIL` 等〕餘額沒動時這個不等式恆成立，推定會把沒下注誤報成中獎）。`win` 觀測為 0 就不算中獎，即使餘額看似增加。報告不得把推定寫成「觀察到中獎」。
-- 驗證器除檢查型別外（`bet_debited`／`bet_record_seen`／`win_equals_bet` 必須是布林或 null，字串「true」＝錯誤；`est_win`、`immediate_bal` 與 `before_bal` 同為數字或 null，空字串／字串數字／布林＝錯誤；填 0 不警告），另有兩條機械規則（**只在 new profile 計入錯誤**；legacy 只當提醒、不擋全綠）：
-  - `bet_evidence`：通過類列（含附條件通過）的 `bet_debited` 與 `bet_record_seen` **兩欄必填**（值可為 null，代表沒觀測），且**至少一個為 `true`**。new profile 下：缺任一欄（含兩欄皆缺、只寫一欄）、或兩欄都沒有 `true`（含兩欄皆 null）→ 錯誤；一 true 一缺欄也是錯誤（缺欄＝沒交代另一證據的觀測狀態）。legacy profile（舊資料沒有這些欄）：缺欄不評估、不報；兩欄都在但無 true 仍只當提醒。真人／捕魚等以遊戲內或平台紀錄為閘門的型態同樣適用：通常 `bet_record_seen` 為 `true`，`bet_debited` 照實填 `true`／`false`／`null`，不得省略欄位。非通過類列（`BET_UNCONFIRMED` 等）不受此規則管。
+- 驗證器除檢查型別外（`bet_debited`／`bet_record_seen`／`win_equals_bet` 必須是布林或 null，字串「true」＝錯誤；`est_win`、`immediate_bal` 與 `before_bal` 同為數字或 null，空字串／字串數字／布林＝錯誤；填 0 不警告），另有兩條機械規則（錯誤計入 rc、不算全綠）：
+  - `bet_evidence`：通過類列（含附條件通過）的 `bet_debited` 與 `bet_record_seen` **兩欄必填**（值可為 null，代表沒觀測），且**至少一個為 `true`**。缺任一欄（含兩欄皆缺、只寫一欄）、或兩欄都沒有 `true`（含兩欄皆 null）→ 錯誤；一 true 一缺欄也是錯誤（缺欄＝沒交代另一證據的觀測狀態）。真人／捕魚等以遊戲內或平台紀錄為閘門的型態同樣適用：通常 `bet_record_seen` 為 `true`，`bet_debited` 照實填 `true`／`false`／`null`，不得省略欄位。非通過類列（`BET_UNCONFIRMED` 等）不受此規則管。
   - `win_consistency`：`win_equals_bet` 為布林但與觀測的 `win`／`bet` 矛盾（容差 0.01）→ 錯誤；`win` 為 null 卻 `win_equals_bet` 非 null → 錯誤；`win` 與 `est_win` 同時非 null → 錯誤。
   限制：驗證器只能擋「欄位彼此矛盾」，擋不住「欄位本身是推測填的」（觀測真偽仍靠截圖與後台對帳）。
 - 真人／捕魚等以遊戲內或平台紀錄為閘門的型態，通過列 `delta` 可為 null 的既有規則（見「null 規則」）照舊。
@@ -145,12 +155,12 @@ run-summary「覆蓋率」：未寫 `planned_list_idx` 時＝清單內跑過的�
 - 一輪一行（各列 `round` 不同）→ 同一輪重複的列先取最後一行，再對各輪取最差（未知＞非通過＞附條件通過＞乾淨通過）：10 輪中任一輪（最後一次）失敗＝該款非通過。
 - 邊界：缺 `idx` 的列排在有 `idx` 者之前（有 `idx` 的優先當最後一行）；同 `idx` 取檔內較後者；同款若既有無 `round` 的列又有逐輪列，無 `round` 的列另取最後一行，再與各輪一起取最差。
 - `all_green` 仍逐**列**判（任何一列非乾淨就不算全綠），不受「以最後一行為準」影響；因此「款以最後一次計為通過」但同款較早列非乾淨時，報告仍非全綠，且三支工具都會註明「N 列非乾淨（同款以最後一次計為通過）」。
-「N 款」指標（乾淨通過／覆蓋率／已覆蓋款數）都用不重複款數；一輪一行的 1 款×10 輪算 1 款。重試列數＝實際被採用的 `retest_of` 連結數；沒有 `retest_of` 的舊資料另顯示「同款重複執行 N 列」（不含一輪一行的合法多列），並註明「以最後一次為準」。
+「N 款」指標（乾淨通過／覆蓋率／已覆蓋款數）都用不重複款數；一輪一行的 1 款×10 輪算 1 款。重試列數＝實際被採用的 `retest_of` 連結數；沒有 `retest_of` 的重複執行另顯示「同款重複執行 N 列」（不含一輪一行的合法多列），並註明「以最後一次為準」。
 名詞：run-summary 的「覆蓋率」＝跑過的款／清單款數；qa 報告的「通過類款數」＝逐款分級為乾淨或附條件通過的款數（JSON 鍵 `games_covered`）。列數（執行列、明細表、餘額鏈）仍是全部列。
 
 ## 欄位清單
 <!-- fields:begin -->
-- 必填：`idx`、`name`、`status`、`rounds`（一款一行）或 `round`（一輪一行）；通過類列在 new profile 下 `bet_debited`、`bet_record_seen` 也必填（值可 null，至少一 true，見 bet_evidence）
+- 必填：`idx`、`name`、`status`、`rounds`（一款一行）或 `round`（一輪一行）；通過類列 `bet_debited`、`bet_record_seen` 也必填（值可 null，至少一 true，見 bet_evidence）
 - 建議：`list_idx`、`code`、`gid`
 - 型態與紀錄筆數（非 spin 列用）：`flow_kind`（列上覆寫）、`rec_count_before`、`rec_count_after`、`shots`、`shot_details`
 - 量測：`bet`、`delta`、`win`、`est_win`、`before_bal`、`immediate_bal`、`after_bal`
@@ -170,8 +180,8 @@ runner 文件 `.claude/agents/game-batch-runner.md` 的 status 清單區塊必�
 重測類 status＝`report_common.RETEST_STATUSES`。
 
 ## 驗證器（`scripts/validate_games_jsonl.py`）
-`uv run scripts/validate_games_jsonl.py <report_dir> [--profile auto|new|legacy] [--json]`；rc：0 無錯（或 legacy）、
-1 new 有錯、2 致命。檢查項（每項輸出 evaluated／skipped／violations；evaluated==0 標「未評估」而非通過）：
+`uv run scripts/validate_games_jsonl.py <report_dir> [--json]`；rc：0 無錯、
+1 有錯、2 致命。檢查項（每項輸出 evaluated／skipped／violations；evaluated==0 標「未評估」而非通過）：
 
 | 檢查 | 內容 |
 |---|---|
@@ -187,24 +197,21 @@ runner 文件 `.claude/agents/game-batch-runner.md` 的 status 清單區塊必�
 | `alias_conflict` | `betid` 與別名、`round_id` 與別名同列不同值 |
 | `null_vs_zero` | 見「null 規則」 |
 | `pass_needs_measure` | 通過類列 `delta` 應是數字（個別缺＝警告）；`spin`（含型態無法判定）通過列全缺＝錯誤；真人／捕魚／other 通過列 `delta` 全 null＝警告（結算讀值未經機械驗證） |
-| `bet_evidence` | 通過類列兩證據欄皆存在且無 `true`＝錯誤（缺欄不報）；非 spin 列的筆數證據（live／other +1、捕魚增加）視為紀錄證據而放行 |
+| `bet_evidence` | 通過類列兩證據欄必填（可為 null）且至少一個為 `true`；缺欄、或兩欄皆無 `true`＝錯誤；非 spin 列的筆數證據（live／other +1、捕魚增加）視為紀錄證據而放行 |
 | `win_consistency` | `win_equals_bet` 與 `win`／`bet` 矛盾、`win` 為 null 而 `win_equals_bet` 非 null、`win` 與 `est_win` 並存＝錯誤 |
 | `arith_settle` | 通過類列 `after_bal == before_bal − bet + win`（容差 0.01），對不上＝**警告**（只提醒）；略過：`win` 為 null、`est_win` 有值或 `win_is_estimate` 為 true（推估款，算式由 `after−before+bet` 反推、恆成立）、`delta` 為 null 的型態、`PASS_WITH_ANOMALY`、缺任一數值 |
 | `immediate_debit` | 觀測到 `bet_debited` 為 true 時，若 `immediate_bal`、`before_bal`、`bet` 都有值，要求 `immediate_bal ≈ before_bal − bet`（容差 0.01），對不上＝**警告**（只提醒） |
-| `schema_version_hint` | 僅 legacy：任一列含 `bet_debited` 或 `bet_record_seen` 欄＝警告「疑似新資料漏標 schema_version」；new 不適用（標 `skipped_new`） |
-| `flow_kind` | run-meta 必須有 `flow_kind`（`spin`／`live`／`fishing`／`other`）；缺、非枚舉＝錯誤；列上 `flow_kind` 覆寫也須在枚舉內。legacy 不評估（標 `skipped_legacy`） |
+| `flow_kind` | run-meta 必須有 `flow_kind`（`spin`／`live`／`fishing`／`other`）；缺、非枚舉＝錯誤；列上 `flow_kind` 覆寫也須在枚舉內 |
 | `record_gate` | `live`／`other` 通過類列：`bet_record_seen` 為 `true` 或筆數剛好 +1；`fishing` 場列：`bet_record_seen` 為 `true` 或筆數增加，否則只能 `PASS_PENDING_BO`；無真人／捕魚／other 列時標 `not_applicable` |
 | `rec_count` | 紀錄筆數型別與一致性（真人／other／捕魚場列）：非負整數；`seen=true` 但沒增加、`seen=false` 但增加＝錯誤；真人／other 增量 >=2＝錯誤；捕魚 `shots`／`shot_details` 型別；無真人／捕魚／other 列時標 `not_applicable` |
 
-legacy 時不評估 `required_fields`、`row_shape`、`shape_mix`（舊資料沒有這些欄），其餘當提醒。
+所有檢查一律評估，沒有任何檢查因「舊格式」被略過。
 
-**提醒類檢查（`arith_settle`、`immediate_debit`、`schema_version_hint`）一律只產生 warning**：不改 rc、不改 status、不進全綠的阻擋條件
-（全綠只看 `blocks_green` ＝ rc 為 1／2）。報告頂端另有**黃色提醒框**列出對不上的 `idx`（兩種 profile 都顯示；超過 30 筆標「顯示 N/M」）。
+**提醒類檢查（`arith_settle`、`immediate_debit`）一律只產生 warning**：不改 rc、不改 status、不進全綠的阻擋條件
+（全綠只看 `blocks_green` ＝ rc 為 1／2）。報告頂端另有**黃色提醒框**列出對不上的 `idx`（超過 30 筆標「顯示 N/M」）。
 容差 0.01 沿用「`win_equals_bet`／PASS 公式」的既有定義；比較前先取 6 位小數，避免浮點雜訊誤報。`arith_settle` 與 `immediate_debit`
 的「略過」要計入 `skipped`，沒有任何可驗列時標「未評估」而不是通過。
-**新產出必標 `schema_version` 與 `flow_kind`**（`scripts/init_run_meta.py` 每段開跑前寫入；批次工具 `append_batch` 自動建 run-meta 時須帶 `--flow-kind spin`，且只接受 spin，`make_batch`／`append_batch` 遇 `live`／`fishing`／`other`（run 或列層級）、或 v2 缺 `flow_kind` 一律退出 2、不寫任何檔）：舊報告缺版本號是合法的 legacy（不提醒、照舊跳過證據檢查），
-但 legacy 資料若已出現 `bet_debited`／`bet_record_seen` 欄，代表新 run 忘了標版本，`schema_version_hint` 會提醒。
-`schema_version_hint` 全掃所有列（`evaluated`＝列數），只報一筆提醒（第一個含該欄的列），總列數寫在訊息裡；欄位「存在但值為 null」也算有該欄。
+**產出必標 `schema_version` 與 `flow_kind`**（`scripts/init_run_meta.py` 每段開跑前寫入；批次工具 `append_batch` 自動建 run-meta 時須帶 `--flow-kind spin`，且只接受 spin，`make_batch`／`append_batch` 遇 `live`／`fishing`／`other`（run 或列層級）、或 v2 缺 `flow_kind` 一律退出 2、不寫任何檔）。`make_batch` 對「沒有 run-meta／壞檔／缺版本」的目錄（含已有結果列的舊目錄）一律退出 2、不寫帳本、不寫 `--out`，提示「舊資料請開新目錄」。缺版本不會被默默當成 2：整份報告致命、不算全綠。
 
 **已知盲區與適用範圍**
 - **0901 版 append 的回填列**：舊工具把推估值直接填進 `win`，且沒有 `est_win`／`win_is_estimate` 標記。這類列（`win` 有值、卻無 `est_win`、`win_is_estimate`）**無法與觀測值區分**，報告可能把它計為「畫面讀到中獎」，`arith_settle` 對它恆通過（`win` 由同一公式反推）。不要用 `win_source` 之類自由文字判斷（結構化欄位只放觀測值，裁決不住在自由文字）；這是已知盲區，不是已解決。
@@ -222,7 +229,7 @@ legacy 時不評估 `required_fields`、`row_shape`、`shape_mix`（舊資料沒
   - 保證：同群內任兩列不會有「比對為假」；`code` 相同必同群；結果與輸入順序無關（窮舉測試守住）。
   - 理由：同一款在不同批次／重排後 `list_idx` 可能不同，以 `code` 為準才不會拆開同款；沒有 `code` 的列不當橋把不同款併起來。
 - 重測類 status 集合：`PASS_ON_RETEST`、`PASS_MANUAL_RETEST`。
-- `list_idx` 在 new 為警告而非必填。
+- `list_idx` 在驗證器層級是警告而非必填；但覆蓋判定只認 `list_idx`，缺了就算沒跑到預定清單的款（擋綠），所以每列都應帶。
 - 0 值只對 `bet`／`before_bal`／`after_bal`（以及特定 status 下的 `delta`／`win`）警告，且不影響結果碼。
 
 **沒有可用清單時的 planned 比對**：無清單、空清單、清單 idx 有誤這三種情況下，若有 `planned_list_idx`，仍以 `缺款 = planned − 已跑 list_idx` 比對（planned 本身是整數集合，不需要清單）；缺款非空時另加一條 confirmable 原因（`missing`／`zero_ran`／`unplaced_rows`），須 `missing_list_idx` 吻合才放行，清單那條仍要 `no_list`／`list_unusable` 確認，兩條各自確認、都過才全綠。覆蓋文字附「；指定範圍 M/K」。清單不可用時無法判斷 planned 是否為清單子集，**不檢查**。`list_idx_bad` 原因文字附「清單有效 idx N 項、其中已跑 X 項」。不可列舉清單不參與（planned 不參與判定）。
@@ -233,4 +240,4 @@ legacy 時不評估 `required_fields`、`row_shape`、`shape_mix`（舊資料沒
   - `missing`（有缺款）、`zero_ran`（預期範圍內實跑 0 款）、`unplaced_rows`（有列缺 `list_idx`）→ `partial_confirmed.missing_list_idx` ＝實際缺款；已寫但對不上＝未確認、要重問；
   - `no_list`（無清單檔）→ `partial_confirmed.no_list: true`；
   - `empty_list`（空清單檔）、`list_idx_bad`（清單項 idx 缺／壞／重複，含只有 `run_idx`／`lobby_idx`）→ `partial_confirmed.list_unusable` ＝當前原因碼；放行後提示「測試人員確認清單不可用：…」，覆蓋文字維持「未知（空清單）」／「未知（清單 idx 有誤）」；有 planned 時附「；指定範圍 M/K」後綴。
-- `data_fix`（需修正資料，不問人、不寫確認欄位）：`planned_not_subset`、`planned_shape`、`partial_confirmed_shape`（含 `list_unusable` 不是字串）、`bad_idx_rows`（games 有 `idx` 非整數的列；不分 profile、含不可列舉都加）、`unenumerable_no_rows`。
+- `data_fix`（需修正資料，不問人、不寫確認欄位）：`planned_not_subset`、`planned_shape`、`partial_confirmed_shape`（含 `list_unusable` 不是字串）、`bad_idx_rows`（games 有 `idx` 非整數的列；含不可列舉都加）、`unenumerable_no_rows`。

@@ -178,9 +178,9 @@ def check_meta(report_dir, existing_rows, flow_kind_arg=None):
     mp = os.path.join(report_dir, "run-meta.json")
     if not os.path.exists(mp):
         if existing_rows:
-            raise BatchError(f"{report_dir} 沒有 run-meta.json，但結果檔已有 {len(existing_rows)} 列：這是舊格式資料，"
+            raise BatchError(f"{report_dir} 沒有 run-meta.json，但結果檔已有 {len(existing_rows)} 列：這是舊資料（不支援），"
                              f"本工具不會替它補 schema_version（會讓舊列被改用新規則檢查）。"
-                             f"請自行確認後建立 run-meta.json 再執行。")
+                             f"請開新的 run 目錄重跑。")
         if flow_kind_arg is None:
             raise BatchError("要自動建立 run-meta.json 但沒有 --flow-kind：型態必填、不給預設（本工具只接受 --flow-kind spin）；"
                              "建議由編排層先用 scripts/init_run_meta.py 寫好 run-meta。")
@@ -193,7 +193,7 @@ def check_meta(report_dir, existing_rows, flow_kind_arg=None):
     if not isinstance(meta, dict):
         raise BatchError("run-meta.json 頂層不是 JSON object")
     v = meta.get("schema_version")
-    if v != SCHEMA_VERSION or isinstance(v, bool):
+    if type(v) is not int or v != SCHEMA_VERSION:       # 2.0／True 不是整數 2：放行會寫進必定致命的目錄
         raise BatchError(f"run-meta.json 的 schema_version 是 {v!r}（缺欄視同不符），本工具只寫 schema_version={SCHEMA_VERSION} 的格式；"
                          f"不覆蓋、不寫入。")
     if "flow_kind" not in meta:
@@ -296,7 +296,7 @@ def finalize(row, warnings, downgraded, other_downgrades):
     extra = ""
     bnp_problem = None
     if st == "BET_NOT_PLACED":
-        pr = rerun_problem(_view(row), st, True)       # 與 make_batch 共用的唯一述詞：列上有下注跡象或無法判斷就不得標 BET_NOT_PLACED
+        pr = rerun_problem(_view(row), st)       # 與 make_batch 共用的唯一述詞：列上有下注跡象或無法判斷就不得標 BET_NOT_PLACED
         if pr:
             bnp_problem = f"列上有下注跡象或無法判斷：{pr[2]}"
     if bnp_problem:
@@ -334,14 +334,14 @@ def finalize(row, warnings, downgraded, other_downgrades):
             other_downgrades.append(f"list_idx {row['list_idx']}：PASS → BAL_UNREADABLE（{'、'.join(miss)}）")
     if is_passing_family(st) and not ev:
         warnings.append(f"{where}：通過類 status {st} 兩項下注成立證據都不是 true（本工具只降級 PASS，不改其他狀態；"
-                        f"驗證器在 new profile 會報錯）")
+                        f"驗證器會報錯）")
     passing = is_passing_family(st)
     if not passing and (ev or not _empty_betid(row.get("betid"))):
         warnings.append(f"{where}：非通過類 status {st} 卻有下注成立證據或注單號（bet_debited={row['bet_debited']!r}、"
                         f"bet_record_seen={row['bet_record_seen']!r}、betid={row.get('betid')!r}），可能已下注；"
                         f"重跑前先查遊戲內投注紀錄／後台，不要直接重跑")
     if st in ("LOAD_FAIL", "BET_NOT_PLACED"):
-        pr = rerun_problem(_view(row), st, True)
+        pr = rerun_problem(_view(row), st)
         # 落檔標記：append 當下看到的是 runner 原始回傳，落檔的列已丟掉 rounds／est_win 等鍵；make_batch 只看得到落檔的列，
         # 所以把這一刻的結論寫進去，make_batch 不得把「有跡象」覆蓋成「未見」。
         row["rerun_marker"] = "trace_or_unknown" if pr else "no_trace"

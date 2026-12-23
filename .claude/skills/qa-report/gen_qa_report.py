@@ -19,7 +19,8 @@ from report_common import (CLEAN_PASS, CONDITIONAL_PASS, CONDITIONAL_PASS_STATUS
                            status_warnings_html, summarize_games, ambiguity_note, nonclean_note,
                            coverage_check, final_all_green, gate_html, load_game_list_ex, load_run_meta, lkey,
                            narrative_conflicts, narrative_conflicts_html, sanitize_narrative,
-                           PASS_CRITERIA_SUMMARY, win_is_estimated, win_kind, game_groups_ex)
+                           PASS_CRITERIA_SUMMARY, win_is_estimated, win_kind, game_groups, game_groups_ex,
+                           FATAL_CHIP, FATAL_NOTE, ROWSTATE_NOTE, coverage_text, not_green_reason, present_level)
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts"))
 import validate_games_jsonl as vg  # noqa: E402
@@ -178,8 +179,12 @@ def _sev_chip(v):
             f'⚠ 無效嚴重度：{esc(c)}</span>')
 
 
-def build_defects(nar):
-    """回傳 (full 版整節 HTML, simple 版彙總表 HTML)；無 defects 時兩者皆為空字串。"""
+_UNVERIFIED_TAG = "敘述者填寫，未經機械驗證"
+
+
+def build_defects(nar, unverified=False):
+    """回傳 (full 版整節 HTML, simple 版彙總表 HTML)；無 defects 時兩者皆為空字串。
+    unverified=True（notgreen）：缺陷清單是敘述者填寫的，加註「未經機械驗證」。"""
     ds = nar.get("defects") or []
     if not ds:
         return "", ""
@@ -218,6 +223,9 @@ def build_defects(nar):
             + f"</div><dl>{dl}</dl></div>")
 
     intro = nar.get("defects_note") or ""
+    if unverified:
+        intro = f"<b>{_UNVERIFIED_TAG}</b>" + (f"　{intro}" if intro else "")
+        sum_tbl = f'<p class="n" style="font-size:12px;color:#4a5058"><b>{_UNVERIFIED_TAG}</b></p>' + sum_tbl
     sec = ('  <section>\n'
            '    <div class="sec-head"><span class="sec-no">00</span><h2>缺陷清單 — 可直接回報</h2>'
            '<span class="en">Defect Register</span></div>\n'
@@ -253,7 +261,7 @@ def main():
     if not os.path.exists(games_path):
         sys.exit(f"ERROR: 找不到 {games_path}（請先跑 run）")
     # 載入 + 欄位正規化（report_common：壞行容錯、別名補 canonical 欄）
-    vres = vg.safe_validate(rd)               # 格式驗證（profile 由 run-meta 的 schema_version 決定）；例外＝紅燈
+    vres = vg.safe_validate(rd)               # 格式驗證（只認 schema_version=2，缺／錯＝致命）；例外＝紅燈
     games, bad_lines = load_games_ex(games_path)
     games = sorted(games, key=idx_sort_key)   # idx 為 null/缺欄的列排最後，不崩潰
     summ = summarize_games(games, bad_lines)  # 統計／覆蓋率：同款取最後一次（retest_of 鏈）、逐款取最差分級；餘額鏈與明細用全部列
@@ -266,7 +274,7 @@ def main():
     except ValueError as e:
         sys.exit(f"ERROR: {e}")
     glist_by_idx = {lkey(g.get("idx")): g for g in glist if lkey(g.get("idx")) is not None}
-    covg = coverage_check(games, glist_raw, meta, vres.get("profile"), unenum)
+    covg = coverage_check(games, glist_raw, meta, unenumerable=unenum)
     if a.input is None:
         nar = {}
     else:
@@ -279,8 +287,8 @@ def main():
     template = open(tpl_path, encoding="utf-8").read()
     reviewer = a.reviewer or nar.get("reviewer") or "QA"
 
-    # X-131 (4)：`alerts` 兩版**無條件**渲染。發現若只寫在 verdict.paragraphs[1:]，
-    # 簡版只取 [0] 會靜默吃掉它 —— 那是散文紀律，會復發；這裡給它機械保證的位置。
+    # X-131 (4)：ok 級 `alerts` 兩版**無條件**渲染（發現若只寫在 verdict.paragraphs[1:]，簡版只取 [0] 會靜默吃掉它）。
+    # 非 ok 級：notgreen 搬到「敘述者補充」區塊（不得靜默消失）、fatal 整份敘述不採用（見下方白名單區塊）。
     alerts = [x for x in (nar.get("alerts") or []) if str(x).strip()]
     alerts_html = ("".join(f"<li>{x}</li>" for x in alerts)) if alerts else ""
     defects_sec, defects_tbl = build_defects(nar)
@@ -323,7 +331,58 @@ def main():
     nunk = summ[UNKNOWN]
     abnormal = nfail + nunk            # 異常＝非通過＋未知；附條件通過另列、不算異常
     all_green = final_all_green(summ, vg.blocks_green(vres), covg)   # 狀態全綠 ∧ 驗證器不擋 ∧ 覆蓋不擋 ∧ 無非整數 idx
+    level = present_level(all_green, vres)          # ok｜notgreen｜fatal：頂端呈現分級（全綠不變；不綠不得維持綠色／通過字樣）
+    ng_reason = not_green_reason(vres, covg)
+    cov_txt = coverage_text(covg, level)
     narr_conflicts = narrative_conflicts(nar, all_green)             # N3：敘述與判定矛盾→頂端紅警示（不影響 all_green）
+    # ---- 敘述輸入的白名單（非 ok 級別）：頂端只放產生器內容，不靠「過濾敘述者字樣」----
+    #   notgreen：title／title_simple／sub／verdict（chips、paragraphs）／alerts 一律不採用；paragraphs 下移到「敘述者補充」區塊；
+    #             method／summary／evidence／recommendations／defects 照原位置。
+    #   fatal：整份敘述輸入都不採用（只印一行說明）。ok：全部照舊。
+    nar_given = bool(nar)
+    supp_paras, supp_alerts, narr_dropped = [], [], False
+    _NG_ALLOW = ("paragraphs", "alerts", "method", "summary", "evidence_note", "recommendations",
+                 "defects", "defects_note", "evidence_shots")
+    if level == "fatal":
+        narr_dropped, narr_conflicts, nar = nar_given, [], {}
+        reviewer = a.reviewer or "QA"
+        defects_sec, defects_tbl = build_defects(nar)
+    elif level == "notgreen":
+        _v = nar.get("verdict") if isinstance(nar.get("verdict"), dict) else {}
+        supp_paras = [p for p in (_v.get("paragraphs") or []) if str(p).strip()]
+        supp_alerts = list(alerts)
+        # 白名單（不是剔除清單）：只採用這些鍵；標頭欄位（brand／date／time_range／reviewer／site／account／viewport）、
+        # title／title_simple／sub／chips／verdict 與所有未知鍵一律忽略，標頭值只用 run-meta／資料／CLI。
+        nar = {k: v for k, v in nar.items() if k in _NG_ALLOW}
+        reviewer = a.reviewer or "QA"
+        defects_sec, defects_tbl = build_defects(nar, unverified=True)
+    if level != "ok":
+        alerts = []
+        alerts_html = ""
+    _GREY_BOX = ('background:#F0F1F3;border:1px solid #D3D6DB;border-left:4px solid #8A919B;color:#4a5058;'
+                 'padding:8px 14px;margin:10px 0;border-radius:4px;font-size:13px')
+    supp_html = ("" if not (supp_paras or supp_alerts) else
+                 f'<div class="nar-supp" style="{_GREY_BOX}"><b>敘述者補充（未經機械驗證，以上方判定為準）</b>'
+                 + "".join(f"<p>{p}</p>" for p in supp_paras)
+                 + (("<ul>" + "".join(f"<li>{x}</li>" for x in supp_alerts) + "</ul>") if supp_alerts else "")
+                 + "</div>")
+    # 「通過類款數·全庫」分母白名單：覆蓋不擋、或覆蓋原因碼僅 missing／zero_ran 時才顯示 N/M；其餘只顯示分子並註明無分母
+    _cov_codes = {x["code"] for x in covg["reason_codes"]}
+    den_ok = bool(lib_show) and (not covg["blocks"] or _cov_codes <= {"missing", "zero_ran"})
+    _lset = {lkey(e.get("idx")) for e in (glist or []) if isinstance(e, dict)} - {None}
+    if den_ok:       # 有分母時分子一律只算清單內的款（替補／清單外款不得進分子；ok 級也一樣，免得 2/1、3/2）
+        _eff = summ["eff"]
+        covered_show = sum(1 for ps, gr in zip(game_groups(_eff), summ["grades"])
+                           if gr in (CLEAN_PASS, CONDITIONAL_PASS)
+                           and any(is_int(_eff[i].get("list_idx")) and _eff[i].get("list_idx") in _lset for i in ps))
+    else:
+        covered_show = games_covered
+    if lib_show and not den_ok:
+        covered_txt, covered_lab_sfx = f"{covered_show}（覆蓋不完整，無分母）", ""
+    else:
+        covered_txt = f"{covered_show}/{lib_show}" if lib_show else str(covered_show)
+        covered_lab_sfx = ""
+    covered_label = "通過類款數（含附條件）" + ("·全庫" if den_ok else "")
     code_rejects = {}
     for g in games:
         code_of(g, glist_by_idx, code_rejects)
@@ -348,7 +407,8 @@ def main():
     if ambiguity_note(summ):
         extra_html += ('<div style="background:#F0F1F3;border:1px solid #D3D6DB;border-left:4px solid #8A919B;color:#4a5058;padding:8px 14px;margin:10px 0;border-radius:4px;font-size:13px">' + esc(ambiguity_note(summ)) + '</div>')
     warn_html = (narrative_conflicts_html(narr_conflicts) + vg.banner_html(vres) + gate_html(covg)
-                 + extra_html + status_warnings_html(summ, bad_lines))
+                 + extra_html + status_warnings_html(summ, bad_lines)
+                 + (f'<div style="{_GREY_BOX}">敘述輸入因資料致命未採用</div>' if narr_dropped else ""))
     deltas = [g["delta"] for g in games if num(g.get("delta"))]
     net = round(sum(deltas), 2) if deltas else None
 
@@ -457,11 +517,15 @@ def main():
         concl = (nar.get("verdict", {}).get("paragraphs") or [
             f"共 <b>{total} 列</b>"
             + (f"（{games_distinct} 款）" if games_distinct is not None else "")
-            + f"，<b>{npass} 款乾淨通過</b>"
+            + f"，<b>{npass} 款乾淨通過</b>" + (ROWSTATE_NOTE if level == "notgreen" else "")
             + (f"、附條件通過 {ncond} 款" if ncond else "")
             + f"、異常 {abnormal} 款；"
             "逐列見下方明細表"
             + (f"，其中 {n_betid} 列已記後台注單號可逐筆對單" if n_betid else "") + "。"])[0]
+        if level == "fatal":      # 致命：不得出現任何通過數字；逐列仍列出但不可採信
+            concl = f"<b>{FATAL_NOTE}</b>：{esc(ng_reason)}。共 {total} 列。"
+        elif level == "notgreen":
+            concl = f"<b>不算全綠：{esc(ng_reason)}</b>。" + concl
         srows = []
 
         def infer_div(g):
@@ -470,6 +534,8 @@ def main():
         for g in games:
             st = g.get("status", "?")
             st_cls = _st_cls(st, fail_cls="fail")
+            if level == "fatal" and st_cls == "pass":      # 致命：PASS 的綠色降級為中性，並明寫未驗證
+                st_cls, st = "skip", f"{st}（未驗證）"
             d = g.get("delta")
             d_cls = "pos" if (num(d) and d > 0) else ("neg" if (num(d) and d < 0) else "")
             wl = bo_wl_of(g)
@@ -491,21 +557,23 @@ def main():
                 f'<td class="note">{esc(g.get("note") or "")}{infer_div(g)}</td>'
                 "</tr>")
         sub_bits = " · ".join(esc(b) for b in (host, account, date_s, time_range, reviewer) if b)
-        kpis = [("覆蓋率（跑過款/清單款）", esc(covg["text"]), "neg" if covg["blocks"] else "")] + ([(("通過類款數（含附條件）·全庫" if lib_show else "通過類款數（含附條件）"),
-                   (f"{games_covered}/{lib_show}" if lib_show else str(games_covered)), "")]
-                if games_covered is not None else []) + [
+        kpis = [("覆蓋率（跑過款/清單款）", esc(cov_txt), "neg" if covg["blocks"] else "")] + ([(covered_label + (ROWSTATE_NOTE if level == "notgreen" else ""),
+                   covered_txt, "")]
+                if (games_covered is not None and level != "fatal") else []) + [
             ("執行列", (f"{total}（含 {n_retry_rows} 列重試）" if n_retry_rows
                       else f"{total}（同款重複執行 {summ['dup_rows']} 列，以最後一次為準）" if summ["dup_rows"] else str(total)), ""),
-            ("乾淨通過" + sup_note, f"{npass}/{n_eff}", "pos" if sok else ""),
-            ("附條件通過", str(ncond), "neg" if ncond else "pos"),
-            ("異常（非通過＋未知）", str(abnormal), "neg" if abnormal else "pos"),
+        ] + ([("通過統計", "致命：不顯示（資料無法驗證）", "neg")] if level == "fatal" else [
+            ("乾淨通過" + sup_note + (ROWSTATE_NOTE if level == "notgreen" else ""), f"{npass}/{n_eff}", "pos" if sok else ""),
+            ("附條件通過", str(ncond), "neg" if ncond else ("pos" if sok else "")),
+            ("異常（非通過＋未知）", str(abnormal), "neg" if abnormal else ("pos" if sok else "")),
+        ]) + [
             ("投注合計", money(total_bet), ""),
             ("淨輸贏 delta", signed(net) if num(net) else "—",
-             "neg" if (num(net) and net < 0) else "pos"),
+             "neg" if (num(net) and net < 0) else ("pos" if sok else "")),
             ("已記注單號", f"{n_betid} 列", ""),
         ]
         if wl_total is not None:
-            kpis.append(("後台輸贏合計", signed(wl_total), "neg" if wl_total < 0 else "pos"))
+            kpis.append(("後台輸贏合計", signed(wl_total), "neg" if wl_total < 0 else ("pos" if sok else "")))
         kpi_html = "".join(f'<span>{esc(k)} <b class="{c}">{v}</b></span>' for k, v, c in kpis)
         css = (
             ":root{--bd:#d8dde3;--mut:#6b7785;--pos:#0E7A57;--neg:#c0392b;--head:#1f2d3a}"
@@ -520,6 +588,7 @@ def main():
                ".alerts ul{margin:0;padding-left:4px}.alerts li{margin:2px 0}" if alerts_html else "")
             + ".concl{background:#fff;border:1px solid var(--bd);border-left:4px solid var(--pos);"
             "padding:10px 14px;margin-bottom:14px;font-size:13.5px}"
+            ".concl.notgreen{border-left-color:#c8860a}.concl.fatal{border-left-color:var(--neg)}"
             "table{width:100%;border-collapse:collapse;background:#fff;table-layout:auto}"
             "thead th{position:sticky;top:0;background:var(--head);color:#fff;padding:8px 9px;"
             "text-align:left;font-weight:600;white-space:nowrap;z-index:2}"
@@ -552,7 +621,7 @@ def main():
             f'<div class="sub">{sub_bits}</div>'
             f'<div class="kpi">{kpi_html}</div>'
             f'<div class="sub">中獎：畫面讀到 {wins_observed} 列／依餘額推定 {wins_inferred} 列（推定列於備註附依據）；{esc(est_win_text)}</div>'
-            f'<div class="concl">{concl}</div>'
+            f'<div class="concl {level}">{concl}</div>'
             f'<div class="sub" data-fixed="criteria">判定依據：{esc(PASS_CRITERIA_SUMMARY)}</div>'
             + warn_html
             + (f'<div class="alerts"><ul>{alerts_html}</ul></div>' if alerts_html else "")
@@ -562,9 +631,10 @@ def main():
             + ("<th>後台遊戲名</th>" if has_bo_gn else "")
             + '<th class="n">投注</th>'
             '<th class="n">進入前</th><th class="n">進入後</th><th class="n">delta</th>'
-            '<th class="n">後台輸贏</th><th>SPIN 時間</th><th>注單號</th><th>狀態</th><th>備註</th>'
-            "</tr></thead><tbody>" + "".join(srows) + "</tbody></table>"
-            f"<footer>report_dir：{esc(rd)}/ · 來源 games.jsonl {total} 行"+ (f" · {esc(betid_caption)}" if betid_caption else "") + "</footer>"
+            '<th class="n">後台輸贏</th><th>SPIN 時間</th><th>注單號</th>'
+            + ("<th>狀態（未驗證，不可採信）</th>" if level == "fatal" else "<th>狀態</th>") + '<th>備註</th>'
+            "</tr></thead><tbody>" + "".join(srows) + "</tbody></table>" + supp_html
+            + f"<footer>report_dir：{esc(rd)}/ · 來源 games.jsonl {total} 行"+ (f" · {esc(betid_caption)}" if betid_caption else "") + "</footer>"
             "</body></html>")
         out_path = a.out or os.path.join(rd, "qa-report-simple.html")
         with open(out_path, "w", encoding="utf-8") as f:
@@ -572,10 +642,10 @@ def main():
         print(json.dumps({
             "out": out_path, "variant": "simple", "total": total, "effective_total": n_eff, "pass": npass,
             "conditional_pass": ncond, "fail": nfail, "unknown": nunk, "all_green": all_green,
-            "coverage": covg["text"], "coverage_blocks": covg["blocks"], "coverage_reasons": covg["reasons"], "coverage_reason_codes": covg["reason_codes"],
+            "coverage": coverage_text(covg, level), "present_level": level, "coverage_blocks": covg["blocks"], "coverage_reasons": covg["reasons"], "coverage_reason_codes": covg["reason_codes"],
             "bad_idx_rows": covg["bad_idx_rows"], "narrative_conflicts": len(narr_conflicts),
             "bad_lines": bad_lines, "schema_profile": vres["profile"], "schema_rc": vres["rc"],
-            "schema_errors": vres["error_count"], "schema_reminders": vres["reminder_count"],
+            "schema_errors": vres["error_count"],
             "code_rejected": len(code_rejects), "superseded_rows": rt_info["superseded"], "abnormal": abnormal, "net_delta": net, "total_bet": total_bet,
             "library_total": lib_total, "games_distinct": games_distinct,
             "games_covered": games_covered, "retry_rows": n_retry_rows, "dup_rows": summ["dup_rows"],
@@ -597,11 +667,16 @@ def main():
 
     # ---- 區塊：verdict ----
     all_pass = all_green
-    chips = nar.get("verdict", {}).get("chips")
-    if not chips:
-        chips = [f"乾淨通過 {npass}/{n_eff}" + (f"（{npass/n_eff*100:.0f}%）" if n_eff else "") + sup_note,
+    # 主 chip 任何級別都由產生器產生；敘述者 chips 只在 ok 級別接在後面（不取代主 chip、不套主樣式），其餘級別整批不採用
+    if level == "fatal":
+        chips = [FATAL_CHIP, f"執行 {total} 列 · 逐列狀態不可採信"]
+    else:
+        chips = [f"乾淨通過 {npass}/{n_eff}" + (f"（{npass/n_eff*100:.0f}%）" if n_eff else "") + sup_note
+                 + (ROWSTATE_NOTE if level == "notgreen" else ""),
                  f"附條件通過 {ncond} · 異常款 {abnormal} · 餘額鏈斷點 {nbreak}"]
-    chip_cls = "pass" if all_pass else "warn"
+        if level == "ok":
+            chips += [c for c in (nar.get("verdict", {}).get("chips") or []) if isinstance(c, str) and c.strip()]
+    chip_cls = "pass" if all_pass else ("fail" if level == "fatal" else "warn")
     chips_html = (f'<span class="chip {chip_cls}">{esc(chips[0])}</span>' +
                   "".join(f'<span class="chip clean">{esc(c)}</span>' for c in chips[1:]))
     paras = nar.get("verdict", {}).get("paragraphs")
@@ -609,15 +684,20 @@ def main():
         paras = [
             f"本次測試對 <b>{esc(brand_disp)}</b> 執行 <b>{total} 列</b>"
             + (f"（涵蓋 {games_distinct} 款"
-               + (f"，全庫 {lib_show} 款" if lib_show else "") + "）"
+               + (f"，全庫 {lib_show} 款" if (lib_show and den_ok) else "") + "）"
                if games_distinct is not None and games_distinct != total else "")
             + "，結果 "
-            f"<b>{npass} 款乾淨通過</b>" + (f"（{npass/n_eff*100:.0f}%）" if n_eff else "") + sup_note +
+            f"<b>{npass} 款乾淨通過</b>" + (f"（{npass/n_eff*100:.0f}%）" if n_eff else "") + sup_note
+            + (ROWSTATE_NOTE if level == "notgreen" else "") +
             (f"、<b>{ncond} 款附條件通過</b>" if ncond else "") +
             "。逐列見下方明細表。",
             f"餘額鏈<b>斷點 {nbreak}</b>" + ("（相鄰兩列的下注前／後餘額金額相接）。"
              if nbreak == 0 else "（有斷點，需人工查驗下列明細表）。"),
         ]
+    if level == "fatal":
+        paras = [f"<b>{FATAL_NOTE}</b>：{esc(ng_reason)}。本次共 {total} 列；逐列見下方明細表（僅供查看原始紀錄）。"]
+    elif level == "notgreen":
+        paras = [f"<b>不算全綠：{esc(ng_reason)}</b>。" + paras[0]] + list(paras[1:])
     verdict_inner = (f'<div class="verdict-head"><h2>測試結論 — Test Verdict</h2>{chips_html}</div>' +
                      f'<p class="lead">{paras[0]}</p>' +
                      "".join(f"<p>{p}</p>" for p in paras[1:]) + warn_html +
@@ -627,8 +707,9 @@ def main():
 
     # ---- 區塊：metrics ----
     pct = f"<small>/{n_eff}</small>"
+    _ok = (lambda c: c) if all_pass else (lambda c: "" if c == "ok" else c)      # 不綠時沒有任何指標用綠色數字
     metrics = [
-        ("ok" if all_pass else "warn", f"{npass}{pct}", f"乾淨通過款 · 共 {n_eff} 款{sup_note}"),
+        ("ok" if all_pass else "warn", f"{npass}{pct}", f"乾淨通過款 · 共 {n_eff} 款{sup_note}" + ("" if all_pass else ROWSTATE_NOTE)),
         ("ok" if ncond == 0 else "warn", str(ncond), "附條件通過列（不算全綠）"),
         ("ok" if nbreak == 0 else "neg", str(nbreak), "餘額鏈斷點 · 相鄰列金額相接"),
         ("", str(nshots), "證據截圖張數"),
@@ -637,10 +718,15 @@ def main():
         ("", str(est_win_games), "款中獎值為推估（待後台對帳）"),
         ("neg" if num(net) and net < 0 else "ok", (signed(net) if num(net) else "—"), f"全部 {total} 列淨 delta"),
         ("ok" if abnormal == 0 else "neg", str(abnormal), "異常款（非通過＋未知狀態）"),
-        ("ok" if not covg["blocks"] else "neg", esc(covg["text"]), "覆蓋率 · 跑過款（任何狀態）/ 清單款"),
-    ] + ([("", (f"{games_covered}<small>/{lib_show}</small>" if lib_show else str(games_covered)),
-           ("通過類款數（含附條件）· 全庫" if lib_show else "通過類款數（含附條件）"))]
+        ("ok" if not covg["blocks"] else "neg", esc(cov_txt), "覆蓋率 · 跑過款（任何狀態）/ 清單款"),
+    ] + ([("", (f"{covered_show}<small>/{lib_show}</small>" if (lib_show and den_ok) else covered_txt),
+           (("通過類款數（含附條件）· 全庫" if den_ok else "通過類款數（含附條件）") + ("" if all_pass else ROWSTATE_NOTE)))]
          if games_covered is not None else [])
+    if level == "fatal":      # 致命：通過類指標一律改為「不顯示」，不留任何通過數字
+        metrics = [("neg", "—", "通過統計：致命，資料無法驗證，不顯示"),
+                   ("neg", "—", "附條件／異常統計：致命，不顯示")] + [
+                   m for m in metrics if not any(k in m[2] for k in ("乾淨通過款", "附條件通過", "異常款", "通過類款數"))]
+    metrics = [(_ok(c), v, l) for c, v, l in metrics]
     metrics_inner = "".join(
         f'<div class="metric {c}"><div class="num">{v}</div><div class="lab">{esc(l)}</div></div>'
         for c, v, l in metrics)
@@ -753,7 +839,7 @@ def main():
     steps = "".join(f'<div class="step"><div><div class="s-t">{esc(s["t"])}</div><div class="s-d">{s["d"]}</div></div></div>' for s in flow)
     method_inner = (
         '<div class="grid2" style="margin-bottom:16px">'
-        f'<div class="panel"><h3>覆蓋範圍 <span class="tag">全品項</span></h3>{cov_html}</div>'
+        f'<div class="panel"><h3>覆蓋範圍 <span class="tag">{"全品項" if (not covg["blocks"] and level != "fatal") else "部分／未知"}</span></h3>{cov_html}</div>'
         f'<div class="panel"><h3>狀態判定 <span class="tag">分級表</span></h3><p>{pass_def}</p>'
         f'<p data-fixed="criteria"><b>判定依據（固定）</b>：{esc(PASS_CRITERIA_SUMMARY)}</p></div></div>'
         f'<div class="panel"><h3>每款執行流程</h3><div class="flow">{steps}</div></div>')
@@ -806,6 +892,8 @@ def main():
     for g in games:
         st = g.get("status", "?")
         st_cls = _st_cls(st, fail_cls="other")
+        if level == "fatal" and st_cls == "pass":      # 致命：PASS 降級為中性並明寫未驗證（同 simple／detail）
+            st_cls, st = "skip", f"{st}（未驗證）"
         d = g.get("delta")
         d_cls = "delta-pos" if (num(d) and d > 0) else "delta-neg"
         drows.append(
@@ -834,7 +922,8 @@ def main():
         '<th class="num">編號</th><th class="num">代碼</th><th>遊戲名</th>'
         + ("<th>後台遊戲名</th>" if full_has_bo_gn else "")
         + '<th class="num">進入前</th><th class="num">進入後</th><th class="num">delta</th>'
-        '<th class="num">中獎</th><th class="num">SPIN 時間</th><th>注單號</th><th>狀態</th>'
+        '<th class="num">中獎</th><th class="num">SPIN 時間</th><th>注單號</th>'
+        + ("<th>狀態（未驗證，不可採信）</th>" if level == "fatal" else "<th>狀態</th>") +
         '</tr></thead><tbody>' + "".join(drows) + '</tbody></table></div>')
 
     # ---- 區塊：evidence ----
@@ -867,7 +956,7 @@ def main():
     recs_inner = "".join(
         f'<div class="rec"><div><h4>{esc(r.get("title",""))}</h4><p>{r.get("body","")}</p>'
         f'<div class="tags"><span class="pri {pri_cls(r.get("pri","P3"))}">{esc(r.get("pri","改善"))}</span>'
-        f'<span class="pri who">{esc(r.get("owner","QA"))}</span></div></div></div>' for r in recs)
+        f'<span class="pri who">{esc(r.get("owner","QA"))}</span></div></div></div>' for r in recs) + supp_html
 
     # ---- footer ----
     src_files = [f for f in ["games.jsonl", "games.csv", "full-game-list.json", "run-meta.json",
@@ -886,6 +975,7 @@ def main():
         "{{SUB}}": esc(nar.get("sub") or f"針對 {brand_disp} 共 {total} 列逐列功能驗證，每列保留證據截圖，逐列記錄遊戲內餘額 before/after 與狀態。"),
         "{{META_ROWS}}": meta_rows,
         "{{VERDICT_INNER}}": verdict_inner,
+        "{{VERDICT_CLASS}}": level,
         "{{METRICS_INNER}}": metrics_inner,
         "{{TIME_INNER}}": time_inner,
         "{{CURVE_INNER}}": co,
@@ -897,6 +987,9 @@ def main():
         "{{RECS_INNER}}": recs_inner,
         "{{FOOTER_INNER}}": footer_inner,
     }
+    if level == "fatal":      # 致命：綠底的 .callout（零斷點／完整性檢核等）改中性，不留綠色背書
+        for k in ("{{TIME_INNER}}", "{{CURVE_INNER}}", "{{EVIDENCE_INNER}}"):
+            repl[k] = repl[k].replace('class="callout"', 'class="callout neutral"')
     out_html = template
     for k, v in repl.items():
         out_html = out_html.replace(k, v)
@@ -909,10 +1002,10 @@ def main():
     print(json.dumps({
         "out": out_path, "total": total, "effective_total": n_eff, "pass": npass, "conditional_pass": ncond,
         "fail": nfail, "unknown": nunk, "all_green": all_green, "bad_lines": bad_lines,
-        "coverage": covg["text"], "coverage_blocks": covg["blocks"], "coverage_reasons": covg["reasons"], "coverage_reason_codes": covg["reason_codes"],
+        "coverage": coverage_text(covg, level), "present_level": level, "coverage_blocks": covg["blocks"], "coverage_reasons": covg["reasons"], "coverage_reason_codes": covg["reason_codes"],
         "bad_idx_rows": covg["bad_idx_rows"], "narrative_conflicts": len(narr_conflicts),
         "schema_profile": vres["profile"], "schema_rc": vres["rc"], "schema_errors": vres["error_count"],
-        "schema_reminders": vres["reminder_count"], "code_rejected": len(code_rejects),
+        "code_rejected": len(code_rejects),
         "superseded_rows": rt_info["superseded"],
         "abnormal": abnormal,
         "chain_breaks": nbreak, "screenshots": nshots, "wins": wins,

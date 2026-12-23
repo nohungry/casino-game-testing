@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
-"""D2a 測試：算術／即時扣款提醒、漏標版本提醒、推估與中獎呈現、HTML 白名單、內嵌判準、KPI 分母。
+"""D2a 測試：算術／即時扣款提醒、推估與中獎呈現、HTML 白名單、內嵌判準、KPI 分母。
 
 執行：python3 -m unittest discover -s tests
 fixture 全為合成資料（字母代號、無品牌／站點／帳號）。每個新檢查各有必紅與必綠樣本。
-警告類（arith_settle／immediate_debit／schema_version_hint）一律不得擋全綠：有專門測試在同一資料證明
+警告類（arith_settle／immediate_debit）一律不得擋全綠：有專門測試在同一資料證明
 「warning 數 > 0 而 all_green 仍為真」。
 """
 import json
@@ -61,13 +61,15 @@ class ArithSettle(Base):
         self.assertEqual((j["evaluated"], j["skipped"], j["warnings"]), (0, 5, 0))
         self.assertEqual(j["status"], "not_evaluated")       # 沒有可驗列＝未評估，不是通過
 
-    def test_non_passing_rows_ignored_and_legacy_is_reminder(self):
+    def test_non_passing_rows_ignored_and_no_run_meta_is_fatal(self):
         bad = pr(1, 100.0, 1.0, 0.0, 50.0, "BET_UNCONFIRMED", bet_debited=None, bet_record_seen=None)
         self.assertEqual(self.v([bad])["checks"]["arith_settle"]["evaluated"], 0)
+        # 算術對不上的樣本：缺證據欄屬 bet_evidence 錯誤（rc 1），算術本身仍只是 warning；沒有 run-meta ＝ 致命（原 legacy 只提醒已移除）
+        bad_ev = self.v([pr(1, 100.0, 1.0, 0.0, 50.0, bet_debited=ABSENT, bet_record_seen=ABSENT)])
+        self.assertEqual(warns(bad_ev, "arith_settle"), 1)
+        self.assertEqual(bad_ev["rc"], 1)
         lg = self.v([pr(1, 100.0, 1.0, 0.0, 50.0, bet_debited=ABSENT, bet_record_seen=ABSENT)], meta=None)
-        self.assertEqual(lg["rc"], 0)
-        self.assertEqual(warns(lg, "arith_settle"), 1)
-        self.assertEqual(lg["reminder_count"], 1)
+        self.assertEqual(lg["rc"], 2)
 
 
 class ImmediateDebit(Base):
@@ -89,23 +91,16 @@ class ImmediateDebit(Base):
         self.assertEqual(warns(self.v([pr(1, None, 1.0, 0.0, 99.0, immediate_bal=50.0)]), "immediate_debit"), 0)
 
 
-class SchemaVersionHint(Base):
-    def test_legacy_with_evidence_columns_warns(self):
-        for meta in (None, {}, {"schema_version": 1}):
-            res = self.v([nrow(1), nrow(2)], meta=meta)        # nrow 的通過列帶 bet_debited
-            self.assertEqual(res["profile"], "legacy")
-            self.assertEqual(warns(res, "schema_version_hint"), 1, meta)
-            self.assertIn("疑似新資料漏標 schema_version", res["checks"]["schema_version_hint"]["examples"][0]["msg"])
-            self.assertEqual(res["rc"], 0)
+class SchemaVersionHintRemoved(Base):
+    """原 SchemaVersionHint 兩個測試（legacy 漏標版本提醒）隨 legacy 一併刪除；改驗「缺版本即致命」讓漏標不可能靜默通過。"""
 
-    def test_legacy_without_columns_and_new_do_not_warn(self):
-        old = self.v([nrow(1, bet_debited=ABSENT, bet_record_seen=ABSENT), nrow(2, bet_debited=ABSENT, bet_record_seen=ABSENT)], meta=None)
-        self.assertEqual(warns(old, "schema_version_hint"), 0)
-        self.assertEqual(old["checks"]["schema_version_hint"]["evaluated"], 2)
-        new = self.v([nrow(1), nrow(2)])
-        self.assertEqual(new["checks"]["schema_version_hint"]["status"], "skipped_new")
-        self.assertEqual(warns(new, "schema_version_hint"), 0)
-        self.assertNotIn("schema_version_hint", rc_not_eval(new))
+    def test_missing_version_is_fatal_so_no_hint_needed(self):
+        self.assertNotIn("schema_version_hint", vg.CHECK_IDS)
+        for meta in (None, {}, {"schema_version": 1}):
+            res = self.v([nrow(1), nrow(2)], meta=meta)        # nrow 的通過列帶 bet_debited：以前只會得到一條黃色提醒
+            self.assertEqual(res["rc"], 2, meta)
+            self.assertIsNone(res["profile"])
+            self.assertNotIn("schema_version_hint", res["checks"])
 
 
 def rc_not_eval(v):
@@ -113,7 +108,7 @@ def rc_not_eval(v):
 
 
 class WarningsNeverBlockGreen(Base):
-    """arith／immediate 警告在 new profile：warning 數 > 0，但 rc 為 0、四個輸出的 all_green 仍為真。"""
+    """arith／immediate 警告：warning 數 > 0，但 rc 為 0、四個輸出的 all_green 仍為真。"""
 
     def rows(self):
         return [pr(1, 100.0, 1.0, 0.0, 99.0), pr(2, 99.0, 1.0, 0.0, 90.0, immediate_bal=50.0), pr(3, 90.0, 1.0, 0.0, 89.0)]
@@ -138,16 +133,16 @@ class WarningsNeverBlockGreen(Base):
 
 
 class YellowReminder(Base):
-    def test_banner_lists_idx_in_both_profiles_and_md(self):
+    def test_banner_lists_idx_in_html_and_md(self):
         rows = [pr(1, 100.0, 1.0, 0.0, 99.0), pr(2, 99.0, 1.0, 0.0, 90.0, immediate_bal=50.0)]
-        for meta in (NEW, None):
-            res = self.v(rows, meta=meta)
-            h = vg.banner_html(res)
-            self.assertIn("結算算式對不上", h)
-            self.assertIn("idx 2", h)
-            self.assertIn("點下注後餘額", h)
-            self.assertIn("#FBF0DC", h)                           # 黃色框（與報告既有警示黃同色）
-            self.assertTrue(any("結算算式對不上" in x and "2" in x for x in vg.banner_md(res)))
+        res = self.v(rows, meta=NEW)
+        h = vg.banner_html(res)
+        self.assertIn("結算算式對不上", h)
+        self.assertIn("idx 2", h)
+        self.assertIn("點下注後餘額", h)
+        self.assertIn("#FBF0DC", h)                               # 黃色框（與報告既有警示黃同色）
+        self.assertTrue(any("結算算式對不上" in x and "2" in x for x in vg.banner_md(res)))
+        self.assertEqual(vg.yellow_items(self.v(rows, meta=None)), [])      # 致命時不列黃框（整份已是紅的）
         clean = self.v([pr(1, 100.0, 1.0, 0.0, 99.0)])
         self.assertNotIn("結算算式對不上", vg.banner_html(clean))
 
@@ -264,8 +259,7 @@ class ListIdxBadDenominator(Base):
     def test_denominator_hidden_when_list_idx_bad(self):
         bad = [{"idx": 1, "name": "G1"}, {"idx": 1, "name": "G1dup"}, {"idx": 3, "name": "G3"}]      # 重複 idx
         cases = {"new_unconfirmed": (NEW, bad),
-                 "new_confirmed": ({**NEW, "partial_confirmed": {"list_unusable": "list_idx_bad"}}, bad),
-                 "legacy": (None, bad)}
+                 "new_confirmed": ({**NEW, "partial_confirmed": {"list_unusable": "list_idx_bad"}}, bad)}
         for name, (meta, gl_) in cases.items():
             o = self.run3(meta, gl_)
             for variant, (j, h) in o.items():
@@ -285,16 +279,16 @@ class ListIdxBadDenominator(Base):
             self.assertTrue("·全庫" in h or "· 全庫" in h)
 
     def test_coverage_flag(self):
-        bad = rc.coverage_check([{"idx": 1, "list_idx": 1}], [{"idx": 1}, {"idx": 1}], NEW, "new")
+        bad = rc.coverage_check([{"idx": 1, "list_idx": 1}], [{"idx": 1}, {"idx": 1}], NEW)
         self.assertTrue(bad["list_idx_bad"])
-        self.assertFalse(rc.coverage_check([{"idx": 1, "list_idx": 1}], [{"idx": 1}], NEW, "new")["list_idx_bad"])
-        self.assertFalse(rc.coverage_check([{"idx": 1, "list_idx": 1}], None, NEW, "new")["list_idx_bad"])
+        self.assertFalse(rc.coverage_check([{"idx": 1, "list_idx": 1}], [{"idx": 1}], NEW)["list_idx_bad"])
+        self.assertFalse(rc.coverage_check([{"idx": 1, "list_idx": 1}], None, NEW)["list_idx_bad"])
 
 
 class FinalAllGreenRedundancy(unittest.TestCase):
     def test_bad_idx_rows_term_is_covered_by_blocks(self):
         summ = {"all_green": True}
-        cov = rc.coverage_check([{"idx": "x", "list_idx": 1}], [{"idx": 1}], NEW, "new")
+        cov = rc.coverage_check([{"idx": "x", "list_idx": 1}], [{"idx": 1}], NEW)
         self.assertTrue(cov["blocks"])                       # coverage_check 已把 bad_idx_rows 轉成擋綠原因
         self.assertFalse(rc.final_all_green(summ, False, cov))
         self.assertFalse(rc.final_all_green(summ, False, {"blocks": False, "bad_idx_rows": 1}))   # 冗餘項保留：即使 blocks 漏了也擋
@@ -553,11 +547,15 @@ class NoRepoPathsInHtml(Base):
             self.assertEqual(self.PAT.findall(h), [], v)
             yield h
 
-    def test_grey_legacy_box_has_no_filename(self):
-        rows = [pr(1, 100.0, 1.0, 0.0, 99.0, bet_debited=True)]
-        d = self.mk(rows, None, glist=gl(1))                       # 無 run-meta＝legacy 灰框
-        hs = list(self.check(d))
-        self.assertTrue(any("run-meta.json" in h for h in hs))       # run-meta.json 是 run 資料夾內的檔，不屬 repo 路徑
+    def test_fatal_no_run_meta_box_has_no_filename(self):
+        """原 legacy 灰框測試改寫：無 run-meta ＝ 致命紅框；兩種訊息（0 列＝請初始化、已有列＝舊資料請開新目錄）都不得帶 repo 路徑。"""
+        d0 = self.mk([], None, glist=gl(1))
+        hs = list(self.check(d0))
+        self.assertTrue(any("init_run_meta" in h for h in hs))      # 0 列：告訴人去初始化（只寫名稱，不帶 scripts/ 路徑）
+        d1 = self.mk([pr(1, 100.0, 1.0, 0.0, 99.0, bet_debited=True)], None, glist=gl(1))
+        hs = list(self.check(d1))
+        self.assertTrue(any("開新的 run 目錄" in h for h in hs))    # 已有列：舊資料、不叫人跑 init
+        self.assertFalse(any("init_run_meta" in h for h in hs))
 
     def test_yellow_and_grey_warning_boxes_have_no_filename(self):
         rows = [pr(1, 100.0, 1.0, 0.0, 90.0), pr(2, 90.0, 1.0, 0.0, 89.0, bet_debited=True, immediate_bal=10.0)]
@@ -569,7 +567,7 @@ class NoRepoPathsInHtml(Base):
         res = vg.validate(self.mk([nrow(1), nrow(2, delta=None)], NEW).rd)
         self.assertGreater(res["warning_count"], 0)                  # 正對照：確實走到「通過但有警告」灰框
         h = vg.banner_html(res)
-        self.assertIn("格式驗證（新規則）通過，但有", h)
+        self.assertIn("格式驗證通過，但有", h)
         self.assertNotRegex(h, self.PAT)
 
     def test_validation_error_red_box_has_no_filename(self):
@@ -599,27 +597,12 @@ class NoRepoPathsInHtml(Base):
 
     def test_unknown_status_red_box_has_no_filename(self):
         rows = [pr(1, 100.0, 1.0, 0.0, 99.0), nrow(2, "TOTALLY_NEW_STATUS")]
-        d = self.mk(rows, None, glist=gl(2))
+        d = self.mk(rows, NEW, glist=gl(2))
         hs = list(self.check(d))
         self.assertTrue(any("TOTALLY_NEW_STATUS" in h for h in hs))
 
 
 class MoreCoverage(Base):
-    def test_hint_fires_when_both_fields_present_but_null(self):
-        rows = [pr(1, 100.0, 1.0, 0.0, 99.0, bet_debited=None, bet_record_seen=None)]
-        res = self.v(rows, None)
-        self.assertEqual(warns(res, "schema_version_hint"), 1)         # 欄位「存在」即算，不看值
-        ctrl = self.v([nrow(1, bet_debited=ABSENT, bet_record_seen=ABSENT)], None)
-        self.assertEqual(warns(ctrl, "schema_version_hint"), 0)
-
-    def test_hint_scans_all_rows_and_reports_once_with_count(self):
-        rows = [pr(1, 100.0, 1.0, 0.0, 99.0, bet_debited=ABSENT, bet_record_seen=ABSENT), pr(2, 99.0, 1.0, 0.0, 98.0), pr(3, 98.0, 1.0, 0.0, 97.0)]
-        res = self.v(rows, None)
-        j = res["checks"]["schema_version_hint"]
-        self.assertEqual(j["evaluated"], 3)                          # 全掃，不在首筆命中就停
-        self.assertEqual(warns(res, "schema_version_hint"), 1)       # 只報一筆
-        self.assertIn("共 2 列", j["examples"][0]["msg"])
-
     def test_win_kind_without_balances_falls_back_to_delta(self):
         g = {"status": "PASS", "win": None, "bet": 1.0, "before_bal": None, "after_bal": None, "delta": 2.0}
         k, b = rc.win_kind(g)
@@ -637,19 +620,19 @@ class MoreCoverage(Base):
 
     def test_arith_skips_rounds_list(self):
         legacy_row = pr(1, 100.0, 1.0, 0.0, 90.0, rounds=[1, 2])
-        res = self.v([legacy_row], None)
+        res = self.v([legacy_row], NEW)
         self.assertEqual(warns(res, "arith_settle"), 0)
         self.assertEqual(res["checks"]["arith_settle"]["evaluated"], 0)
         self.assertEqual(res["checks"]["arith_settle"]["skipped"], 1)
-        ctrl = self.v([pr(1, 100.0, 1.0, 0.0, 90.0, rounds=1)], None)    # 同一組數字、rounds 為整數：照報
+        ctrl = self.v([pr(1, 100.0, 1.0, 0.0, 90.0, rounds=1)], NEW)    # 同一組數字、rounds 為整數：照報
         self.assertEqual(warns(ctrl, "arith_settle"), 1)
 
     def test_immediate_debit_skips_multi_round(self):
         for rs in (3, [1, 2]):
-            res = self.v([pr(1, 100.0, 1.0, 0.0, 99.0, bet_debited=True, immediate_bal=10.0, rounds=rs)], None)
+            res = self.v([pr(1, 100.0, 1.0, 0.0, 99.0, bet_debited=True, immediate_bal=10.0, rounds=rs)], NEW)
             self.assertEqual(warns(res, "immediate_debit"), 0, rs)
             self.assertEqual(res["checks"]["immediate_debit"]["skipped"], 1, rs)
-        ctrl = self.v([pr(1, 100.0, 1.0, 0.0, 99.0, bet_debited=True, immediate_bal=10.0, rounds=1)], None)
+        ctrl = self.v([pr(1, 100.0, 1.0, 0.0, 99.0, bet_debited=True, immediate_bal=10.0, rounds=1)], NEW)
         self.assertEqual(warns(ctrl, "immediate_debit"), 1)
 
     def test_row_with_numeric_delta_is_evaluated(self):

@@ -146,7 +146,7 @@ class Samples(unittest.TestCase):
     def check(self, rows, meta):
         d = Tmp(rows, meta)
         self.addCleanup(d.close)
-        return vg.validate(d.rd, "auto")
+        return vg.validate(d.rd)
 
     def test_red_samples_turn_red_on_the_intended_check(self):
         for name, (rows, meta, expect) in RED.items():
@@ -284,10 +284,14 @@ class Samples(unittest.TestCase):
         res = self.check(rows, FISH)
         self.assertEqual(errs(res, "pass_needs_measure"), 1)             # 替補 spin 列全無 delta：不因旁邊有捕魚列而放過
 
-    def test_legacy_profile_is_reminder_only(self):
-        res = vg.validate(self._dir([lrow(1, bet_record_seen=None)], None), "legacy")
-        self.assertEqual(res["rc"], 0)
-        self.assertEqual(res["checks"]["flow_kind"]["status"], "skipped_legacy")
+    def test_no_run_meta_or_no_version_is_fatal_not_legacy(self):
+        """原 legacy 測試改寫成反例：沒有 run-meta／缺 schema_version／schema_version=1 都是致命（rc 2），沒有降級提醒的路。"""
+        for label, meta in (("無 run-meta", None), ("缺版本", {"flow_kind": "live"}), ("v1", {"schema_version": 1, "flow_kind": "live"})):
+            with self.subTest(label):
+                res = vg.validate(self._dir([lrow(1, bet_record_seen=None)], meta))
+                self.assertEqual(res["rc"], 2)
+                self.assertIsNone(res["profile"])
+                self.assertTrue(vg.blocks_green(res))
 
     def _dir(self, rows, meta):
         d = Tmp(rows, meta)
@@ -435,7 +439,7 @@ class InitRunMeta(unittest.TestCase):
         run(INIT, "--report-dir", d, "--flow-kind", "spin")
         with open(os.path.join(d, "games.jsonl"), "w", encoding="utf-8") as f:
             f.write(json.dumps(srow(1)) + "\n")
-        res = vg.validate(d, "auto")
+        res = vg.validate(d)
         self.assertEqual(res["profile"], "new")
         self.assertEqual(res["rc"], 0, res["checks"])
 
@@ -605,16 +609,24 @@ class BatchToolsRejectNonSpin(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(os.path.exists(self.out))
 
-    def test_m2_old_dir_with_ledger_and_no_run_meta_keeps_working(self):
+    def test_m2_old_dir_with_ledger_and_no_run_meta_is_refused(self):
+        """原「舊目錄照舊放行」改成一律拒收：exit 2、不動帳本、不寫 --out；提示開新目錄、不叫人跑 init。"""
         args = self.make_setup(META2_SPIN)
         self.assertEqual(run(MAKE, *args).returncode, 0)          # 建帳本
         os.unlink(os.path.join(self.rd, "run-meta.json"))          # 舊目錄：有帳本、沒有 run-meta
         args.remove("--first-batch")
+        before = self.snap()
         r = run(MAKE, *args)
-        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.returncode, 2, r.stderr)
+        self.assertIn("舊資料", r.stderr)
+        self.assertIn("新的 run 目錄", r.stderr)
         self.assertNotIn("init_run_meta", r.stderr)
+        self.assertFalse(os.path.exists(self.out))                         # 上一批留下的 --out 被清掉、沒有新批（避免誤重跑）
+        after, before = self.snap(), dict(before)
+        before.pop("out.js", None)
+        self.assertEqual(after, before)                                    # 帳本位元組不變、沒有新檔
 
-    def test_make_batch_v2_without_flow_kind_rejected_spin_and_legacy_ok(self):
+    def test_make_batch_v2_without_flow_kind_rejected_spin_ok(self):
         args = self.make_setup({"schema_version": 2})
         self.assertEqual(run(MAKE, *args).returncode, 2)
         self.assertFalse(os.path.exists(os.path.join(self.rd, "make_batch.state.json")))

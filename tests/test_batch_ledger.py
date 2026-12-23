@@ -31,7 +31,7 @@ def run(*args):
 
 class Run:
     """一個 run 目錄：清單、樣板、結果檔、（可選）run-meta、出批帳本。"""
-    def __init__(self, n_games=6, rows=None, meta=None, state="auto", codes=True, tpl="const CODES = __CODES__;\n", counts=None):
+    def __init__(self, n_games=6, rows=None, meta="auto", state="auto", codes=True, tpl="const CODES = __CODES__;\n", counts=None):
         self.tmp = tempfile.TemporaryDirectory()
         self.rd = os.path.realpath(self.tmp.name)
         self.list = os.path.join(self.rd, "list.json")
@@ -43,6 +43,10 @@ class Run:
         json.dump({"games": [{"idx": i, "name": f"G{i}", "code": (f"C{i}" if codes else None)} for i in range(1, n_games + 1)]},
                   open(self.list, "w"))
         open(self.tpl, "w").write(tpl)
+        if meta == "auto":
+            # 只有一種格式：已有結果列／帳本的目錄必須有合格 run-meta 才出得了批。測帳本邏輯的樣本預設帶 META2；
+            # 要測「沒有 run-meta」的拒收就明確傳 meta=None（見 test_old_dir_without_run_meta_is_refused）。
+            meta = META2 if (rows is not None or isinstance(state, list)) else None
         if meta is not None:
             json.dump(meta, open(os.path.join(self.rd, "run-meta.json"), "w"))
         if rows is not None:
@@ -249,10 +253,15 @@ class Ledger(Base):
         self.assertIn("list_idx [4, 5]", out)
         self.assertNotIn("確定沒下注", out.replace("不代表確定沒下注", ""))
         self.assertNotIn("可重跑", out)
-        old = self.run_dir(n_games=1, rows=[row(1, "BET_NOT_PLACED", bet_debited=False, bet_record_seen=False)])   # 無 run-meta
-        o = old.mk().stdout
-        self.assertIn("無法判斷", o)
-        self.assertIsNone(old.batch())                                                      # 舊資料的 BNP 不自動重跑
+
+    def test_old_dir_without_run_meta_is_refused(self):
+        """有結果列但沒有 run-meta（舊資料）：一律拒收 exit 2、不寫批次檔、不寫帳本（原本會放行並把 BNP 標「無法判斷」）。"""
+        old = self.run_dir(n_games=1, rows=[row(1, "BET_NOT_PLACED", bet_debited=False, bet_record_seen=False)], meta=None)
+        r = old.mk()
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("舊資料", r.stderr)
+        self.assertIsNone(old.batch())
+        self.assertEqual(old.issued(), [1])                                                 # 帳本沒被動
 
     # ---- --rerun ----
     def test_rerun_appends_user_named_games_without_using_n(self):
@@ -306,7 +315,7 @@ class Ledger(Base):
         r = d.mk()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("視為第一批", r.stdout)
-        d2 = self.run_dir(rows=[], state=None)                          # 結果檔存在但空
+        d2 = self.run_dir(rows=[], state=None, meta=None)                          # 結果檔存在但空
         self.assertEqual(d2.mk().returncode, 0)
 
     def test_corrupt_old_format_and_malformed_state_are_refused(self):

@@ -39,11 +39,21 @@ def row(idx, status="PASS", **kw):
 
 
 class Run:
-    """建一個暫存 report_dir 並跑產生器。"""
+    """建一個暫存 report_dir 並跑產生器。只有一種格式：一律寫 run-meta（schema_version=2、flow_kind=spin）；
+    整數 idx 的列補 list_idx／rounds（沒給才補）並寫對應清單，讓「全 PASS 的乾淨 run」在唯一格式下確實能全綠
+    （test_all_pass_is_green 是這個 fixture 的必綠對照：其他測試的 all_green=False 才能歸因於各自要測的壞元素，不是缺 run-meta）。"""
 
     def __init__(self, rows, raw_lines=()):
         self.tmp = tempfile.TemporaryDirectory()
         self.rd = self.tmp.name
+        for g in rows:
+            if isinstance(g.get("idx"), int) and not isinstance(g.get("idx"), bool):
+                g.setdefault("list_idx", g["idx"])
+                g.setdefault("rounds", 1)
+        _write(os.path.join(self.rd, "run-meta.json"), json.dumps({"schema_version": 2, "flow_kind": "spin"}))
+        lst = sorted({g["list_idx"] for g in rows if isinstance(g.get("list_idx"), int)})
+        if lst:
+            _write(os.path.join(self.rd, "full-game-list.json"), json.dumps([{"idx": i, "name": f"Game{i}"} for i in lst]))
         with open(os.path.join(self.rd, "games.jsonl"), "w", encoding="utf-8") as f:
             for r in rows:
                 f.write(json.dumps(r, ensure_ascii=False) + "\n")
@@ -356,16 +366,9 @@ def jl(p):
 class BetEvidenceRuns(unittest.TestCase):
     """合成 run：下注成立證據二擇一、win 讀不到的推估（D1）。"""
 
-    def _gen(self, rows, new_profile=False):
-        if new_profile:   # new 規則全綠需要列形標記、list_idx、run-meta（schema_version=2）與清單才算覆蓋
-            for g in rows:
-                g["list_idx"], g["rounds"] = g["idx"], 1
-        r = Run(rows)
+    def _gen(self, rows):
+        r = Run(rows)        # Run 一律寫 run-meta（schema_version=2）、list_idx／rounds 與清單：全綠需要覆蓋成立
         self.addCleanup(r.close)
-        if new_profile:
-            _write(os.path.join(r.rd, "run-meta.json"), json.dumps({"schema_version": 2, "flow_kind": "spin"}))
-            _write(os.path.join(r.rd, "full-game-list.json"),
-                   json.dumps([{"idx": g["idx"], "name": g["name"]} for g in rows]))
         p, html = r.qa()
         self.assertEqual(p.returncode, 0, p.stderr)
         return jl(p), html
@@ -387,29 +390,35 @@ class BetEvidenceRuns(unittest.TestCase):
         self.assertEqual(j["fail"], 1)
         self.assertIn("BET_UNCONFIRMED", html)
 
-    def test_pass_with_both_evidence_false_is_blocked_in_new_profile(self):
-        # (ii-b) 有鑑別力：status=PASS 但兩欄皆 false（或 false／null）→ new profile 驗證器擋下，不得全綠
+    def test_pass_with_both_evidence_false_is_blocked(self):
+        # (ii-b) 有鑑別力：status=PASS 但兩欄皆 false（或 false／null）→ 驗證器擋下，不得全綠
         for bad in ((False, False), (False, None), (None, None)):
             rows = [row(1, bet_debited=True, bet_record_seen=None),
                     row(2, bet_debited=bad[0], bet_record_seen=bad[1])]
-            j, html = self._gen(rows, new_profile=True)
+            j, html = self._gen(rows)
             self.assertFalse(j["all_green"], (bad, j))
             self.assertGreaterEqual(j["schema_errors"], 1, bad)
             self.assertIn("bet_evidence", html)
-        # 必綠對照（同批、同 profile）：兩欄一 true 一 null／一 true 一 false → 可全綠
+        # 必綠對照（同批）：兩欄一 true 一 null／一 true 一 false → 可全綠
         for ok in ((True, None), (None, True), (True, False), (False, True)):
             rows = [row(1, bet_debited=True, bet_record_seen=None), row(2, bet_debited=ok[0], bet_record_seen=ok[1])]
-            j, _ = self._gen(rows, new_profile=True)
+            j, _ = self._gen(rows)
             self.assertTrue(j["all_green"], (ok, j))
             self.assertEqual(j["schema_errors"], 0, ok)
-        # legacy（無 run-meta）同樣資料不擋（舊資料與舊規則相容）
-        j, _ = self._gen([row(1, bet_debited=False, bet_record_seen=False)])
-        self.assertTrue(j["all_green"], j)
+        # 沒有 run-meta（舊資料）：致命、不全綠、不產生下注證據判決（原 legacy「同樣資料不擋」已移除）
+        r = Run([row(1, bet_debited=False, bet_record_seen=False)])
+        self.addCleanup(r.close)
+        os.unlink(os.path.join(r.rd, "run-meta.json"))
+        p, _html = r.qa()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        j = jl(p)
+        self.assertFalse(j["all_green"], j)
+        self.assertEqual(j["schema_rc"], 2)
 
-    def test_new_profile_win_null_negative_est_win_with_evidence_is_clean_pass(self):
+    def test_win_null_negative_est_win_with_evidence_is_clean_pass(self):
         # 守住使用者否決的代決：win=null、est_win 為負、兩證據欄齊且有 true → 乾淨 PASS 全綠（不得被降級或要求補 win）
         rows = [row(1, bet_debited=True, bet_record_seen=None, win=None, est_win=-3.0, win_equals_bet=None)]
-        j, _ = self._gen(rows, new_profile=True)
+        j, _ = self._gen(rows)
         self.assertTrue(j["all_green"], j)
         self.assertEqual(j.get("schema_profile"), "new")
 

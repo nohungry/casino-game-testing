@@ -5,7 +5,8 @@ import argparse, html, json, os, sys
 
 from report_common import (CLEAN_PASS, CONDITIONAL_PASS, FAIL, UNKNOWN, betid_str, classify_status, idx_sort_key,
                            load_games_ex, num, status_warnings_html, summarize_games, ambiguity_note, nonclean_note,
-                           coverage_check, final_all_green, gate_html, load_game_list_ex, load_run_meta)
+                           coverage_check, final_all_green, gate_html, load_game_list_ex, load_run_meta,
+                           FATAL_NOTE, ROWSTATE_NOTE, coverage_text, present_level)
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts"))
 import validate_games_jsonl as vg
@@ -47,8 +48,9 @@ try:
     glist = glist_raw or []
 except ValueError as e:
     sys.exit(f"ERROR: {e}")
-cov = coverage_check(games, glist_raw, meta, vres.get("profile"), unenum)
+cov = coverage_check(games, glist_raw, meta, unenumerable=unenum)
 all_green = final_all_green(summ, vg.blocks_green(vres), cov)   # 與 gen_qa_report／gen_run_artifacts 同一判定
+level = present_level(all_green, vres)       # ok｜notgreen｜fatal（同 gen_qa_report）
 _GREY = '<div style="background:#F0F1F3;border:1px solid #D3D6DB;border-left:4px solid #8A919B;color:#4a5058;padding:8px 14px;margin:10px 0;border-radius:4px;font-size:13px">'
 amb_html = "".join(_GREY + esc(t) + "</div>" for t in (nonclean_note(summ), ambiguity_note(summ)) if t)
 out = a.out or os.path.join(rd, "detail-only.html")
@@ -79,6 +81,8 @@ rows = []
 for g in games:
     st = g.get("status") or "?"
     st_cls = {CLEAN_PASS: "pass", CONDITIONAL_PASS: "cond", FAIL: "fail", UNKNOWN: "unk"}[classify_status(st)]
+    if level == "fatal" and st_cls == "pass":      # 致命：PASS 的綠色降級為中性並明寫未驗證
+        st_cls, st = "skip", f"{st}（未驗證）"
     d = g.get("delta")
     d_cls = "pos" if (num(d) and d > 0) else ("neg" if (num(d) and d < 0) else "")
     wl = g.get("bo_winlose")
@@ -103,6 +107,13 @@ n_pass = summ[CLEAN_PASS]
 n_bet = sum(g["bet"] for g in games if num(g.get("bet")))
 n_wl = sum(g["bo_winlose"] for g in games if num(g.get("bo_winlose")))
 
+if level == "fatal":
+    pass_kpis = f'<span><b class="neg">{FATAL_NOTE}</b>（通過統計不顯示）</span>'
+else:
+    _sfx = ROWSTATE_NOTE if level == "notgreen" else ""
+    pass_kpis = (f"<span>乾淨通過{_sfx} <b>{n_pass}</b></span>\n  <span>附條件通過 <b>{summ[CONDITIONAL_PASS]}</b></span>\n"
+                 f"  <span>非通過 <b>{summ[FAIL]}</b></span>\n"
+                 f"  <span>未知狀態 <b class=\"{'neg' if summ[UNKNOWN] else ''}\">{summ[UNKNOWN]}</b></span>")
 doc = f"""<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{esc(a.title)}{(' — ' + esc(subtitle)) if subtitle else ''}</title>
@@ -136,20 +147,17 @@ tbody tr:nth-child(even){{background:#f7f9fb}}
 <h1>{esc(a.title)}{('　·　' + esc(subtitle)) if subtitle else ''}</h1>
 <div class="sub">逐款下注前後餘額、後台輸贏、SPIN 時間與後台注單號，順序同 idx；可對照後台投注報表逐筆核對。多注單以換行分隔。</div>
 <div class="kpi">
-  <span>覆蓋率 <b>{esc(cov['text'])}</b></span>
+  <span>覆蓋率 <b>{esc(coverage_text(cov, level))}</b></span>
   <span>總款數 <b>{summ['games']}</b> · 總列數 <b>{len(games)}</b>{(' · ' + str(rt_info['superseded']) + ' 列被重測取代，統計同款取最後一次') if rt_info['superseded'] else ''}</span>
-  <span>乾淨通過 <b>{n_pass}</b></span>
-  <span>附條件通過 <b>{summ[CONDITIONAL_PASS]}</b></span>
-  <span>非通過 <b>{summ[FAIL]}</b></span>
-  <span>未知狀態 <b class="{ 'neg' if summ[UNKNOWN] else '' }">{summ[UNKNOWN]}</b></span>
+  {pass_kpis}
   <span>投注額合計 <b>{n_bet:,.2f}</b></span>
-  <span>後台輸贏合計 <b class="{ 'pos' if n_wl>0 else 'neg' }">{signed(round(n_wl,2))}</b></span>
+  <span>後台輸贏合計 <b class="{ ('pos' if level == 'ok' else '') if n_wl>0 else 'neg' }">{signed(round(n_wl,2))}</b></span>
 </div>
 {vg.banner_html(vres)}{gate_html(cov)}{amb_html}{status_warnings_html(summ, bad_lines)}
 <table><thead><tr>
 <th class="n">編號</th><th class="n">代碼</th><th>遊戲名</th><th class="n">投注</th>
 <th class="n">進入前</th><th class="n">進入後</th><th class="n">delta</th><th class="n">後台輸贏</th>
-<th>投注時間</th><th>注單號</th><th>狀態</th><th>備註</th>
+<th>投注時間</th><th>注單號</th><th>{'狀態（未驗證，不可採信）' if level == 'fatal' else '狀態'}</th><th>備註</th>
 </tr></thead><tbody>
 {''.join(rows)}
 </tbody></table>
@@ -159,7 +167,7 @@ with open(out, "w", encoding="utf-8") as f:
     f.write(doc)
 print(json.dumps({"out": out, "rows": len(games), "games": summ["games"], "pass": n_pass,
                   "conditional_pass": summ[CONDITIONAL_PASS], "fail": summ[FAIL],
-                  "unknown": summ[UNKNOWN], "all_green": all_green, "coverage": cov["text"], "coverage_blocks": cov["blocks"], "coverage_reasons": cov["reasons"], "coverage_reason_codes": cov["reason_codes"],
+                  "unknown": summ[UNKNOWN], "all_green": all_green, "coverage": coverage_text(cov, level), "present_level": level, "coverage_blocks": cov["blocks"], "coverage_reasons": cov["reasons"], "coverage_reason_codes": cov["reason_codes"],
                   "bad_idx_rows": cov["bad_idx_rows"], "schema_profile": vres["profile"], "schema_rc": vres["rc"],
                   "schema_errors": vres["error_count"], "superseded_rows": rt_info["superseded"], "bad_lines": bad_lines,
                   "bet_total": round(n_bet, 2), "wl_total": round(n_wl, 2)}, ensure_ascii=False))

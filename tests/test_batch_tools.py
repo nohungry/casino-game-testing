@@ -777,7 +777,7 @@ class KeyWhitelistRerun(Base):
     """參考標記＝鍵白名單。非 null 且不在允許集合的鍵一律「有跡象或無法判斷」（預設拒絕，不是預設放行）。"""
     def make_says(self, row, status):
         """「列上未見下注跡象」＝參考標記（不是資金閘門）；make_batch 與 append 都只問這個共用述詞。"""
-        return load_rerun().reference_marker([dict(row, status=status)], True)[0]
+        return load_rerun().reference_marker([dict(row, status=status)])[0]
 
     # 兩份審查報告的攻擊樣本（每一列都必須是「有下注跡象或無法判斷」）
     ATTACKS = [
@@ -927,7 +927,7 @@ class KeyWhitelistRerun(Base):
             row = self.base(st)
             for _ in range(rnd.randint(0, 4)):
                 row[rnd.choice(key_pool)] = rnd.choice(val_pool)
-            ok = mod.rerun_problem(row, st, True) is None
+            ok = mod.rerun_problem(row, st) is None
             mk = self.make_says(row, st)
             self.assertEqual(ok, mk)
             if ok:
@@ -968,7 +968,7 @@ class KeyWhitelistRerun(Base):
         for k in rc.ALIAS["betid"] + ("bo_betid", "bo_betids", "round_id", "ingame_round_id"):
             self.assertIn(k, mod.TRACE_KEYS, k)
             for st in ("LOAD_FAIL", "BET_NOT_PLACED"):
-                self.assertIsNotNone(mod.rerun_problem(dict(self.base(st), **{k: "X1"}), st, True), (k, st))
+                self.assertIsNotNone(mod.rerun_problem(dict(self.base(st), **{k: "X1"}), st), (k, st))
 
 
 def load_rerun():
