@@ -23,7 +23,7 @@ BET_NOT_PLACED 另外：bet_debited、bet_record_seen 必須存在且都為 fals
   （缺任何一個＝缺席不是證據，標有跡象或無法判斷，append 會降級 BET_UNCONFIRMED）且 before=after、immediate=before（容差 0.01）；rec_count_before／after
   皆有值時須相等；bet 任意數字；spin_time 允許（BET_NOT_PLACED 本來就是點過下注卻沒扣款）；delta 只允許 0；
   win、est_win、win_equals_bet、任何注單號必須空。
-BET_NOT_PLACED 另需 run-meta schema_version==2（舊資料語意不保證兩欄皆有觀測）。
+（run-meta 缺或不是 schema_version==2 的目錄，make_batch 在出批前就整個拒收，不會走到這裡；本述詞不再有舊資料分支。）
 注意：自動重跑只限 LOAD_FAIL；BET_NOT_PLACED 是點過下注後才判、扣款可能延後，標記只用於狀態誠實性與顯示，make_batch 不據以自動重跑。
 append 落檔 rerun_marker（no_trace／trace_or_unknown）：本述詞看到 trace_or_unknown 一律回有跡象，落檔標記不得被覆蓋成未見。
 注單號鍵＝report_common.ALIAS 的 betid 別名＋bo_betid／bo_betids／round_id／ingame_round_id（TRACE_KEYS）；不自己另列分歧清單。
@@ -79,14 +79,12 @@ def _pick(row, canon):
     return canon, None
 
 
-def rerun_problem(row, status, schema2=True):
+def rerun_problem(row, status):
     """回傳 None（列上未見下注跡象）或 (鍵名, 值, 說明文字)。"""
     st = status.strip() if isinstance(status, str) else status
     if st not in RERUN_SAFE_STATUSES:
         return ("status", st, "status 不在參考範圍")
     bnp = st == "BET_NOT_PLACED"
-    if bnp and not schema2:
-        return ("run-meta", None, "舊資料（run-meta 的 schema_version 不是 2 或缺），BET_NOT_PLACED 不保證兩欄皆有觀測，無法判斷")
 
     def bad(k, v, why):
         return (k, v, f"{k}={v!r}（{why}）")
@@ -168,10 +166,10 @@ def rerun_problem(row, status, schema2=True):
 NO_TRACE_TEXT = "列上未見下注跡象（僅供參考）"
 
 
-def reference_marker(rows, schema2=True):
+def reference_marker(rows):
     """一款所有列的參考標記。回傳 (未見跡象?, 文字, 鍵名或 None)。只要有一列有跡象或無法判斷，整款就是有跡象或無法判斷。"""
     for r in rows:
-        pr = rerun_problem(r, r.get("status"), schema2)
+        pr = rerun_problem(r, r.get("status"))
         if pr and pr[0] == "status":
             return False, "不在參考範圍（只有 LOAD_FAIL、BET_NOT_PLACED 有標記），無法判斷", "status"
         if pr:

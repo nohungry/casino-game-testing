@@ -13,8 +13,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_games_schema import (D, NEW, Base, gl, jl, nrow, _read, GEN_QA, GEN_ART, GEN_DETAIL)  # noqa: E402
 import report_common as rc  # noqa: E402
 
-PROFILE_NEW, PROFILE_LEGACY = "new", "legacy"
-
 
 def rows_of(*list_idx, **kw):
     """list_idx 給定的合成列；idx 依序 1..n（執行序），list_idx 獨立（可跳號）。"""
@@ -48,8 +46,8 @@ class Gate(Base):
         self.assertEqual(len(set(gs)), 1, f"四個輸出的 all_green 不一致：{gs}")
         return gs[0]
 
-    def cov(self, rows, glist, m=None, profile="new"):
-        return rc.coverage_check(rows, glist, NEW if m is None else m, profile)
+    def cov(self, rows, glist, m=None):
+        return rc.coverage_check(rows, glist, NEW if m is None else m)
 
 
 class CoverageUnit(Gate):
@@ -126,17 +124,6 @@ class CoverageUnit(Gate):
         # no_list: false 不放行
         self.assertTrue(self.cov(rows_of(1, 2), None, meta(partial_confirmed={"no_list": False}))["blocks"])
 
-    def test_legacy_never_blocks(self):
-        c = self.cov(rows_of(1, 2), gl(5), {}, "legacy")
-        self.assertFalse(c["blocks"])
-        self.assertTrue(any("清單 5 款只跑 2 款" in n for n in c["notes"]))
-        c = self.cov(rows_of(1, 2), None, {}, "legacy")
-        self.assertFalse(c["blocks"])
-        self.assertTrue(any("覆蓋率未知" in n for n in c["notes"]))
-        # legacy 連形狀錯也不擋
-        c = self.cov(rows_of(1, 2), gl(2), {"planned_list_idx": "x"}, "legacy")
-        self.assertFalse(c["blocks"])
-
     def test_unplaced_rows_do_not_cover(self):
         r = rows_of(1, 2)
         del r[1]["list_idx"]
@@ -188,22 +175,16 @@ class CoverageGenerators(Gate):
         self.assertTrue(self.greens(d))
         self.assertIn("依指定範圍只跑 1/3 款", d.art()[1])
 
-    def test_no_list_new_blocked_legacy_hint_no_list_confirmed(self):
+    def test_no_list_blocked_unless_no_list_confirmed(self):
         d = self.mk(rows_of(1, 2), meta=NEW)
         self.assertFalse(self.greens(d))
         md = d.art()[1]
         self.assertIn("覆蓋率：未知（無清單）", md)
         self.assertNotIn("覆蓋率：2/2", md)
-        leg = self.mk(rows_of(1, 2), meta=None)
-        self.assertTrue(self.greens(leg))
-        self.assertIn("覆蓋率未知（無清單）", leg.art()[1])
+        leg = self.mk(rows_of(1, 2), meta=None)                 # 無 run-meta：致命，四個輸出一致為紅（原 legacy 全綠已移除）
+        self.assertFalse(self.greens(leg))
         ok = self.mk(rows_of(1, 2), meta=meta(partial_confirmed={"no_list": True, "note": "n"}))
         self.assertTrue(self.greens(ok))
-
-    def test_legacy_partial_only_hint(self):
-        d = self.mk(rows_of(1, 2), meta=None, glist=gl(5))
-        self.assertTrue(self.greens(d))
-        self.assertIn("清單 5 款只跑 2 款", d.qa("simple")[1])
 
     def test_shape_error_blocks(self):
         d = self.mk(rows_of(1, 2), meta=meta(planned_list_idx="x"), glist=gl(2))
@@ -212,7 +193,7 @@ class CoverageGenerators(Gate):
 
     def test_same_fixture_consistent_over_matrix(self):
         cases = [
-            (rows_of(1, 2), NEW, gl(2)), (rows_of(1), NEW, gl(2)), (rows_of(1, 2), None, gl(5)),
+            (rows_of(1, 2), NEW, gl(2)), (rows_of(1), NEW, gl(2)), (rows_of(1, 2), None, gl(5)),     # 無 run-meta（致命）：四輸出仍須一致
             (rows_of(1, 2, status="LOAD_FAIL"), NEW, gl(2)), (rows_of(1, 2), NEW, None),
             (rows_of(1, 2), meta(partial_confirmed=[1]), gl(2)),
         ]
@@ -303,11 +284,10 @@ class BadIdx(Gate):
         rows[2]["idx"] = bad_idx          # 第 3 款 idx 壞；list_idx 仍在 → 覆蓋仍齊
         return self.mk(rows, meta=profile_meta, glist=gl(4))
 
-    def test_non_integer_idx_not_green_any_profile_and_not_in_chain(self):
+    def test_non_integer_idx_not_green_and_not_in_chain(self):
         for bad in (None, 3.5, True, "3", 3.0):
-            for m in (NEW, None):
-                d = self.fixture(bad, m)
-                self.assertFalse(self.greens(d), (bad, m))
+            d = self.fixture(bad, NEW)
+            self.assertFalse(self.greens(d), bad)
             d = self.fixture(bad)
             p, html = d.qa("full")
             self.assertNotIn("gNone", html, bad)
@@ -335,29 +315,26 @@ UNENUM = {"brand": "X", "enumerable": False, "note": "n"}
 
 
 class Unenumerable(Gate):
-    def test_one_pass_row_green_new_and_legacy(self):
-        for m in (NEW, None):
-            for marker in (UNENUM, {"unenumerable": True}):
-                d = self.mk(rows_of(1), meta=m, glist=marker)
-                self.assertTrue(self.greens(d), (m, marker))
-                self.assertIn("覆蓋率：不可列舉（以對帳為準）", d.art()[1])
-                self.assertIn("不可列舉（以對帳為準）", d.qa("simple")[1])
+    def test_one_pass_row_green(self):
+        for marker in (UNENUM, {"unenumerable": True}):
+            d = self.mk(rows_of(1), meta=NEW, glist=marker)
+            self.assertTrue(self.greens(d), marker)
+            self.assertIn("覆蓋率：不可列舉（以對帳為準）", d.art()[1])
+            self.assertIn("不可列舉（以對帳為準）", d.qa("simple")[1])
 
-    def test_zero_rows_blocked_both_profiles(self):
-        for m in (NEW, None):
-            d = self.mk([], meta=m, glist=UNENUM)
-            ps = self.three(d)
-            for p in ps:
-                self.assertEqual(p.returncode, 0, p.stderr)
-                self.assertFalse(jl(p)["all_green"])
-        c = rc.coverage_check([], [], NEW, "legacy", True)
+    def test_zero_rows_blocked(self):
+        d = self.mk([], meta=NEW, glist=UNENUM)
+        for p in self.three(d):
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertFalse(jl(p)["all_green"])
+        c = rc.coverage_check([], [], NEW, unenumerable=True)
         self.assertTrue(c["blocks"])
         self.assertIn("不可列舉清單且無任何測試紀錄", c["reasons"][0])
-        self.assertFalse(rc.coverage_check(rows_of(1), [], {}, "legacy", True)["blocks"])
+        self.assertFalse(rc.coverage_check(rows_of(1), [], NEW, unenumerable=True)["blocks"])      # 必綠對照：有一列就不擋
 
     def test_zero_rows_blocked_without_marker_too(self):
         # 一般情況（有清單／無清單）games 0 列，三支 all_green 本來就是 false
-        for m, g in ((NEW, gl(2)), (NEW, None), (None, gl(2)), (None, None)):
+        for m, g in ((NEW, gl(2)), (NEW, None)):
             d = self.mk([], meta=m, glist=g)
             for p in self.three(d):
                 self.assertFalse(jl(p)["all_green"], (m, g))
@@ -374,7 +351,7 @@ class Unenumerable(Gate):
         self.assertEqual(jl(d.art()[0])["coverage"], "2/2")
 
 class ReviewFixes(Gate):
-    def test_bad_list_entries_block_new_hint_legacy(self):
+    def test_bad_list_entries_block(self):
         r = rows_of(1)
         glist = [{"idx": 1}] + [{"name": f"n{i}"} for i in range(9)]       # 10 項只有 1 項有 idx
         c = self.cov(r, glist)
@@ -385,13 +362,11 @@ class ReviewFixes(Gate):
         dup = self.cov(rows_of(1, 2), [{"idx": 1}, {"idx": 2}, {"idx": 2}])
         self.assertTrue(dup["blocks"])
         self.assertIn("重複", dup["reasons"][0])
-        self.assertFalse(self.cov(r, glist, {}, "legacy")["blocks"])            # legacy 只提示
-        self.assertTrue(self.cov(r, glist, {}, "legacy")["notes"])
         self.assertFalse(self.cov(rows_of(1, 2), [{"idx": 1}, {"idx": 2}])["blocks"])   # 必綠
 
     def test_unenumerable_shape_error_only_notes(self):
         for bad in (meta(planned_list_idx="x"), meta(partial_confirmed=[1])):
-            c = rc.coverage_check(rows_of(1), [], bad, "new", True)
+            c = rc.coverage_check(rows_of(1), [], bad, unenumerable=True)
             self.assertFalse(c["blocks"])
             self.assertEqual(c["reasons"], [])
             self.assertTrue(any("形狀錯" in n for n in c["notes"]))
@@ -399,7 +374,7 @@ class ReviewFixes(Gate):
         self.assertTrue(self.greens(d))
         self.assertNotIn("覆蓋不足，不算全綠", d.qa("simple")[1])
         # 對照：同樣形狀錯在一般清單仍擋
-        self.assertTrue(rc.coverage_check(rows_of(1), gl(1), meta(planned_list_idx="x"), "new")["blocks"])
+        self.assertTrue(rc.coverage_check(rows_of(1), gl(1), meta(planned_list_idx="x"))["blocks"])
 
     def test_reasons_iff_blocks_invariant(self):
         glists = [None, [], gl(3), [{"idx": 1}, {"idx": 1}], [{"name": "a"}]]
@@ -408,15 +383,56 @@ class ReviewFixes(Gate):
                  meta(partial_confirmed=5)]
         rowsets = [[], rows_of(1), rows_of(1, 2, 3), rows_of(1, 9)]
         n = 0
-        for prof in ("new", "legacy", None):
-            for g in glists:
-                for m in metas:
+        for g in glists:
+            for m in metas:
+                for rs in rowsets:
+                    for un in (False, True):
+                        c = rc.coverage_check(rs, g, m, unenumerable=un)
+                        self.assertEqual(bool(c["reasons"]), c["blocks"], (g, m, len(rs), un))
+                        n += 1
+        self.assertGreater(n, 300)
+
+    def test_reasons_iff_blocks_invariant_for_plan_lists(self):
+        """帶標記（或有錨點）的預定清單形狀：reasons 與 blocks 一一對應，且所有原因 kind 都是 data_fix（沒有確認放行的路）。"""
+        mk = lambda i, name, **kw: dict({"idx": i, "name": name, "nth": 0, "source": "init_run_meta"}, **kw)
+        glists = [
+            [mk(1, "Game1")],                                          # 單項標記
+            [mk(1, "Game1"), {"idx": 2, "name": "Game2"}],             # 混寫
+            [mk(1, "Game1", source="init_run_mata")],                  # 拼錯
+            [mk(1, "")],                                               # 空名
+            [mk(1, "Game1"), mk(1, "Game1")],                          # 重複 idx 帶標記
+            [mk(1, "Game1"), mk(2, "Game2")],
+        ]
+        anchored = [None, ["Game1"], ["Game1", "Game2"], ["Other"]]
+        confirm = [{}, {"partial_confirmed": {"missing_list_idx": [2], "note": "x"}},
+                   {"partial_confirmed": {"no_list": True, "list_unusable": "list_idx_bad"}},
+                   {"planned_list_idx": [1]}, {"planned_list_idx": "x"}]
+        def named(rows, name):
+            return [dict(r, name=name) for r in rows]
+        rowsets = [[], rows_of(1), rows_of(1, 2), rows_of(1, 7), named(rows_of(1), "Wrong"),
+                   [dict(r, list_idx=True) for r in rows_of(1)], [dict(r, list_idx=None) for r in rows_of(1)]]
+        n = 0
+        for g in glists + [None, [], [{"idx": 1, "name": "Game1"}]]:
+            for an in anchored:
+                if an is None and not any(isinstance(e, dict) and "source" in e for e in (g or [])):
+                    continue                                   # 非預定清單：不在本不變量範圍（上一個測試涵蓋）
+                for cf in confirm:
+                    m = meta(**cf)
+                    if an is not None:
+                        m["planned_games"] = an
                     for rs in rowsets:
                         for un in (False, True):
-                            c = rc.coverage_check(rs, g, m, prof, un)
-                            self.assertEqual(bool(c["reasons"]), c["blocks"], (prof, g, m, len(rs), un))
+                            c = rc.coverage_check(rs, g, m, unenumerable=un)
+                            self.assertEqual(bool(c["reasons"]), c["blocks"], (g, an, cf, len(rs), un))
+                            self.assertTrue(all(x["kind"] == "data_fix" for x in c["reason_codes"]), (g, an, cf, c["reason_codes"]))
                             n += 1
-        self.assertGreater(n, 500)
+        self.assertGreater(n, 800)
+        # 方向性：不能只驗「一致」，要有必須擋的樣本
+        m = meta(); m["planned_games"] = ["Other"]
+        self.assertTrue(rc.coverage_check(rows_of(1), [mk(1, "Game1")], m)["blocks"])           # 錨點與清單名稱不同
+        self.assertTrue(rc.coverage_check(named(rows_of(1), "Wrong"), [mk(1, "Game1")], meta())["blocks"])   # 名稱不符列
+        m["planned_games"] = ["Game1"]
+        self.assertFalse(rc.coverage_check(rows_of(1), [mk(1, "Game1")], m)["blocks"])           # 正對照
 
     def test_planned_overrun_display(self):
         m = meta(planned_list_idx=[1], planned_source="只測 1")
@@ -436,14 +452,10 @@ class ReviewFixes(Gate):
         self.assertTrue(c["blocks"])                                    # 不能用 no_list 放行
         self.assertTrue(any("空" in r for r in c["reasons"]))
         self.assertEqual(c["text"], "未知（空清單）")                     # 不得顯示成「無清單」
-        c = self.cov(rows_of(1), [], {}, "legacy")
-        self.assertFalse(c["blocks"])
-        self.assertTrue(c["notes"])
         for payload in ({"games": []}, []):
             d = self.mk(rows_of(1), meta=NEW, glist=payload)
             self.assertFalse(self.greens(d))
             self.assertIn("清單是空的", d.art()[1])
-        self.assertTrue(self.greens(self.mk(rows_of(1), meta=None, glist=[])))      # legacy 只提示
         self.assertFalse(self.cov(rows_of(1), None, meta(partial_confirmed={"no_list": True}))["blocks"])   # 對照：真的無清單可放行
 
     def test_confirmed_partial_with_zero_ran_released(self):
@@ -513,10 +525,9 @@ class Round3(Gate):
     def test_bad_list_idx_never_shows_full_ratio(self):
         r = rows_of(1, 2)
         for g in ([{"idx": 1}, {"idx": 2}, {"idx": 2}], [{"idx": 1}, {"idx": 2}, {"idx": 2.5}]):
-            for prof in ("new", "legacy"):
-                c = self.cov(r, g, {} if prof == "legacy" else NEW, prof)
-                self.assertEqual(c["text"], "未知（清單 idx 有誤）", (g, prof))
-                self.assertEqual(c["blocks"], prof == "new")
+            c = self.cov(r, g, NEW)
+            self.assertEqual(c["text"], "未知（清單 idx 有誤）", g)
+            self.assertTrue(c["blocks"], g)
         self.assertEqual(self.cov(r, [{"idx": 1}, {"idx": 2}])["text"], "2/2")        # 必綠對照
 
 class Round4(Gate):
@@ -525,14 +536,12 @@ class Round4(Gate):
     def test_unenumerable_source_marker_with_empty_games(self):
         for marker in (self.REAL, {"enumerable": False, "games": []}, {"unenumerable": True, "games": []},
                        {"source": "unenumerable"}):
-            for m in (NEW, None):
-                d = self.mk(rows_of(1), meta=m, glist=marker)
-                self.assertTrue(self.greens(d), (marker, m))
-                self.assertIn("覆蓋率：不可列舉（以對帳為準）", d.art()[1])
-            for m in (NEW, None):                                           # 0 列必紅
-                d0 = self.mk([], meta=m, glist=marker)
-                for p in self.three(d0):
-                    self.assertFalse(jl(p)["all_green"])
+            d = self.mk(rows_of(1), meta=NEW, glist=marker)
+            self.assertTrue(self.greens(d), marker)
+            self.assertIn("覆蓋率：不可列舉（以對帳為準）", d.art()[1])
+            d0 = self.mk([], meta=NEW, glist=marker)                        # 0 列必紅
+            for p in self.three(d0):
+                self.assertFalse(jl(p)["all_green"])
 
     def test_empty_games_without_marker_still_shape_error(self):
         for g in ({"source": "other", "games": []}, {"games": []}, {"enumerable": True, "games": []}, []):
@@ -557,14 +566,11 @@ class Round4(Gate):
         self.assertIn("run_idx", c["reasons"][0])
         self.assertIn("lobby_idx", c["reasons"][0])
         self.assertIn("請以 idx 欄存清單序", c["reasons"][0])
-        c = self.cov(rows_of(1, 2), g, {}, "legacy")
-        self.assertFalse(c["blocks"])
-        self.assertTrue(any("run_idx" in n for n in c["notes"]))
         self.assertNotIn("run_idx", self.cov(rows_of(1), [{"idx": 1}, {"name": "x"}])["reasons"][0])   # 沒有這些欄就不提
 
     def test_reason_kinds(self):
-        def kinds(rows, g, m=None, prof="new", un=False):
-            c = rc.coverage_check(rows, g, NEW if m is None else m, prof, un)
+        def kinds(rows, g, m=None, un=False):
+            c = rc.coverage_check(rows, g, NEW if m is None else m, unenumerable=un)
             return [(x["code"], x["kind"]) for x in c["reason_codes"]]
         self.assertEqual(kinds(rows_of(1, 2), gl(3)), [("missing", "confirmable")])
         self.assertEqual(kinds(rows_of(1, 2), None), [("no_list", "confirmable")])
@@ -582,7 +588,7 @@ class Round4(Gate):
         self.assertEqual(kinds(rows_of(9), gl(3)), [("zero_ran", "confirmable")])
         self.assertEqual(kinds(rows_of(3), gl(5), meta(planned_list_idx=[1, 2], planned_source="x")), [("zero_ran", "confirmable")])
         self.assertEqual(kinds(rows_of(9), gl(3), meta(partial_confirmed={"missing_list_idx": [1, 2]})), [("zero_ran", "confirmable")])
-        self.assertEqual(kinds([], [], NEW, "new", True), [("unenumerable_no_rows", "data_fix")])
+        self.assertEqual(kinds([], [], NEW, True), [("unenumerable_no_rows", "data_fix")])
 
     def test_reason_codes_invariant(self):
         glists = [None, [], gl(3), [{"idx": 1}, {"idx": 1}], [{"run_idx": 1}]]
@@ -590,18 +596,17 @@ class Round4(Gate):
                  meta(partial_confirmed={"missing_list_idx": [3]}), meta(partial_confirmed={"no_list": True}),
                  meta(partial_confirmed=5)]
         n = 0
-        for prof in ("new", "legacy", None):
-            for g in glists:
-                for m in metas:
-                    for rs in ([], rows_of(1), rows_of(1, 2, 3), rows_of(1, 9)):
-                        for un in (False, True):
-                            c = rc.coverage_check(rs, g, m, prof, un)
-                            self.assertEqual([x["text"] for x in c["reason_codes"]], c["reasons"])
-                            for x in c["reason_codes"]:
-                                self.assertIn(x["kind"], ("confirmable", "data_fix"))
-                                self.assertTrue(x["code"])
-                            n += 1
-        self.assertGreater(n, 500)
+        for g in glists:
+            for m in metas:
+                for rs in ([], rows_of(1), rows_of(1, 2, 3), rows_of(1, 9)):
+                    for un in (False, True):
+                        c = rc.coverage_check(rs, g, m, unenumerable=un)
+                        self.assertEqual([x["text"] for x in c["reason_codes"]], c["reasons"])
+                        for x in c["reason_codes"]:
+                            self.assertIn(x["kind"], ("confirmable", "data_fix"))
+                            self.assertTrue(x["code"])
+                        n += 1
+        self.assertGreater(n, 300)
 
     def test_generators_emit_reason_codes(self):
         d = self.mk(rows_of(1), meta=NEW, glist=gl(3))
@@ -619,41 +624,39 @@ class Round5(Gate):
             c = self.cov(r, gl(3), mm)
             self.assertEqual([(x["code"], x["kind"]) for x in c["reason_codes"]], [("unplaced_rows", "confirmable")])
 
-    def test_bad_idx_rows_in_reason_codes_every_profile(self):
+    def test_bad_idx_rows_in_reason_codes(self):
         r = rows_of(1, 2)
         r[1]["idx"] = None
-        for prof, mm, g, un in (("new", NEW, gl(2), False), ("legacy", {}, gl(2), False), ("new", NEW, [], True),
-                                ("legacy", {}, [], True), ("new", NEW, gl(3), False)):
-            c = rc.coverage_check(r, g, mm, prof, un)
-            self.assertTrue(c["blocks"], (prof, un))
+        for mm, g, un in ((NEW, gl(2), False), (NEW, [], True), (NEW, gl(3), False)):
+            c = rc.coverage_check(r, g, mm, unenumerable=un)
+            self.assertTrue(c["blocks"], un)
             self.assertIn(("bad_idx_rows", "data_fix"), [(x["code"], x["kind"]) for x in c["reason_codes"]])
             self.assertEqual([x["text"] for x in c["reason_codes"]], c["reasons"])
         # missing＋bad idx：兩條並列，不全是 confirmable
-        c = rc.coverage_check(r, gl(3), NEW, "new")
+        c = rc.coverage_check(r, gl(3), NEW)
         self.assertEqual(sorted(x["kind"] for x in c["reason_codes"]), ["confirmable", "data_fix"])
         # 必綠對照：idx 全為整數就沒有這條
-        c = rc.coverage_check(rows_of(1, 2), gl(2), NEW, "new")
+        c = rc.coverage_check(rows_of(1, 2), gl(2), NEW)
         self.assertEqual(c["reason_codes"], [])
-        for prof_meta in (NEW, None):
-            d = self.mk(r, meta=prof_meta, glist=gl(2))
-            for p in self.three(d):
-                j = jl(p)
-                self.assertFalse(j["all_green"])
-                self.assertIn("bad_idx_rows", [x["code"] for x in j["coverage_reason_codes"]])
+        d = self.mk(r, meta=NEW, glist=gl(2))
+        for p in self.three(d):
+            j = jl(p)
+            self.assertFalse(j["all_green"])
+            self.assertIn("bad_idx_rows", [x["code"] for x in j["coverage_reason_codes"]])
 
 class Round6(Gate):
     def test_gate_title_neutral_unless_all_coverage(self):
         r = rows_of(1, 2)
         r[1]["idx"] = None
         t = lambda c: rc.gate_title(c)
-        cov = rc.coverage_check(rows_of(1, 2), gl(3), NEW, "new")                    # 只有 missing
+        cov = rc.coverage_check(rows_of(1, 2), gl(3), NEW)                    # 只有 missing
         self.assertEqual(t(cov), "覆蓋不足，不算全綠")
         self.assertIn("覆蓋不足，不算全綠", rc.gate_html(cov))
         self.assertIn("覆蓋不足，不算全綠", rc.gate_md(cov)[0])
-        for c in (rc.coverage_check(r, gl(2), NEW, "new"),                           # 只有 bad_idx_rows
-                  rc.coverage_check(r, gl(3), NEW, "new"),                           # missing＋bad_idx_rows
-                  rc.coverage_check(rows_of(1), [{"idx": 1}, {"idx": 1}], NEW, "new"),    # 清單 idx 有誤
-                  rc.coverage_check(rows_of(1), gl(1), meta(planned_list_idx="x"), "new")):   # 欄位形狀錯
+        for c in (rc.coverage_check(r, gl(2), NEW),                           # 只有 bad_idx_rows
+                  rc.coverage_check(r, gl(3), NEW),                           # missing＋bad_idx_rows
+                  rc.coverage_check(rows_of(1), [{"idx": 1}, {"idx": 1}], NEW),    # 清單 idx 有誤
+                  rc.coverage_check(rows_of(1), gl(1), meta(planned_list_idx="x"))):   # 欄位形狀錯
             self.assertEqual(t(c), "覆蓋／資料檢查未通過，不算全綠")
             self.assertNotIn("覆蓋不足", rc.gate_html(c))
             self.assertNotIn("覆蓋不足", "".join(rc.gate_md(c)))
@@ -686,8 +689,6 @@ class Round7(Gate):
             c = self.cov(rows_of(1), [], meta(partial_confirmed={"list_unusable": bad}))
             self.assertIn("partial_confirmed_shape", [x["code"] for x in c["reason_codes"]])
             self.assertTrue(c["blocks"])
-        # legacy 仍只提示
-        self.assertFalse(self.cov(rows_of(1), [], {}, "legacy")["blocks"])
 
     def test_gate_matches_kind_invariant(self):
         """confirmable 的原因＋寫對確認欄位 ⇒ 一定放行；data_fix 的原因＋寫任何確認 ⇒ 一定仍擋。"""
@@ -708,7 +709,7 @@ class Round7(Gate):
         n_conf = n_fix = 0
         for code, rows, g, extra in scenarios:
             base = meta(**extra)
-            c = rc.coverage_check(rows, g, base, "new")
+            c = rc.coverage_check(rows, g, base)
             kinds = {x["code"]: x["kind"] for x in c["reason_codes"]}
             self.assertIn(code, kinds, (code, kinds))
             missing = c["missing"]
@@ -716,7 +717,7 @@ class Round7(Gate):
             conf_meta = dict(base)
             conf_meta["partial_confirmed"] = dict(base.get("partial_confirmed") or {}, **pc) if code != "partial_confirmed_shape" \
                 else dict(base["partial_confirmed"], note="n", missing_list_idx=missing, no_list=True)   # 壞值保留，其餘確認照寫
-            c2 = rc.coverage_check(rows, g, conf_meta, "new")
+            c2 = rc.coverage_check(rows, g, conf_meta)
             if kinds[code] == "confirmable":
                 n_conf += 1
                 self.assertFalse(c2["blocks"], (code, c2["reasons"]))          # 寫對確認就放行
@@ -752,39 +753,37 @@ class Round8(Gate):
             rows = rows_of(1)                                       # planned [1,2,3] 只跑了 1
             # 只寫清單確認：必紅（缺款沒確認）
             m = dict(self.PL, partial_confirmed=dict(list_confirm, note="n"))
-            c = rc.coverage_check(rows, g, m, "new")
+            c = rc.coverage_check(rows, g, m)
             self.assertTrue(c["blocks"], name)
             self.assertEqual([x["code"] for x in c["reason_codes"]], ["missing"], name)
             self.assertEqual(c["missing"], [2, 3], name)
             self.assertIn("指定範圍 1/3", c["text"], name)
             # 只寫缺款確認：清單那條仍擋
             m = dict(self.PL, partial_confirmed={"missing_list_idx": [2, 3]})
-            c = rc.coverage_check(rows, g, m, "new")
+            c = rc.coverage_check(rows, g, m)
             self.assertTrue(c["blocks"], name)
             self.assertEqual([x["code"] for x in c["reason_codes"]], [code], name)
             # 兩個確認都寫：必綠
             m = dict(self.PL, partial_confirmed=dict(list_confirm, missing_list_idx=[2, 3], note="n"))
-            c = rc.coverage_check(rows, g, m, "new")
+            c = rc.coverage_check(rows, g, m)
             self.assertFalse(c["blocks"], (name, c["reasons"]))
             self.assertIn("指定範圍 1/3", c["text"])
             d = self.mk(rows, meta=m, glist=g)
             self.assertTrue(self.greens(d), name)
             # planned 跑滿：只需清單確認
             m = dict(self.PL, partial_confirmed=dict(list_confirm))
-            self.assertFalse(rc.coverage_check(rows_of(1, 2, 3), g, m, "new")["blocks"], name)
+            self.assertFalse(rc.coverage_check(rows_of(1, 2, 3), g, m)["blocks"], name)
             # 缺款確認數字不符：重問
             m = dict(self.PL, partial_confirmed=dict(list_confirm, missing_list_idx=[2]))
-            self.assertTrue(rc.coverage_check(rows, g, m, "new")["blocks"], name)
+            self.assertTrue(rc.coverage_check(rows, g, m)["blocks"], name)
 
     def test_planned_only_zero_ran_and_unenumerable_unaffected(self):
-        c = rc.coverage_check(rows_of(9), None, self.PL, "new")
+        c = rc.coverage_check(rows_of(9), None, self.PL)
         self.assertEqual([(x["code"], x["kind"]) for x in c["reason_codes"]],
                          [("no_list", "confirmable"), ("zero_ran", "confirmable")])
         # 不可列舉：planned 不參與判定
-        c = rc.coverage_check(rows_of(1), [], self.PL, "new", True)
+        c = rc.coverage_check(rows_of(1), [], self.PL, unenumerable=True)
         self.assertFalse(c["blocks"])
-        # legacy：只提示
-        self.assertFalse(rc.coverage_check(rows_of(1), None, self.PL, "legacy")["blocks"])
 
     def test_two_confirmables_need_both(self):
         """兩條 confirmable 同時存在：缺任何一個確認就擋，兩個都寫才放行。"""
@@ -792,18 +791,18 @@ class Round8(Gate):
             rows = rows_of(1)
             for drop in list_confirm:
                 partial = {k: v for k, v in dict(list_confirm, missing_list_idx=[2, 3]).items() if k != drop}
-                self.assertTrue(rc.coverage_check(rows, g, dict(self.PL, partial_confirmed=partial), "new")["blocks"], (name, drop))
+                self.assertTrue(rc.coverage_check(rows, g, dict(self.PL, partial_confirmed=partial))["blocks"], (name, drop))
             partial = {k: v for k, v in dict(list_confirm, missing_list_idx=[2, 3]).items() if k != "missing_list_idx"}
-            self.assertTrue(rc.coverage_check(rows, g, dict(self.PL, partial_confirmed=partial), "new")["blocks"], name)
-            self.assertFalse(rc.coverage_check(rows, g, dict(self.PL, partial_confirmed=dict(list_confirm, missing_list_idx=[2, 3])), "new")["blocks"])
+            self.assertTrue(rc.coverage_check(rows, g, dict(self.PL, partial_confirmed=partial))["blocks"], name)
+            self.assertFalse(rc.coverage_check(rows, g, dict(self.PL, partial_confirmed=dict(list_confirm, missing_list_idx=[2, 3])))["blocks"])
 
     def test_planned_compared_when_all_list_entries_unusable(self):
         g = [{"name": "x"}]                                          # 清單項全部沒有可用 idx
         m = dict(self.PL, partial_confirmed={"list_unusable": "list_idx_bad"})
-        c = rc.coverage_check(rows_of(1), g, m, "new")
+        c = rc.coverage_check(rows_of(1), g, m)
         self.assertEqual([x["code"] for x in c["reason_codes"]], ["missing"])
         m = dict(self.PL, partial_confirmed={"list_unusable": "list_idx_bad", "missing_list_idx": [2, 3]})
-        self.assertFalse(rc.coverage_check(rows_of(1), g, m, "new")["blocks"])
+        self.assertFalse(rc.coverage_check(rows_of(1), g, m)["blocks"])
 
     def test_run_summary_total_label_has_no_planned_suffix(self):
         d = self.mk(rows_of(1), meta=dict(self.PL), glist=None)

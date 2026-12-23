@@ -17,6 +17,8 @@ import sys
 import tempfile
 import unittest
 
+# 型態必填（flow_kind 不給預設）：共用的 v2 run-meta
+META2 = {"schema_version": 2, "flow_kind": "spin"}
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 MAKE = os.path.join(ROOT, "scripts", "batch", "make_batch.py")
 APPEND = os.path.join(ROOT, "scripts", "batch", "append_batch.py")
@@ -29,7 +31,7 @@ def run(*args):
 
 class Run:
     """一個 run 目錄：清單、樣板、結果檔、（可選）run-meta、出批帳本。"""
-    def __init__(self, n_games=6, rows=None, meta=None, state="auto", codes=True, tpl="const CODES = __CODES__;\n", counts=None):
+    def __init__(self, n_games=6, rows=None, meta="auto", state="auto", codes=True, tpl="const CODES = __CODES__;\n", counts=None):
         self.tmp = tempfile.TemporaryDirectory()
         self.rd = os.path.realpath(self.tmp.name)
         self.list = os.path.join(self.rd, "list.json")
@@ -41,6 +43,10 @@ class Run:
         json.dump({"games": [{"idx": i, "name": f"G{i}", "code": (f"C{i}" if codes else None)} for i in range(1, n_games + 1)]},
                   open(self.list, "w"))
         open(self.tpl, "w").write(tpl)
+        if meta == "auto":
+            # 只有一種格式：已有結果列／帳本的目錄必須有合格 run-meta 才出得了批。測帳本邏輯的樣本預設帶 META2；
+            # 要測「沒有 run-meta」的拒收就明確傳 meta=None（見 test_old_dir_without_run_meta_is_refused）。
+            meta = META2 if (rows is not None or isinstance(state, list)) else None
         if meta is not None:
             json.dump(meta, open(os.path.join(self.rd, "run-meta.json"), "w"))
         if rows is not None:
@@ -78,6 +84,16 @@ class Run:
         return {int(k): v for k, v in json.load(open(self.state))["issued_count"].items()}
 
     def mk(self, *extra, n="3", results=None, lst=None, out=None):
+        meta_p = os.path.join(self.rd, "run-meta.json")
+        fresh = ((not os.path.exists(meta_p) or getattr(self, "_auto_meta", False)) and not os.path.exists(self.state)
+                 and not (os.path.exists(self.games) and os.path.getsize(self.games) > 0))
+        if fresh:
+            # 全新目錄：型態必填，編排層會先 init_run_meta 再帶 --first-batch（make_batch 對沒有 run-meta 的全新目錄退出 2，見 test_live_fishing_gate）
+            if not os.path.exists(meta_p):
+                json.dump(META2, open(meta_p, "w"))
+                self._auto_meta = True
+            if "--first-batch" not in extra:
+                extra = ("--first-batch", *extra)
         return run(MAKE, "--list", lst or self.list, "--results", results or self.games, "--template", self.tpl,
                    "--out", out or self.out, "-n", n, *extra)
 
@@ -118,7 +134,7 @@ class Ledger(Base):
         """兩態：乾淨 LOAD_FAIL 被自動排回；BNP、沒有列的款、有跡象的款不會。"""
         rows = [row(1, "LOAD_FAIL"), row(2, "BET_NOT_PLACED", bet_debited=False, bet_record_seen=False, before_bal=1000.0, immediate_bal=1000.0, after_bal=1000.0),
                 row(4, "LOAD_FAIL", retries=2), row(5, "LOAD_FAIL", bo_gamename="X")]
-        d = self.run_dir(rows=rows, meta={"schema_version": 2}, state=[1, 2, 3, 4, 5])        # 3 出過批但沒有列
+        d = self.run_dir(rows=rows, meta=META2, state=[1, 2, 3, 4, 5])        # 3 出過批但沒有列
         r = d.mk(n="10")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(d.batch(), [6, 1])                                                # 待跑優先，自動重跑在後；BNP 不自動重跑
@@ -177,16 +193,16 @@ class Ledger(Base):
         self.assertEqual(d.batch(), [3])
 
     def test_success_after_auto_rerun_closes_the_game(self):
-        d = self.run_dir(n_games=1, meta={"schema_version": 2}, state=None)
+        d = self.run_dir(n_games=1, meta=META2, state=None)
         d.mk("--first-batch", n="1")
         p = os.path.join(d.rd, "r1.json")
         json.dump([{"list_idx": 1, "code": "C1", "status": "LOAD_FAIL"}], open(p, "w"))
-        self.assertEqual(run(APPEND, "--report-dir", d.rd, p).returncode, 0)
+        self.assertEqual(run(APPEND, "--report-dir", d.rd, "--flow-kind", "spin", p).returncode, 0)
         d.mk(n="1")
         self.assertEqual(d.batch(), [1])                                                   # 自動重跑
         json.dump([{"list_idx": 1, "code": "C1", "status": "PASS", "before_bal": 100.0, "after_bal": 90.0, "bet": 10.0,
                     "win": 0, "bet_debited": True, "spin_time": "2026-01-01 00:00:02"}], open(p, "w"))
-        self.assertEqual(run(APPEND, "--report-dir", d.rd, p).returncode, 0)
+        self.assertEqual(run(APPEND, "--report-dir", d.rd, "--flow-kind", "spin", p).returncode, 0)
         rows = [json.loads(x) for x in open(d.games)]
         self.assertEqual(rows[-1]["status"], "PASS_ON_RETEST")
         self.assertIn("ALL_DONE", d.mk(n="1").stdout)
@@ -227,7 +243,7 @@ class Ledger(Base):
         rows = [row(1, "LOAD_FAIL"), row(2, "LOAD_FAIL", betid=["B1"]), row(3, "LOAD_FAIL", bo_gamename="X"),
                 row(4, "BET_NOT_PLACED", bet_debited=False, bet_record_seen=False),
                 row(5, "BET_NOT_PLACED", bet_debited=None)]
-        d = self.run_dir(n_games=5, rows=rows, meta={"schema_version": 2})
+        d = self.run_dir(n_games=5, rows=rows, meta=META2)
         r = d.mk()
         out = r.stdout
         self.assertIn("自動重跑候選（只代表結果檔的列上未見下注跡象，不代表確定沒下注）共 1 款：list_idx [1]", out)
@@ -237,10 +253,15 @@ class Ledger(Base):
         self.assertIn("list_idx [4, 5]", out)
         self.assertNotIn("確定沒下注", out.replace("不代表確定沒下注", ""))
         self.assertNotIn("可重跑", out)
-        old = self.run_dir(n_games=1, rows=[row(1, "BET_NOT_PLACED", bet_debited=False, bet_record_seen=False)])   # 無 run-meta
-        o = old.mk().stdout
-        self.assertIn("無法判斷", o)
-        self.assertIsNone(old.batch())                                                      # 舊資料的 BNP 不自動重跑
+
+    def test_old_dir_without_run_meta_is_refused(self):
+        """有結果列但沒有 run-meta（舊資料）：一律拒收 exit 2、不寫批次檔、不寫帳本（原本會放行並把 BNP 標「無法判斷」）。"""
+        old = self.run_dir(n_games=1, rows=[row(1, "BET_NOT_PLACED", bet_debited=False, bet_record_seen=False)], meta=None)
+        r = old.mk()
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("舊資料", r.stderr)
+        self.assertIsNone(old.batch())
+        self.assertEqual(old.issued(), [1])                                                 # 帳本沒被動
 
     # ---- --rerun ----
     def test_rerun_appends_user_named_games_without_using_n(self):
@@ -279,7 +300,7 @@ class Ledger(Base):
 
     # ---- 帳本不在／壞／舊格式 ----
     def test_ledger_missing_with_rows_or_run_meta_is_refused_without_delete_advice(self):
-        for kw in (dict(rows=[row(1)], state=None), dict(meta={"schema_version": 2}, state=None)):
+        for kw in (dict(rows=[row(1)], state=None), dict(meta=META2, state=None)):
             with self.subTest(kw=list(kw)):
                 d = self.run_dir(**kw)
                 open(d.out, "w").write("old")
@@ -294,7 +315,7 @@ class Ledger(Base):
         r = d.mk()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("視為第一批", r.stdout)
-        d2 = self.run_dir(rows=[], state=None)                          # 結果檔存在但空
+        d2 = self.run_dir(rows=[], state=None, meta=None)                          # 結果檔存在但空
         self.assertEqual(d2.mk().returncode, 0)
 
     def test_corrupt_old_format_and_malformed_state_are_refused(self):
@@ -402,7 +423,7 @@ class Ledger(Base):
         self.assertEqual(d.mk().returncode, 2)
 
     def test_out_must_not_alias_inputs_state_or_run_meta_and_dir_must_exist(self):
-        d = self.run_dir(meta={"schema_version": 2}, rows=[row(1)], state=[1])
+        d = self.run_dir(meta=META2, rows=[row(1)], state=[1])
         for target in (d.tpl, d.list, d.games, os.path.join(d.rd, "run-meta.json"), d.state):
             with self.subTest(target=os.path.basename(target)):
                 before = open(target).read()
@@ -505,7 +526,7 @@ class Ledger(Base):
 
 
 class FirstBatchFlag(Base):
-    META = {"schema_version": 2}
+    META = META2
 
     def test_run_meta_without_ledger_or_rows_needs_flag_and_hint(self):
         d = self.run_dir(meta=self.META, state=None)
@@ -571,7 +592,7 @@ class AutoRerunOnlyLoadFail(Base):
         d.mk("--first-batch", n=str(n_games))
         p = os.path.join(d.rd, "ret.json")
         json.dump(rows, open(p, "w"))
-        r = run(APPEND, "--report-dir", d.rd, p)
+        r = run(APPEND, "--report-dir", d.rd, "--flow-kind", "spin", p)
         self.assertEqual(r.returncode, 0, r.stderr)
         return d, r
 
@@ -596,11 +617,11 @@ class AutoRerunOnlyLoadFail(Base):
         d.mk("--first-batch", n="2")
         p = os.path.join(d.rd, "r1.json")
         json.dump([ok_ret(1), bnp_ret(2)], open(p, "w"))
-        self.assertEqual(run(APPEND, "--report-dir", d.rd, p).returncode, 0)
+        self.assertEqual(run(APPEND, "--report-dir", d.rd, "--flow-kind", "spin", p).returncode, 0)
         d.mk(n="2")
         self.assertEqual(d.batch(), [3, 4])
         json.dump([ok_ret(3, before_bal=990.0, immediate_bal=980.0, after_bal=980.0), ok_ret(4, before_bal=980.0, immediate_bal=970.0, after_bal=970.0)], open(p, "w"))
-        self.assertEqual(run(APPEND, "--report-dir", d.rd, p).returncode, 0)
+        self.assertEqual(run(APPEND, "--report-dir", d.rd, "--flow-kind", "spin", p).returncode, 0)
         d.mk(n="2")
         self.assertIsNone(d.batch())                                        # 2 是 BNP：不自動重派
 
@@ -649,7 +670,7 @@ class RunnerSuppliedMarker(Base):
         d.mk("--first-batch", n=str(len(rows)))
         p = os.path.join(d.rd, "ret.json")
         json.dump(rows, open(p, "w"))
-        r = run(APPEND, "--report-dir", d.rd, p)
+        r = run(APPEND, "--report-dir", d.rd, "--flow-kind", "spin", p)
         self.assertEqual(r.returncode, 0, r.stderr)
         return d, [json.loads(x) for x in open(d.games)]
 
@@ -685,7 +706,7 @@ class R5Leftovers(Base):
         json.dump([{"list_idx": 1, "code": "C1", "status": "PASS", "rounds": 2},
                    {"list_idx": 2, "code": "C2", "status": "LOAD_FAIL"}, {"list_idx": 3, "code": "C3", "status": "LOAD_FAIL"}],
                   open(p, "w"))
-        self.assertEqual(run(APPEND, "--report-dir", d.rd, p).returncode, 2)      # 整批拒收，結果檔沒有任何列
+        self.assertEqual(run(APPEND, "--report-dir", d.rd, "--flow-kind", "spin", p).returncode, 2)      # 整批拒收，結果檔沒有任何列
         r = d.mk(n="3")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(d.batch(), [4, 5, 6])                                     # 1-3 不會被當成待跑重新派
@@ -752,9 +773,9 @@ class RandomOperations(Base):
         stats = dict(held_bnp=0, batches=0, auto=0, rerun=0, refused=0, flag_refused=0, held_dirty=0, held_cap=0, lost=0, rerun_refused=0)
         for seed in range(60):
             rnd = random.Random(1000 + seed)
-            d = Run(n_games=rnd.randint(4, 9), meta={"schema_version": 2})
+            d = Run(n_games=rnd.randint(4, 9), meta=META2)
             os.unlink(os.path.join(d.rd, "run-meta.json"))      # 一開始是全新目錄；run-meta 由下面的 first-batch 情形覆蓋
-            json.dump({"schema_version": 2}, open(os.path.join(d.rd, "run-meta.json"), "w"))
+            json.dump(META2, open(os.path.join(d.rd, "run-meta.json"), "w"))
             self.addCleanup(d.close)
             count, batches, snapshot, idx = {}, [], None, 0
             for step in range(16):
@@ -871,7 +892,7 @@ class RealAppendInterop(Base):
         json.dump([{"list_idx": 1, "code": "C1", "status": "LOAD_FAIL", "bet_debited": None, "bet_record_seen": None},
                    {"list_idx": 2, "code": "C2", "status": "PASS", "before_bal": 100.0, "after_bal": 90.0, "bet": 10.0,
                     "win": 0, "bet_debited": True, "spin_time": "2026-01-01 00:00:02"}], open(p, "w"))
-        r = run(APPEND, "--report-dir", d.rd, p)
+        r = run(APPEND, "--report-dir", d.rd, "--flow-kind", "spin", p)
         self.assertEqual(r.returncode, 0, r.stderr)
         r = d.mk(n="3")
         self.assertEqual(r.returncode, 0, r.stderr)

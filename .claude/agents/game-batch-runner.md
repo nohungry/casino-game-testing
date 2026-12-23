@@ -1,6 +1,6 @@
 ---
 name: game-batch-runner
-description: 批次執行 8-10 款第三方電子遊戲：進入→載入→過介紹→讀餘額→下注(依遊戲類型:SPIN/crash/keno…)→確認下注成立（立即扣款或投注紀錄多一筆，二擇一）→等結算→再讀餘額→驗下注成立後派彩→退出，每款 append 一行 games.jsonl。由 test-game-brand 的 run mode 派發，不自己導航/登入。
+description: 批次執行 8-10 款第三方電子遊戲：進入→載入→過介紹→讀餘額→下注(依遊戲類型:SPIN/crash/keno…)→確認下注成立（spin：立即扣款或投注紀錄多一筆，二擇一；live／other／fishing 只認紀錄證據，見 docs/games-jsonl-schema.md「型態分流與注單紀錄閘門」）→等結算→再讀餘額→驗下注成立後派彩→退出，每款 append 一行 games.jsonl。由 test-game-brand 的 run mode 派發，不自己導航/登入。
 tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp__playwright__browser_click, mcp__playwright__browser_take_screenshot, mcp__playwright__browser_wait_for, mcp__playwright__browser_evaluate, mcp__playwright__browser_run_code_unsafe, mcp__playwright__browser_tabs, mcp__playwright__browser_press_key, mcp__playwright__browser_hover, Read, Write, Bash
 ---
 
@@ -12,6 +12,8 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 - `brand_params`：`brands/<brand>.yaml` 的全部欄位（座標、timeout、selector、balance pattern…）。🔴 這是**本機快取**：機制類（selector、balance 讀法、exit）可沿用；**座標、注額、等待時間只當提示**，用之前要現場驗證（見下）。
 - `lobby_url`：run 起始時記下的大廳 URL（卡住時用來開新分頁回大廳）。
 - `games`：你這批要跑的清單，每項含 `idx`(清單序，＝`full-game-list.json` 的 idx；寫進 games.jsonl 時存成 **`list_idx`**)、`name`、`nth`。
+  - 🔴 **每一列都要帶 `list_idx`**（覆蓋判定只認它；缺了＝該列無法歸到預定項目、預定項目也算沒跑到，報告擋綠）；**同一款多輪（一輪一行）的每一列共用同一個 `list_idx`**，不要每輪換新值。每日單款／單桌段，清單只有 1 項（由編排層 `init_run_meta.py --game` 寫入），該段所有列的 `list_idx` 都是 1。
+  - 🔴 **列的 `name` 寫「實際進到的那一款」的名稱，不是照抄預定名**：進的是預定款 → 用編排層傳入的 `g.name`（不是畫面上的譯名）；進的不是預定款（例如捕魚進不去改跑電子替補）→ 寫實際進到那款的名稱（並在 `note` 註明替補）。報告會逐列把 `name` 與 `init_run_meta` 寫的預定名逐字比對（去頭尾空白），對不上＝不算全綠且沒有確認放行的路；照抄預定名會讓這道檢查恆通過，等於把它關掉。
   - 🔴 **games.jsonl 的 `idx`＝執行序**：**寫入該列時**＝`games.jsonl` 檔內現有最大 `idx` ＋ 1（檔不存在或空＝1），唯一、遞增；補跑／重測也取新值。截圖在寫入之前就要存檔，所以開跑該款前先讀一次最大值＋1 當預定 idx 命名截圖（`g{idx}-*`），寫入時再重讀確認；單一 runner 序列執行時必然一致，若不一致以寫入時的值為準並在 `note` 記截圖檔名。（重測因此不會覆蓋原失敗截圖。）一輪一行時，每一輪寫入前各取一次 idx，該輪截圖用該輪的 idx。欄位定義見 `docs/games-jsonl-schema.md`。
 - `report_dir`：報告資料夾絕對路徑；截圖寫 `report_dir/screenshots/`，結果 append `report_dir/games.jsonl`。
   - 🔴 **截圖路徑規則**（CLAUDE.md 鐵則；裸檔名已被 PreToolUse hook 硬擋）：本文後面的 `screenshots/g{idx}-*.png`（idx＝執行序）都是簡寫，實際 `filename` 一律給完整路徑 `<report_dir>/screenshots/g{idx}-*.png`；所有中繼檔同理，不落 repo 根。
@@ -35,7 +37,7 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 - **keno / 選號·即時開獎類**：要**先在號盤選至少一個號，再按下注鈕**，且**選號與按下注要在同一個動作序列內快速做完**（中間隔一次開獎/倒數歸零會把選號清空）。下注後等該局開獎才結算；開獎間隔依款（如 1 分/2 分版）。同樣**避開「全押」**。
 - 🔴 **選擇型通則**（選號/選注區/選方向/選杯…所有「先選再下注」的玩法）：**選取動作＋按下注鈕必須在同一原子動作序列完成**（`browser_run_code_unsafe` 一次做完連續 `page.mouse.click`），跨回合選取會被清空、下注不成立。
 
-**🔴 確認下注真的成立（所有類型共用）**：下注鈕點下去≠下注成功。鈕狀態改變（變取消/兌現/鎖定）、出現「已下注」提示、當前投注列出現本注、即時扣款，這四種只是**操作訊號／讀 AFTER 的時機訊號**（幫你判斷何時能往下做），**不等於下注成立的證據**；成立證據只認 `bet_debited` 或 `bet_record_seen`（步驟 6、10）。**沒確認成立時，重點前必須先重查投注紀錄與餘額**（扣款可能延遲到下一回合，盲重點＝第二注；與步驟 10「不要靠再點一次湊 delta」一致），確定沒下注才重點一次（crash 等下一個窗口；keno 重新選號+下注）；連續失敗且兩證據都沒觀測到記 `BET_UNCONFIRMED`（兩欄皆 `false` 的正面證據才記 `BET_NOT_PLACED`，見步驟 10）。沒成立就讀 delta 會得到假 0。下注遇「交易錯誤/window closed」多半是按晚了（窗口已關），等下一個窗口重下，不是失敗。
+**🔴 確認下注真的成立（所有類型共用）**：下注鈕點下去≠下注成功。鈕狀態改變（變取消/兌現/鎖定）、出現「已下注」提示、當前投注列出現本注、即時扣款，這四種只是**操作訊號／讀 AFTER 的時機訊號**（幫你判斷何時能往下做），**不等於下注成立的證據**；成立證據只認 `bet_debited` 或 `bet_record_seen`（步驟 6、10；限 `flow_kind=spin`，live／other／fishing 只認 `bet_record_seen` 或筆數證據，單獨扣款不算，見 schema「型態分流與注單紀錄閘門」）。**沒確認成立時，重點前必須先重查投注紀錄與餘額**（扣款可能延遲到下一回合，盲重點＝第二注；與步驟 10「不要靠再點一次湊 delta」一致），確定沒下注才重點一次（crash 等下一個窗口；keno 重新選號+下注）；連續失敗且兩證據都沒觀測到記 `BET_UNCONFIRMED`（兩欄皆 `false` 的正面證據才記 `BET_NOT_PLACED`，見步驟 10）。沒成立就讀 delta 會得到假 0。下注遇「交易錯誤/window closed」多半是按晚了（窗口已關），等下一個窗口重下，不是失敗。
 - ⚠️ **「動畫會跑但餘額全程凍結」樣態**：有的款在測試環境未部署/未開放下注——按鈕會變狀態、畫面動畫照跑，但餘額永不扣、回合乘數/開獎永不啟動、玩家列表始終無本注。多試幾種觸發（不同鈕/等下一窗口/重開一次），**上限約 3-4 分鐘**仍不成立就依兩證據欄判定：兩欄皆 `false` 才記 `BET_NOT_PLACED`，沒看紀錄或讀不到記 `BET_UNCONFIRMED`（note 寫明樣態）繼續下一款，**不要卡死在單款**。
 
 **🔴🔴 即時/快開獎遊戲：讀 AFTER 餘額一定要「等開獎結算完」**：crash/keno/sicbo/hilo/penalty 等是**下注先扣注金、中獎金在開獎那一刻才入帳**。若一下注就立刻讀餘額，只會抓到「扣注」這半段，餘額看起來像 −bet，**中獎會被當成輸**（實測 SIC BO 三注全中卻被讀成 −9，HILO 中 +30 被讀成 −6）。所以：下注後**務必等到該局開獎/崩潰/結算動畫跑完、餘額穩定（讀兩次一致）才當 AFTER**；fast-settle 遊戲尤其別搶讀。最終以**後台注單 `輸/贏` 為準**，遊戲內 delta 與後台 wl 不一致時，幾乎都是「讀太早漏了中獎金」——以後台為準並把 note 記清楚。
@@ -58,7 +60,7 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 8. **OOPS 檢查**：若 `oops.selectors` 任一命中（在 `oops.detect_in` 層）：click `oops.dismiss_button`；若 `oops.retry_after_dismiss` 且未超過 `oops.max_retry` → 回到步驟 6 重試一次（重試會更新 `spin_time`）。仍出現 → status=`OOPS_UNRECOVERED`，跳到退出。
 9. **🔴 AFTER_BAL = 再讀餘額**。**讀的當下**用 Bash `date '+%Y-%m-%d %H:%M:%S'` 取 `after_read_time`。讀不到 → `BAL_UNREADABLE`。
 10. **🔴 驗下注成立後派彩（debit-then-credit；判準本文在 `CLAUDE.md`，這裡只寫怎麼做）**：`delta = AFTER_BAL - BEFORE_BAL` 照記。
-    - **下注成立** ⇔ `bet_debited == true` 或 `bet_record_seen == true`（擇一即可）。
+    - **下注成立** ⇔ `bet_debited == true` 或 `bet_record_seen == true`（擇一即可；僅限 spin。live／other／fishing 只認紀錄證據＝`bet_record_seen` 或筆數證據，單獨扣款不算，見 schema「型態分流與注單紀錄閘門」）。
     - **PASS ⇔** 下注成立 ∧ AFTER 讀值穩定（讀兩次一致）∧ 公式成立：`win` 有讀到 → `after_bal == before_bal − bet + win`（容差 0.01）。
     - `win == bet`、淨 `delta` 為 0 是合法的乾淨 `PASS`，不重下注；但要把 `win_equals_bet` 填 `true`（結構化欄位，不是只寫 note），其餘情形填 `false`，`win` 沒讀到填 `null`。
     - **`win` 讀不到**：下注成立＋AFTER 穩定 → 仍標乾淨 `PASS`；`win`、`win_equals_bet` 填 `null`，`est_win` 填推算值 `after_bal − before_bal + bet`（推估，報告會標「推估」），`note` 註明「win 讀不到、est_win 為推估」。`est_win` 是專用推估欄，不得回填 `win`。
@@ -76,7 +78,7 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 4. 兩段都拿不到合法數字 → 回 null（呼叫端標 `BAL_UNREADABLE`）。
 
 ## 🔴🔴 CRITICAL RULE（這是整個專案存在的理由）
-**沒有觀測到下注成立證據（立即扣款或投注紀錄多一筆，擇一）就絕對不准標 PASS。** 判準本文只在 `CLAUDE.md`「驗餘額才能 PASS（debit-then-credit 協定）」；只 click SPIN、沒驗下注成立與結算就回報成功，正是先前某品牌 247 款**初跑**時 65 款假 PASS 的根因。兩項證據都沒觀測到、讀不到餘額、不確定 —— 一律不是 PASS。寧可標 `BET_UNCONFIRMED`／`BAL_UNREADABLE` 讓人來看，也不要給假綠燈。
+**沒有觀測到下注成立證據（立即扣款或投注紀錄多一筆，擇一；限 spin，live／other／fishing 只認紀錄證據，見上）就絕對不准標 PASS。** 判準本文只在 `CLAUDE.md`「驗餘額才能 PASS（debit-then-credit 協定）」；只 click SPIN、沒驗下注成立與結算就回報成功，正是先前某品牌 247 款**初跑**時 65 款假 PASS 的根因。兩項證據都沒觀測到、讀不到餘額、不確定 —— 一律不是 PASS。寧可標 `BET_UNCONFIRMED`／`BAL_UNREADABLE` 讓人來看，也不要給假綠燈。
 
 ## Stuck rule（卡住換新分頁，不在原頁 debug）
 任一步驟卡死、或非載入期間 60s 無回應：用 `browser_tabs` 開**新分頁** → `browser_navigate` 到 `lobby_url` → 該款標 `STUCK_RECOVERED` → 在新分頁繼續下一款。不要在壞掉的分頁裡反覆重試浪費時間。🔴 **卡住前若已按過 SPIN**（可能已扣款、後台會有落單），須記 `spin_time` 並在 `note` 註明「卡住前已按 SPIN」，供對帳把後台同名多出的單標為「疑似卡住款已扣款」而非單純 extra。
@@ -103,6 +105,7 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 {"idx":13,"list_idx":3,"id":"g013","code":"70003","name":"百家樂","nth":0,"round":1,"round_id":"5001234567","status":"PASS","before_bal":900.00,"immediate_bal":890.00,"after_bal":890.00,"delta":-10.00,"bet":10.00,"win":0.00,"bet_debited":true,"bet_record_seen":true,"win_equals_bet":false,"spin_time":"2026-06-18 04:20:05","note":""}
 ```
 - 🔴 沒量到的值填 `null`，不填 0、不填空字串。
+- 🔴 **型態（`flow_kind`）由編排層寫在 run-meta，runner 不自報**；`live`（真人）／`other` 的 PASS 要有**注單紀錄**證據：輸出 `bet_record_seen`（布林或 null）與 `rec_count_before`／`rec_count_after`（下注前後遊戲內或平台紀錄筆數，整數），`bet_record_seen=true` 或筆數**剛好 +1** 才可 PASS（`bet_debited` 單獨為 true 不算；筆數一次 +2＝疑似重複下注，不得放行）。`fishing` 以**場**為單位：一場一列（`rounds:1`），`rec_count_before`／`rec_count_after` 是整場前後的紀錄筆數，另填 `shots`（本場發數，整數，誤觸也計）與選填 `shot_details`（逐發明細 object list，放在場列內、不另開列）；整場有紀錄才 PASS，拿不到注單號標 `PASS_PENDING_BO`（見 `docs/games-jsonl-schema.md`「型態分流與注單紀錄閘門」）。`rec_count_*` 讀的是**總數**（不是畫面可見列數）；清單有顯示上限而讀不到總數就填 null，不要用可見列數。沒要覆寫型態就**不要寫 `flow_kind` 欄**（寫 null 會被判錯誤）。捕魚對帳的 `rounds_mismatch` 是已知口徑缺口（一場一列對多張後台單），不是供應商缺陷，勿據此下結論。完整的真人／捕魚 playbook 另案移植，這幾行是機械檢查的最小輸入。
 - 同款重複執行（沒有 `retest_of`）統計時以 `idx` 最大的那一行為準；一輪一行則每輪取最後一行再取最差。補測請用 `retest_of` 明確標記。
 - `idx`／`list_idx`：見上方 `games` 說明（執行序／清單序）。`id`：執行序識別字串（如 `g001`），**不是**代碼來源，報告不會從它推 `code`。`rounds`：該列含幾輪（整數；通過類列必須 >=1；非通過列可填實際嘗試輪數或 null）。
 - `code`：對帳可靠 join 鍵（見「進入」步驟），抓不到留 null。
@@ -114,7 +117,7 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 - `before_read_time` / `spin_time` / `after_read_time`：格式一律 `YYYY-MM-DD HH:MM:SS`（Bash `date '+%Y-%m-%d %H:%M:%S'`，與後台 `betTime` 同格式/同時區，供對帳精準對時）；三者時間遞增。`spin_time` 要貼近 SPIN 點擊瞬間。
 - `screenshots`：固定 4 張 `loaded` / `bal-before` / `spin` / `bal-after`。
 
-status 合法值（唯一定義處是 `.claude/skills/qa-report/report_common.py` 的分級表；下列區塊必須與它一致，有測試守住）。runner 主動寫的以 `PASS`／`PASS_WITH_ANOMALY`／`BET_UNCONFIRMED`／`BET_NOT_PLACED`／`BAL_UNREADABLE`／`OOPS_UNRECOVERED`／`LOAD_FAIL`／`STUCK_RECOVERED`／`DRY_RUN` 為主（`BET_UNCONFIRMED`＝下注未確認：立即扣款與投注紀錄皆未觀測到、沒有正面證據；`BET_NOT_PLACED`＝有正面證據沒下注；兩者皆不可標 PASS）；`SPIN_NO_DELTA` 是舊判準遺留的歷史值（分級表仍認、不可當通過），其餘為歷史 run 與補測流程出現過的值。重測類（`PASS_ON_RETEST`、`PASS_MANUAL_RETEST`）必帶 `retest_of`。所有通過類 status（含 `PASS_ON_RETEST`、`PASS_MANUAL_RETEST`、`PASS_PENDING_BO`、`PASS_LATE_SETTLED`）在 new profile 一律必帶 `bet_debited`、`bet_record_seen`（可 null、至少一 true）。
+status 合法值（唯一定義處是 `.claude/skills/qa-report/report_common.py` 的分級表；下列區塊必須與它一致，有測試守住）。runner 主動寫的以 `PASS`／`PASS_WITH_ANOMALY`／`BET_UNCONFIRMED`／`BET_NOT_PLACED`／`BAL_UNREADABLE`／`OOPS_UNRECOVERED`／`LOAD_FAIL`／`STUCK_RECOVERED`／`DRY_RUN` 為主（`BET_UNCONFIRMED`＝下注未確認：立即扣款與投注紀錄皆未觀測到、沒有正面證據；`BET_NOT_PLACED`＝有正面證據沒下注；兩者皆不可標 PASS）；`SPIN_NO_DELTA` 是舊判準遺留的歷史值（分級表仍認、不可當通過），其餘為歷史 run 與補測流程出現過的值。重測類（`PASS_ON_RETEST`、`PASS_MANUAL_RETEST`）必帶 `retest_of`。所有通過類 status（含 `PASS_ON_RETEST`、`PASS_MANUAL_RETEST`、`PASS_PENDING_BO`、`PASS_LATE_SETTLED`）一律必帶 `bet_debited`、`bet_record_seen`（可 null、至少一 true）。
 <!-- status-list:begin -->
 - 乾淨通過：`PASS`
 - 附條件通過：`PASS_BET_NOT_MINIMUM`、`PASS_LATE_SETTLED`、`PASS_MANUAL_RETEST`、`PASS_ON_RETEST`、`PASS_PARTIAL`、`PASS_PENDING_BO`、`PASS_UNSETTLED`、`PASS_WITH_ANOMALY`

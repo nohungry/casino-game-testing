@@ -638,55 +638,146 @@ def _int_list(v):
     return isinstance(v, list) and all(is_int(x) for x in v)
 
 
+PLAN_SOURCE = "init_run_meta"      # 清單項的正面標記：由 init_run_meta --game 寫出的預定項目（才做名稱比對；不用「沒有別的標記」來定義）
+
+
+def _plan_name(v):
+    return v.strip() if isinstance(v, str) else None
+
+
 def _fmt_ids(ids, limit=20):
     ids = sorted(ids)
     s = "、".join(str(i) for i in ids[:limit])
     return s + (f"…（共 {len(ids)} 款）" if len(ids) > limit else "")
 
 
-def coverage_check(rows, glist, meta, profile, unenumerable=False):
-    """覆蓋判定＋N4：核心判定之後，idx 非整數列（不分 profile、含不可列舉）一律加一條 data_fix 原因；blocks＝reasons 非空。"""
-    out = _coverage_core(rows, glist, meta, profile, unenumerable)
+def coverage_check(rows, glist, meta, *, unenumerable=False):   # unenumerable 為 keyword-only：舊呼叫多傳一個 profile 字串時會直接報錯，不會被靜默吃成 unenumerable
+    """覆蓋判定＋N4：核心判定之後，idx 非整數列（含不可列舉）一律加一條 data_fix 原因；blocks＝reasons 非空。"""
+    out = _coverage_core(rows, glist, meta, unenumerable=unenumerable)
     n = out["bad_idx_rows"]
     if n:
         text = f"{n} 列無有效 idx，未納入餘額鏈（idx 須為整數）"
         out["reasons"].append(text)
         out["reason_codes"].append({"code": "bad_idx_rows", "kind": "data_fix", "text": text})
     out["blocks"] = bool(out["reasons"])
+    out["display_text"] = _coverage_display(out)
     return out
 
 
-def _coverage_core(rows, glist, meta, profile, unenumerable=False):
+def _coverage_display(cov):
+    """報告顯示用的覆蓋率文字。預定清單有名稱不符／列未歸入／形狀錯時，不得單獨顯示成「1/1」這種看似完整覆蓋的數字。
+    不改 cov["text"]（機器欄位照舊）。"""
+    codes = {x["code"] for x in cov["reason_codes"]}
+    labels = []
+    if "name_mismatch" in codes:
+        labels.append("名稱不符")
+    if "plan_unbound_rows" in codes:
+        labels.append("有列未歸入預定項目")
+    if "plan_shape" in codes:
+        labels.append("預定清單形狀錯")
+    other = []
+    if "bad_idx_rows" in codes:
+        other.append("有列 idx 非整數")
+    if "planned_not_subset" in codes:
+        other.append("指定範圍含清單外項目")
+    if codes & {"planned_shape", "partial_confirmed_shape"}:
+        other.append("範圍／確認欄位形狀錯")
+    if not labels and other:
+        return f"覆蓋不可信（{'、'.join(other)}）"
+    if not labels:
+        return cov["text"]
+    if cov.get("plan_total") is not None and "plan_shape" not in codes:
+        return f"預定項目已測 {cov.get('plan_tested') or 0}/{cov['plan_total']}（{'、'.join(labels)}）"
+    return f"預定項目覆蓋不可信（{'、'.join(labels)}）"
+
+
+# ---- 報告呈現分級：全綠＝ok、不綠＝notgreen、致命（驗證器 rc=2）＝fatal ----
+FATAL_CHIP = "致命：資料無法驗證"
+FATAL_NOTE = "致命：資料無法驗證，下列逐列狀態不可採信"
+ROWSTATE_NOTE = "（列狀態，不含格式／覆蓋判定）"
+
+
+def coverage_text(cov, level):
+    """報告顯示用覆蓋文字（四個輸出共用）：致命時資料無法驗證，不得顯示 N/N 這種看似完整的覆蓋。"""
+    t = cov["display_text"]
+    if level == "fatal" and re.search(r"\d+\s*/\s*\d+", t):      # 致命＋看似完整的 N/N → 改為不可驗證；「未知（…）」本來就不是完整覆蓋，維持
+        return "覆蓋不可驗證（資料致命）"
+    return t
+
+
+def present_level(all_green, vres):
+    if all_green:
+        return "ok"
+    return "fatal" if vres.get("rc") == 2 else "notgreen"
+
+
+def not_green_reason(vres, cov, limit=110):
+    """頂端「不算全綠：<主要原因>」的原因文字（取最主要的一條，截斷）。"""
+    if vres.get("fatal"):
+        t = str(vres["fatal"])
+    elif cov.get("reasons"):
+        t = str(cov["reasons"][0])
+    elif vres.get("error_count"):
+        t = f"格式驗證 {vres['error_count']} 項錯誤"
+    else:
+        t = "有非乾淨通過的列或檢查未通過"
+    return t if len(t) <= limit else t[:limit] + "…"
+
+
+def _fmt_rows(idxs, limit=10):
+    """列 idx 清單的截斷顯示（超過 limit 列總數，不靜默截斷）。"""
+    idxs = list(idxs)
+    return "、".join(f"idx {i}" for i in idxs[:limit]) + (f"…（共 {len(idxs)} 列）" if len(idxs) > limit else "")
+
+
+def _coverage_core(rows, glist, meta, *, unenumerable=False):
     """覆蓋判定（三支產生器共用的唯一實作）。
 
     rows＝games 列（全部列、已正規化）；glist＝load_game_list 的結果（None 或空＝無清單）；
-    meta＝run-meta dict；unenumerable＝清單為不可列舉標記檔；profile＝驗證器判定的 "new"／"legacy"（None＝致命，當 new 處理，反正驗證器已擋綠）。
+    meta＝run-meta dict；unenumerable＝清單為不可列舉標記檔。
     回傳 dict：blocks（bool）、reasons（擋綠原因）、notes（提示，不擋）、ran／listed／text（run-summary 覆蓋率）、
-    missing（缺的 list_idx）、unplaced（缺 list_idx 的列數）、bad_idx_rows（idx 非整數列數，N4，不分 profile）。
+    missing（缺的 list_idx）、unplaced（缺 list_idx 的列數）、bad_idx_rows（idx 非整數列數，N4）。
     """
     meta = meta if isinstance(meta, dict) else {}
-    legacy = profile == "legacy"
     reasons, notes, reason_codes = [], [], []
     out = {"blocks": False, "reasons": reasons, "notes": notes, "reason_codes": reason_codes, "ran": None, "listed": None, "text": "",
            "missing": [], "unplaced": 0, "outside": [], "planned": None,
            "bad_idx_rows": sum(1 for g in rows if not is_int(g.get("idx"))),
-           "list_idx_bad": False}      # 清單項 idx 缺／壞／重複（不分 profile、不看是否已確認）：報告不顯示「款數/清單款數」分母
+           "name_mismatches": [], "plan_strict": False, "plan_total": None, "plan_tested": None, "display_text": "",
+           "list_idx_bad": False}      # 清單項 idx 缺／壞／重複（不看是否已確認）：報告不顯示「款數/清單款數」分母
 
     def add(code, kind, text):   # 擋綠原因：reasons 與 reason_codes 一一對應；kind＝confirmable（可請測試人員確認）｜data_fix（需修正資料）
         reasons.append(text)
         reason_codes.append({"code": code, "kind": kind, "text": text})
 
-    def stop(code, msg):    # 資料／欄位問題（data_fix）；legacy 永不擋：同一句話降為提示
-        if legacy:
-            notes.append(msg)
-        else:
-            add(code, "data_fix", msg)
+    def stop(code, msg):    # 資料／欄位問題（data_fix）
+        add(code, "data_fix", msg)
 
     keys = [lkey(e.get("idx")) for e in (glist or []) if isinstance(e, dict)]
     list_set = {k for k in keys if k is not None}
     bad_entries = [i for i, k in enumerate(keys) if k is None]                       # idx 缺／壞（小數、bool、非數字）
     dup_keys = sorted({k for k in keys if k is not None and keys.count(k) > 1})       # idx 重複
     ran_all = {g["list_idx"] for g in rows if is_int(g.get("list_idx"))}
+    # 預定清單（封閉規則）：清單只要有任一項帶 "source" 鍵（任何值）就視為 init_run_meta 寫出的預定清單，套用嚴格規則：
+    #   每列必須歸到某個預定項且名稱相符；不接受任何確認放行（partial_confirmed 一律無效）；標記形狀不對就擋。
+    # 沒有任何項帶 source 的清單（SKILL run mode 抓的清單、手寫清單）完全不套用——站點顯示名與清單名可能不同源（全庫實測 5 個 run 清單名與列名不同語言）。
+    # 第二錨點：run-meta 的 planned_games（init --game 寫入）。有此鍵＝init 曾寫預定清單，即使清單檔之後被洗掉標記、
+    # 換成不可列舉檔、刪除或清空，仍套用封閉規則（清單與錨點對不上＝plan_shape）。
+    anchored = "planned_games" in meta
+    anchor_raw = meta.get("planned_games")
+    anchor_valid = (isinstance(anchor_raw, list) and bool(anchor_raw)
+                    and all(isinstance(n, str) and n.strip() for n in anchor_raw))
+    anchor_names = [_plan_name(n) for n in anchor_raw] if anchor_valid else []
+    marked = any(isinstance(e, dict) and "source" in e for e in (glist or []))
+    strict = marked or anchored
+    out["plan_strict"] = strict
+    plan_entries = {}
+    if anchored and anchor_valid:
+        plan_entries = {i: {"name": n} for i, n in enumerate(anchor_names, 1)}      # 錨點是權威名稱來源
+    elif marked:
+        for e in glist:
+            if isinstance(e, dict) and e.get("source") == PLAN_SOURCE and lkey(e.get("idx")) is not None:
+                plan_entries[lkey(e.get("idx"))] = e
     unplaced = sum(1 for g in rows if not is_int(g.get("list_idx")))
     out["unplaced"] = unplaced
 
@@ -695,7 +786,9 @@ def _coverage_core(rows, glist, meta, profile, unenumerable=False):
     planned_raw = meta.get("planned_list_idx")
     pc = meta.get("partial_confirmed")
     planned = None
-    if planned_raw is not None:
+    if planned_raw is not None and strict:
+        notes.append("預定清單不接受 planned_list_idx 縮小預期範圍：已忽略，預期集合＝整份預定清單（沒測到的預定項一律不綠）")
+    elif planned_raw is not None:
         if not _int_list(planned_raw) or not planned_raw:
             stop("planned_shape", f"run-meta 的 planned_list_idx 形狀錯（須為非空整數 list，實際 {planned_raw!r:.80}）")
             shape_bad = True
@@ -726,32 +819,21 @@ def _coverage_core(rows, glist, meta, profile, unenumerable=False):
                 else:
                     pc_unusable = pc["list_unusable"]
             pc_note = str(pc.get("note") or "").strip()
+    if strict and (pc_missing is not None or pc_no_list or pc_unusable is not None):
+        pc_missing, pc_no_list, pc_unusable = None, False, None
+        notes.append("預定清單（init_run_meta 寫出）不接受確認放行：partial_confirmed 的 missing_list_idx／no_list／list_unusable 已忽略")
     src = str(meta.get("planned_source") or "").strip()
     if planned is not None and not src:
         notes.append("run-meta 有 planned_list_idx 但缺 planned_source（指令原文），請補上以便追溯")
     note_sfx = f"（{pc_note}）" if pc_note else ""
     src_sfx = f"（指定來源：{src}）" if src else ""
 
-    # ---- 不可列舉清單（標記檔）：不分 profile 不擋、不需確認；但完全沒有測試紀錄＝非全綠 ----
-    if unenumerable:
-        out["text"] = "不可列舉（以對帳為準）"
-        out["ran"] = len(ran_all)
-        notes.extend(reasons)      # 不可列舉：run-meta 形狀錯只提示（不出現「不算全綠」紅框）
-        del reasons[:], reason_codes[:]
-        notes.append("清單不可列舉，覆蓋以 post 對帳為準")
-        if not rows:
-            add("unenumerable_no_rows", "data_fix", "不可列舉清單且無任何測試紀錄")
-            out["blocks"] = True
-        return out
-
     def unusable(code, msg):
-        """清單不可用（空清單／清單 idx 有誤）：legacy 只提示；new 要 partial_confirmed.list_unusable＝當前原因碼才放行，否則是 confirmable 原因。"""
-        if legacy:
-            notes.append(msg)
-        elif pc_unusable == code:
+        """清單不可用（空清單／清單 idx 有誤）：要 partial_confirmed.list_unusable＝當前原因碼才放行，否則是 confirmable 原因。"""
+        if pc_unusable == code:
             notes.append(f"測試人員確認清單不可用：{msg}{note_sfx}")
         else:
-            add(code, "confirmable", msg)
+            add(code, "data_fix" if strict else "confirmable", msg)
 
     def handle_missing(scope, ran, K, missing):
         """缺款判定（有清單的主路徑與「只有 planned」的路徑共用）：確認吻合→放行提示；否則加一條 confirmable 原因。"""
@@ -759,13 +841,16 @@ def _coverage_core(rows, glist, meta, profile, unenumerable=False):
             notes.append(f"測試人員確認本次只跑 {ran}/{K} 款{note_sfx}{src_sfx}")
             return
         msg = f"{scope}只跑 {ran} 款，缺 list_idx {_fmt_ids(missing)}"
+        named = [f"{k}＝「{_plan_name(plan_entries[k].get('name'))}」" for k in sorted(missing) if k in plan_entries]
+        if named:
+            msg += f"（預定項目未測到：{'、'.join(named)}）"
         if ran == 0:
             msg += "；預期範圍內實跑 0 款"
         if unplaced:
             msg += f"；另有 {unplaced} 列缺 list_idx、無法歸位"
         if pc_missing is not None:
             msg += f"；partial_confirmed.missing_list_idx 與實際缺款不符（確認 {len(pc_missing)} 款、實際缺 {len(missing)} 款）"
-        add("zero_ran" if ran == 0 else ("unplaced_rows" if unplaced else "missing"), "confirmable", msg)
+        add("zero_ran" if ran == 0 else ("unplaced_rows" if unplaced else "missing"), "data_fix" if strict else "confirmable", msg)
 
     def planned_only():
         """沒有可用清單（無清單／空清單／清單 idx 有誤）時，planned 本身是整數集合，仍須比對：missing＝planned−已跑。
@@ -780,7 +865,7 @@ def _coverage_core(rows, glist, meta, profile, unenumerable=False):
         return f"；指定範圍 {ran_p}/{K_p}"
 
     # ---- 空清單檔（存在但 0 項）＝形狀錯，不是「無清單」；比照無清單，須測試人員確認 ----
-    if glist is not None and len(glist) == 0:
+    if glist is not None and len(glist) == 0 and not unenumerable:
         unusable("empty_list", "full-game-list.json 存在但清單是空的（形狀錯；不能當作無清單，no_list 不適用，須 list_unusable 確認）")
 
     alt_fields = sorted({k for i in bad_entries for k in ("run_idx", "lobby_idx")
@@ -796,29 +881,88 @@ def _coverage_core(rows, glist, meta, profile, unenumerable=False):
     IDX_BAD_TEXT = "未知（清單 idx 有誤）"
     out["list_idx_bad"] = bool(idx_msgs)
 
-    # ---- legacy：永遠不擋，只提示（用款數比；list_idx 常缺） ----
-    if legacy:
-        n_games = len(game_groups(effective_rows(rows)[0]))
-        if glist is not None and len(glist) == 0:
-            notes.append("覆蓋率未知（空清單）")
-            out["text"] = "未知（空清單）"
-            out["ran"] = n_games
-        elif not glist:
-            notes.append("覆蓋率未知（無清單）")
-            out["text"] = "未知（無清單）"
-            out["ran"] = n_games
-        elif idx_msgs:
-            notes.extend(idx_msgs)
-            out["text"] = IDX_BAD_TEXT
-            out["ran"] = n_games
+    def plan_check():
+        """預定清單的封閉規則（只在 strict 時呼叫）：標記形狀、每列歸屬、名稱逐字比對。全部是 data_fix，沒有確認放行的路。"""
+        ents = [e for e in (glist or []) if isinstance(e, dict)]
+        shape = []
+        if anchored:
+            if not anchor_valid:
+                shape.append(f"run-meta 的 planned_games 形狀錯（須為非空字串 list，實際 {anchor_raw!r:.80}）")
+            elif unenumerable:
+                shape.append("init 曾寫預定清單（run-meta 有 planned_games），但 full-game-list.json 現在是不可列舉標記檔")
+            elif glist is None:
+                shape.append("init 曾寫預定清單（run-meta 有 planned_games），但 full-game-list.json 缺檔或無法讀取")
+            elif len(glist) == 0:
+                shape.append("init 曾寫預定清單（run-meta 有 planned_games），但 full-game-list.json 現在是空的")
+            else:
+                names = [_plan_name(e.get("name")) if isinstance(e, dict) else None for e in glist]
+                idxs = [lkey(e.get("idx")) if isinstance(e, dict) else None for e in glist]
+                if names != anchor_names or idxs != list(range(1, len(glist) + 1)):
+                    shape.append("full-game-list.json 的名稱／順序與 run-meta 的 planned_games 不同（清單只能由 init 寫入，不可手改）")
+        wrong_val = [i + 1 for i, e in enumerate(ents) if "source" in e and e["source"] != PLAN_SOURCE]
+        no_mark = [i + 1 for i, e in enumerate(ents) if "source" not in e]
+        bad_name = [i + 1 for i, e in enumerate(ents) if e.get("source") == PLAN_SOURCE and not _plan_name(e.get("name"))]
+        if wrong_val:
+            shape.append(f"清單項 source 值不是 \"{PLAN_SOURCE}\"（第 {_fmt_ids(wrong_val)} 項；拼錯不會被當成沒標記）")
+        if no_mark:
+            shape.append(f"清單部分項有 source 標記、部分沒有（第 {_fmt_ids(no_mark)} 項沒有）：預定清單必須整份由 init_run_meta 寫出，不可手改混寫")
+        if bad_name:
+            shape.append(f"帶標記的預定項 name 不是非空字串（第 {_fmt_ids(bad_name)} 項）：空名稱會讓名稱比對恆通過")
+        for m in shape:
+            add("plan_shape", "data_fix", "預定清單形狀錯：" + m)
+        checked = [k for k, e in plan_entries.items() if _plan_name(e.get("name")) and k in list_set]
+        if not idx_msgs and list_set:
+            unbound = [g for g in rows if not is_int(g.get("list_idx")) or g.get("list_idx") not in list_set]
+            if unbound:
+                names = sorted({_plan_name(g.get("name")) or "（無名稱）" for g in unbound})
+                ids = _fmt_rows(g.get("idx") for g in unbound)
+                add("plan_unbound_rows", "data_fix",
+                    f"{len(unbound)} 列沒有歸到任何預定項目（缺 list_idx 或 list_idx 不在預定清單內；列名「{'」「'.join(names)}」，{ids}）："
+                    "預定清單內的每一列都必須帶預定項目的 list_idx，替補款不得混進預定項目，也沒有確認放行的路")
+            for k in sorted(checked):
+                want = _plan_name(plan_entries[k].get("name"))
+                bad_rows = [g for g in rows if g.get("list_idx") == k and _plan_name(g.get("name")) != want]
+                if bad_rows:
+                    out["name_mismatches"].append({"list_idx": k, "planned": want,
+                                                   "actual": sorted({_plan_name(g.get("name")) or "（無名稱）" for g in bad_rows}),
+                                                   "idxs": [g.get("idx") for g in bad_rows]})
+            for m in out["name_mismatches"]:
+                ids = _fmt_rows(m["idxs"])
+                add("name_mismatch", "data_fix",
+                    f"預定項目名稱與實跑不符（預定項目未測到）：list_idx {m['list_idx']} 預定「{m['planned']}」，實際列名「{'」「'.join(m['actual'])}」（{ids}）；"
+                    "替補款或名稱寫法不同都照實不算全綠，沒有確認放行的路；被重測取代的錯名列仍計入（保守、可見）")
+        out["plan_total"] = len(plan_entries) if plan_entries else None
+        bad_keys = {m["list_idx"] for m in out["name_mismatches"]}
+        out["plan_tested"] = len((set(plan_entries) & ran_all) - bad_keys)
+        if shape or idx_msgs:
+            notes.append("預定名稱比對：預定清單形狀有誤，名稱比對未能完整進行")
         else:
-            out.update(ran=n_games, listed=len(glist), text=f"{n_games}/{len(glist)}")
-            if n_games < len(glist):
-                notes.append(f"清單 {len(glist)} 款只跑 {n_games} 款（舊資料不擋全綠）")
-        out["blocks"] = False
+            bad_n = len(out["name_mismatches"])
+            notes.append(f"預定名稱比對：{len(checked)} 項已比對" + (f"，其中 {bad_n} 項不符" if bad_n else ""))
+
+    if strict:
+        plan_check()
+        if unenumerable or not glist:      # 預定清單被換成不可列舉檔／刪除／清空：已報 plan_shape，不再往下走一般路徑
+            out["text"] = "未知（預定清單不可用）"
+            out["ran"] = len(ran_all)
+            out["blocks"] = bool(reasons)
+            return out
+    elif glist and not unenumerable:
+        notes.append("預定名稱比對：未套用（清單非 init 寫入）")
+
+    # ---- 不可列舉清單（標記檔）：不擋、不需確認；但完全沒有測試紀錄＝非全綠 ----
+    if unenumerable and not strict:
+        out["text"] = "不可列舉（以對帳為準）"
+        out["ran"] = len(ran_all)
+        notes.extend(reasons)      # 不可列舉：run-meta 形狀錯只提示（不出現「不算全綠」紅框）
+        del reasons[:], reason_codes[:]
+        notes.append("清單不可列舉，覆蓋以 post 對帳為準")
+        if not rows:
+            add("unenumerable_no_rows", "data_fix", "不可列舉清單且無任何測試紀錄")
+            out["blocks"] = True
         return out
 
-    # ---- new ----
+
     if glist is not None and len(glist) == 0:      # 空清單檔：已在上面 unusable() 處理
         out["text"] = "未知（空清單）" + planned_only()
         out["ran"] = len(ran_all)
@@ -883,17 +1027,17 @@ def _coverage_core(rows, glist, meta, profile, unenumerable=False):
 
 
 def final_all_green(summ, vres_blocks, cov):
-    """三支產生器共用的全綠判定：狀態全綠 ∧ 驗證器不擋 ∧ 覆蓋不擋 ∧ 沒有 idx 非整數的列（N4，不分 profile）。
+    """三支產生器共用的全綠判定：狀態全綠 ∧ 驗證器不擋 ∧ 覆蓋不擋 ∧ 沒有 idx 非整數的列（N4）。
 
     注意 `not cov["bad_idx_rows"]` 目前是冗餘：coverage_check 已把 bad_idx_rows>0 轉成一條 data_fix 擋綠原因，
     cov["blocks"] 因此已為真。刻意保留這一項當第二道防線——日後若有人改動 coverage_check 而漏掉該原因，
     idx 非整數的列仍不會被放行（不要因為「冗餘」而刪掉）。
-    驗證器的 warning（arith_settle／immediate_debit／schema_version_hint）不進 vres_blocks：呼叫端傳的是
+    驗證器的 warning（arith_settle／immediate_debit）不進 vres_blocks：呼叫端傳的是
     vg.blocks_green(vres)，只看 rc（1／2），warning 不影響 rc。"""
     return bool(summ["all_green"] and not vres_blocks and not cov["blocks"] and not cov["bad_idx_rows"])
 
 
-_COVERAGE_CODES = frozenset({"missing", "no_list", "zero_ran", "unplaced_rows"})
+_COVERAGE_CODES = frozenset({"missing", "no_list", "zero_ran", "unplaced_rows", "name_mismatch", "plan_unbound_rows"})
 
 
 def gate_title(cov):
@@ -1060,26 +1204,36 @@ def _walk_strings(o):
             yield from _walk_strings(v)
 
 
+_PASS_CLAIM = re.compile(r"通過率|全數通過|全部通過|100\s*%")
+
+
 def narrative_conflicts(nar, all_green):
     """掃 writer 輸入的所有字串（遞迴、去 HTML 標籤）。回傳警示文字 list（空＝無事）。
     all_green 為 False 卻有未被否定的「全綠」、或出現「無假 PASS」→ 警示（不改 all_green）。
     否定＝「全綠」前面緊接 非／未／不／並非／無法／是否… 或後面接「：否」。
     """
     out = []
+    claimed = False
+    said_green = False       # 同一份敘述多個「全綠」字串只出一條警示
     for s in _walk_strings(nar):
-        t = _TAG.sub("", html.unescape(s))
-        if not all_green:
+        t = unicodedata.normalize("NFKC", _TAG.sub("", html.unescape(s)))      # 偵測前 NFKC（全形數字／百分號等）
+        if not all_green and not said_green:
             for m in re.finditer("全綠", t):
                 pre = t[:m.start()].rstrip(_QUOTES)
                 after = t[m.end():]
                 asked_and_answered = pre.endswith("是否") and _ASK_ANSWER.match(after)
                 if not asked_and_answered and (pre.endswith(_NEG_PREFIX) or _NEG_SUFFIX.match(after)):
                     continue
-                out.append(f"報告判定為非全綠，但敘述寫了「全綠」：「{t[max(0, m.start() - 12):m.end() + 12].strip()}」")
+                out.append("報告判定為非全綠，但敘述寫了「全綠」（警示不回貼原句，請改寫該段敘述）")
+                said_green = True
                 break
+        if not all_green and not claimed and _PASS_CLAIM.search(t):
+            # 不綠（含致命）：敘述不得宣稱通過率／全數通過／100%。警示文字不回貼原句，避免把敘述者的通過數字再印一次
+            claimed = True
+            out.append("報告判定為非全綠，但敘述宣稱了通過率／全數通過（致命時整份敘述不採用；不綠時敘述 paragraphs／alerts 只放「敘述者補充」區塊，頂端不採用；請改寫該段。本偵測只是輔助、非完整，頂端內容不靠它把關）")
         m = _FALSE_PASS.search(t)
         if m:
-            out.append(f"敘述出現「無假 PASS」（本工具不做此保證）：「{t[max(0, m.start() - 12):m.end() + 12].strip()}」")
+            out.append(f"敘述出現「無假 PASS」（本工具不做此保證）")
     return out
 
 

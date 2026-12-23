@@ -19,7 +19,8 @@ from report_common import (CLEAN_PASS, CONDITIONAL_PASS, FAIL, UNKNOWN, betid_st
                            classify_status, summarize_games, ambiguity_note, nonclean_note,
                            idx_sort_key, load_games_ex, num, status_warnings_md,
                            summarize_statuses, coverage_check, final_all_green, gate_md,
-                           load_game_list_ex, load_run_meta)
+                           load_game_list_ex, load_run_meta,
+                           FATAL_NOTE, ROWSTATE_NOTE, coverage_text, present_level)
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts"))
 import validate_games_jsonl as vg  # noqa: E402
@@ -45,7 +46,7 @@ def main():
     games_path = os.path.join(rd, "games.jsonl")
     if not os.path.exists(games_path):
         sys.exit(f"ERROR: 找不到 {games_path}，請先跑 run。")
-    vres = vg.safe_validate(rd)          # 格式驗證（profile 由 run-meta 的 schema_version 決定）；例外＝紅燈
+    vres = vg.safe_validate(rd)          # 格式驗證（只認 schema_version=2，缺／錯＝致命）；例外＝紅燈
     games, bad_lines = load_games_ex(games_path)
     games = sorted(games, key=idx_sort_key)
     summ = summarize_games(games, bad_lines)   # 統計／覆蓋率：同款取最後一次（retest_of 鏈），再逐款取最差分級；餘額鏈用全部列
@@ -57,7 +58,7 @@ def main():
         glist = glist_raw or []
     except ValueError as e:
         sys.exit(f"ERROR: {e}")
-    cov = coverage_check(games, glist_raw, meta, vres.get("profile"), unenum)
+    cov = coverage_check(games, glist_raw, meta, unenumerable=unenum)
 
     # ---- 統計（全由資料算，不心算）----
     by_status = {}
@@ -90,11 +91,19 @@ def main():
                         f"→ {meta['ended_at']}" if meta.get("ended_at") else None) if b]
     if bits:
         L.append(f"- 帳號/時間：{'　'.join(str(b) for b in bits)}")
+    level = present_level(all_green, vres)       # ok｜notgreen｜fatal（同 gen_qa_report）
     total_txt = str(cov["listed"]) if cov["listed"] is not None else cov["text"].split("；指定範圍")[0]   # 後綴只放覆蓋率那一行
-    L.append(f"- 總款數：**{total_txt}**　跑完：{summ['games']} 款（{len(games)} 列）　覆蓋率：{cov['text']}\n")
+    _codes = {x["code"] for x in cov["reason_codes"]}
+    if cov["listed"] is not None and cov["blocks"] and not _codes <= {"missing", "zero_ran"}:
+        total_txt += "（清單項數；覆蓋不完整，不作可信分母）"      # 同 gen_qa_report 的分母白名單
+    L.append(f"- 總款數：**{total_txt}**　跑完：{summ['games']} 款（{len(games)} 列）　覆蓋率：{coverage_text(cov, level)}\n")
     L.append("## 裁決摘要")
-    L.append(f"- **乾淨通過（PASS）：{summ[CLEAN_PASS]} 款** ← 驗收看這個，不是只 click 成功的款數")
-    L.append(f"- 附條件通過：{summ[CONDITIONAL_PASS]}　非通過：{summ[FAIL]}　未知狀態：{summ[UNKNOWN]}"
+    if level == "fatal":
+        L.append(f"- **{FATAL_NOTE}**：不顯示通過統計（驗證器致命）")
+        L.append("- 全綠：否（格式驗證致命）")
+    else:
+        L.append(f"- **乾淨通過（PASS）：{summ[CLEAN_PASS]} 款**{ROWSTATE_NOTE if level == 'notgreen' else ' ← 驗收看這個，不是只 click 成功的款數'}")
+        L.append(f"- 附條件通過：{summ[CONDITIONAL_PASS]}　非通過：{summ[FAIL]}　未知狀態：{summ[UNKNOWN]}"
              f"　全綠：{'是' if all_green else '否'}（附條件通過／非通過／未知／壞行／格式驗證錯誤／覆蓋不足／idx 非整數任一成立，或任一列非乾淨（含同款較早列），即非全綠）")
     L.extend(vg.banner_md(vres))
     L.extend(gate_md(cov))
@@ -107,8 +116,9 @@ def main():
     if rt_info["superseded"]:
         L.append(f"- [提醒] {rt_info['superseded']} 列被重測列取代（統計同款取最後一次；明細表與餘額鏈仍列全部列）")
     L.extend(status_warnings_md(summ, bad_lines))
-    L.append("- 各狀態：" + "、".join(f"{k} {v}" for k, v in sorted(by_status.items(), key=lambda kv: -kv[1])))
-    L.append(f"- **乾淨通過款總 delta：{pass_delta}**")
+    if level != "fatal":      # 致命：不列任何通過類數字（各狀態計數、乾淨通過款 delta）
+        L.append("- 各狀態：" + "、".join(f"{k} {v}" for k, v in sorted(by_status.items(), key=lambda kv: -kv[1])))
+        L.append(f"- **乾淨通過款總 delta：{pass_delta}**")
     L.append(f"- 注單號（bo_betid，無則遊戲端 betid）：{n_betid} 款" + ("" if n_betid else "（run 完為 0 屬正常，post 對帳後重跑本腳本帶入）"))
     L.append("")
     if non_pass:
@@ -122,14 +132,14 @@ def main():
         L.append(NON_PASS_HINT + "\n")
     L.append("## 逐款明細表")
     gn_col = " 後台遊戲名 |" if has_bo_gn else ""
-    L.append(f"| 編號 | 代碼 | 遊戲名 |{gn_col} 進入前 | 進入後 | delta | 注額 | 中獎 | spin 時間 | 注單號 | 狀態 |")
+    L.append(f"| 編號 | 代碼 | 遊戲名 |{gn_col} 進入前 | 進入後 | delta | 注額 | 中獎 | spin 時間 | 注單號 | {'狀態（未驗證，不可採信）' if level == 'fatal' else '狀態'} |")
     L.append("|---|---|---|" + ("---|" if has_bo_gn else "") + "---|---|---|---|---|---|---|---|")
     for g in games:
         gn = f" {cell(g.get('bo_gamename')) or '—'} |" if has_bo_gn else ""
         L.append(f"| {cell(g.get('idx'))} | {cell(g.get('code'))} | {cell(g.get('name'))} |{gn} "
                  f"{cell(g.get('before_bal'))} | {cell(g.get('after_bal'))} | {cell(g.get('delta'))} | "
                  f"{cell(g.get('bet'))} | {cell(g.get('win'))} | {cell(g.get('spin_time'))} | "
-                 f"{betid_str(g) or '—'} | {cell(g.get('status'))} |")
+                 f"{betid_str(g) or '—'} | {cell(g.get('status')) + '（未驗證）' if level == 'fatal' and classify_status(g.get('status')) == CLEAN_PASS else cell(g.get('status'))} |")
     md_path = os.path.join(rd, "run-summary.md")
     with open(md_path, "w", encoding="utf-8") as f:
         f.write("\n".join(L) + "\n")
@@ -138,10 +148,10 @@ def main():
                       "by_status": by_status, "pass_delta": pass_delta,
                       "clean_pass": summ[CLEAN_PASS], "conditional_pass": summ[CONDITIONAL_PASS],
                       "fail": summ[FAIL], "unknown": summ[UNKNOWN], "all_green": all_green, "games": summ["games"],
-                      "coverage": cov["text"], "coverage_blocks": cov["blocks"], "coverage_reasons": cov["reasons"], "coverage_reason_codes": cov["reason_codes"],
+                      "coverage": coverage_text(cov, level), "present_level": level, "coverage_blocks": cov["blocks"], "coverage_reasons": cov["reasons"], "coverage_reason_codes": cov["reason_codes"],
                       "bad_idx_rows": cov["bad_idx_rows"],
                       "bad_lines": bad_lines, "schema_profile": vres["profile"], "schema_rc": vres["rc"],
-                      "schema_errors": vres["error_count"], "schema_reminders": vres["reminder_count"],
+                      "schema_errors": vres["error_count"],
                       "superseded_rows": rt_info["superseded"],
                       "betid_rows": n_betid, "bo_gamename": has_bo_gn}, ensure_ascii=False))
 

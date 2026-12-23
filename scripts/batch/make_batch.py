@@ -21,7 +21,8 @@
   - --rerun <款號,...> 只能由使用者指定（AI 編排層不得自行帶 --rerun）；拒收清單外款號、已是通過類（乾淨或附條件）的款。
 參考標記不是資金閘門：歷史腳本在 LOAD_FAIL 列上寫死的 bet、rounds_attempted=1、retries 等可能代表下注回合，舊格式列不會被自動重跑；
 新腳本的 LOAD_FAIL 列只回身分、狀態、說明（見 docs/batch-script-skeleton.md）。
-適用範圍：電子、一款一輪、有餘額可驗；真人、捕魚等以遊戲內／平台紀錄為閘門的型態不適用。
+適用範圍：電子、一款一輪、有餘額可驗；真人、捕魚等以遊戲內／平台紀錄為閘門的型態不適用——run-meta 的 flow_kind 是 live／fishing／other、
+  或 schema_version=2 卻缺 flow_kind、或任何目錄（全新或已有結果列）沒有合格 run-meta（缺檔／壞檔／缺版本／版本不是 2＝舊資料，請開新目錄）、或結果檔有列的 flow_kind 不是 spin → 退出 2（不寫帳本、不寫 --out）。
 🔴 不要手動刪除、還原或編輯 make_batch.state.json；需要重來就開新的 run 目錄。
 
 身分錨定在 run 目錄（--report-dir，預設＝--results 所在目錄；--results 必須在其內）：
@@ -86,19 +87,40 @@ def read_results(path, games=None):
     return out
 
 
-def read_schema2(report_dir):
-    """回傳 (是否 schema_version==2, 說明)。run-meta.json 在 report_dir；不存在、壞檔、版本不符＝舊資料，說明裡寫出路徑與原因。"""
+def flow_kind_problem(report_dir, results, first_batch=False):
+    """本工具只服務 spin 型態（電子、一款一輪、有餘額可驗）。回傳 None（可以出批）或拒收原因。
+    只有一種格式：run-meta.json 必須存在、可解析、是 JSON object、schema_version 為整數 2（非 bool／2.0）、flow_kind=="spin"，
+    任何其他內容一律拒收（含非全新目錄：沒有 run-meta／壞檔／缺版本＝舊資料，請開新目錄；不再放行）。結果檔任何一列的 flow_kind 不是 spin（含非枚舉）也拒收。"""
     mp = os.path.join(report_dir, "run-meta.json")
-    if not os.path.exists(mp):
-        return False, f"找不到 {mp}"
+    fresh = first_batch or (not any(results.values()) and not os.path.exists(os.path.join(report_dir, STATE_NAME)))
+    if fresh:
+        hint = ("；請由編排層先用 scripts/init_run_meta.py --report-dir <dir> --flow-kind spin 寫好 run-meta 再出批")
+    else:
+        hint = "；這是舊資料（已有結果列或帳本但沒有合格 run-meta），不支援續跑，請開新的 run 目錄重跑"
+    where = "全新的 run 目錄" if fresh else "既有的 run 目錄"
     try:
         with open(mp, encoding="utf-8") as f:
-            v = json.load(f).get("schema_version")
+            m0 = json.load(f)
+    except FileNotFoundError:
+        return f"{where}沒有 run-meta.json：型態（flow_kind）必填、不給預設" + hint
     except Exception as e:  # noqa: BLE001
-        return False, f"{mp} 無法解析（{e}）"
-    if v == 2 and not isinstance(v, bool):
-        return True, ""
-    return False, f"{mp} 的 schema_version 是 {v!r}，不是 2"
+        return f"{where}的 run-meta.json 無法解析（{type(e).__name__}）；init 不會覆蓋壞檔，請修復或開新的 run 目錄"
+    if not isinstance(m0, dict):
+        return f"{where}的 run-meta.json 頂層不是 JSON object；init 不會覆蓋，請修復或開新的 run 目錄"
+    sv = m0.get("schema_version")
+    if type(sv) is not int or sv != 2:
+        # 缺版本（沒有這個鍵）時 init 會補、是通路；版本值存在但不是 2 時 init 會因值衝突 exit 2＝死路，不得叫人跑 init
+        if "schema_version" in m0:
+            return f"{where}的 run-meta.json schema_version={sv!r}，須為整數 2；init 不會改既有版本值，請開新的 run 目錄重跑"
+        return f"{where}的 run-meta.json 缺 schema_version，須為整數 2" + hint
+    if m0.get("flow_kind") != "spin":
+        return (f"{where}的 run-meta.json flow_kind={m0.get('flow_kind')!r}，本工具只出 spin 批（缺欄也不放行）；"
+                "真人／捕魚／other 不適用（一輪一列、整款完成判定與重跑規則都不同）" + (hint if (fresh and "flow_kind" not in m0) else "；init 不會改既有的 flow_kind，請開新的 run 目錄"))
+    bad = sorted({repr(r.get("flow_kind")) for rs in results.values() for r in rs
+                  if "flow_kind" in r and r.get("flow_kind") != "spin"})
+    if bad:
+        return f"結果檔有列的 flow_kind 不是 spin（{', '.join(bad)}）：本工具不處理真人／捕魚／other 列"
+    return None
 
 
 def list_fingerprint(games):
@@ -245,7 +267,9 @@ def _run(a, report_dir):
     unknown = sorted(k for k in rerun_req if k not in by_idx)
     if unknown:
         print(f"--rerun 的款號不在清單內：{unknown}。沒有寫出任何檔。", file=sys.stderr); return 2
-    schema2, meta_why = read_schema2(report_dir)
+    fk_problem = flow_kind_problem(report_dir, results, a.first_batch)
+    if fk_problem:
+        print(f"拒收（沒有寫出任何檔，帳本未動）：{fk_problem}", file=sys.stderr); return 2
     # 有結果列但帳本沒記的款（人工補列／舊資料）一律視為出過批：不得再被當成待跑
     issued_eff = issued | {k for k, rs in results.items() if rs}
     cls = {k: classify_game(results.get(k, [])) for k in by_idx}
@@ -273,7 +297,7 @@ def _run(a, report_dir):
         if any(r.get("status") != "LOAD_FAIL" for r in rows):
             auto_no[k] = "曾有 LOAD_FAIL 以外的列（例如點過下注的狀態），不自動重跑"
             continue
-        ok, text, _key = reference_marker(rows, schema2)
+        ok, text, _key = reference_marker(rows)
         if not ok:
             auto_no[k] = text
         elif counts[k] >= MAX_ISSUES:
@@ -312,8 +336,6 @@ def _run(a, report_dir):
         print(f"🔴 不自動重跑的非通過款（參考標記僅供參考，不是資金閘門；如需重跑請由使用者以 --rerun 指定）共 {len(held)} 款：")
         for lab, ids in sorted(by.items()):
             print(f"   [{lab}] {len(ids)} 款：list_idx {sorted(ids)}")
-    if not schema2 and any(r.get("status") == "BET_NOT_PLACED" for rs in results.values() for r in rs):
-        print(f"⚠ run-meta 不是 schema_version=2（{meta_why}）視同舊資料：BET_NOT_PLACED 的參考標記一律是「無法判斷」")
     if rerun_req:
         print(f"🔴 使用者以 --rerun 指定重跑：list_idx {rerun_req}（這些款可能已下注；請確認已查過遊戲內投注紀錄／後台）")
 

@@ -1,6 +1,6 @@
 # 批次腳本通用骨架
 
-**適用範圍：電子遊戲、一款一輪、有餘額可驗。真人、捕魚等以遊戲內／平台紀錄為閘門的型態不適用**（餘額與 delta 規則不同，本檔的工具與降級規則不為它們設計）。
+**適用範圍：電子遊戲（`flow_kind=spin`）、一款一輪、有餘額可驗。真人、捕魚、other 等以遊戲內／平台紀錄為閘門的型態不適用**（`make_batch`／`append_batch` 遇 run 或列的 `flow_kind` 不是 `spin`、或 v2 缺 `flow_kind`，一律退出 2、不寫任何檔；`append_batch` 沒有 run-meta 時須帶 `--flow-kind spin` 才會自動建立）（餘額與 delta 規則不同，本檔的工具與降級規則不為它們設計）。
 
 某家供應商的遊戲是否能用通用做法跑，常常要臨時寫一支瀏覽器端批次腳本（`browser_run_code_unsafe` 執行的 .js），一次跑一批款。本檔定義**所有這類腳本**必須遵守的介面與流程骨架；站台／供應商細節（選擇器、座標、開啟方式、退出方式、讀值方式）不屬於這裡，每次現場判斷。
 
@@ -13,9 +13,10 @@ make_batch.py   清單檔＋出批帳本＋樣板 → 本批腳本（待跑優�
 append_batch.py 把回傳併進 games.jsonl（idx＝最大＋1、補證據欄、缺證據降級、晚入帳校正）
 ```
 ```bash
-python3 scripts/batch/make_batch.py --list <report_dir>/full-game-list.json --results <report_dir>/games.jsonl \
+python3 scripts/init_run_meta.py --report-dir <report_dir> --flow-kind spin   # 新 run 先寫 run-meta（缺它 make_batch 退出 2）
+python3 scripts/batch/make_batch.py --first-batch --list <report_dir>/full-game-list.json --results <report_dir>/games.jsonl \
     --template <樣板.js> --out <本批腳本.js> -n 8 [--rerun <款號,款號>]   # --rerun 只能由使用者指定，AI 編排層不得自行帶
-python3 scripts/batch/append_batch.py --report-dir <report_dir> <批次回傳.json>
+python3 scripts/batch/append_batch.py --report-dir <report_dir> [--flow-kind spin] <批次回傳.json>   # --flow-kind 只在要自動建 run-meta 時需要；--first-batch 只在第一批帶
 ```
 樣板裡放一個佔位字串（預設 `__CODES__`），make_batch 會換成 `[[code, name, list_idx], …]`（`list_idx`＝清單序）。
 

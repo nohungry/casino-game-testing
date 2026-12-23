@@ -102,7 +102,7 @@ def _read(path):
         return f.read()
 
 
-NEW = {"schema_version": 2}
+NEW = {"schema_version": 2, "flow_kind": "spin"}
 
 
 def gl(n):
@@ -289,14 +289,14 @@ class ValidatorChecks(Base):
         self.assertRed(self.v([nrow(1), nrow(2, bet_debited=1)]), "null_vs_zero")
         self.assertRed(self.v([nrow(1), nrow(2, win_equals_bet="yes")]), "null_vs_zero")
         self.assertRed(self.v([nrow(1), nrow(2, immediate_bal="980")]), "null_vs_zero")
-        # 必綠：true／false／null 與缺欄（舊資料）都不報
+        # 必綠：true／false／null 都不報
         for val in (True, False, None):
             self.assertClean(self.v([nrow(1), nrow(2, bet_debited=val, bet_record_seen=True, win_equals_bet=False, immediate_bal=980.0)]))
         self.assertClean(self.v([nrow(1), nrow(2)]))
-        # nrow 預設已補兩證據欄，故「缺欄不報」要用 ABSENT 明確讓欄位缺席，並以 legacy（meta=None）跑
-        lg = self.v([nrow(1, bet_debited=ABSENT, bet_record_seen=ABSENT, win_equals_bet=ABSENT, immediate_bal=ABSENT),
-                     nrow(2, bet_debited=ABSENT, bet_record_seen=ABSENT, win_equals_bet=ABSENT, immediate_bal=ABSENT)], meta=None)
-        self.assertEqual(self.errs(lg, "null_vs_zero"), 0)
+        # 三態欄缺席本身不由 null_vs_zero 報（證據欄缺席由 bet_evidence 擋）；沒有 run-meta ＝ 致命，不降級
+        nov = self.v([nrow(1, win_equals_bet=ABSENT, immediate_bal=ABSENT), nrow(2, win_equals_bet=ABSENT, immediate_bal=ABSENT)])
+        self.assertEqual(self.errs(nov, "null_vs_zero"), 0)
+        self.assertEqual(self.v([nrow(1, bet_debited=ABSENT, bet_record_seen=ABSENT)], meta=None)["rc"], 2)
 
     def test_bet_record_seen_and_est_win_types(self):
         # 必紅：新三態欄放字串／數字；est_win 放字串／布林
@@ -308,11 +308,13 @@ class ValidatorChecks(Base):
         for val in (True, False, None):
             self.assertClean(self.v([nrow(1), nrow(2, bet_debited=True, bet_record_seen=val)]))
         self.assertClean(self.v([nrow(1), nrow(2, win=None, est_win=0.0), nrow(3, win=None, est_win=12.5)]))
-        # nrow 預設已補兩證據欄；缺欄不報要用 ABSENT 讓 bet_record_seen／est_win 缺席，以 legacy（meta=None）跑
-        lg = self.v([nrow(1, bet_record_seen=ABSENT, est_win=ABSENT), nrow(2, bet_record_seen=ABSENT, est_win=ABSENT)], meta=None)
-        self.assertEqual(self.errs(lg, "null_vs_zero"), 0)
+        # est_win 缺席本身合法（null_vs_zero 不報）；bet_record_seen 缺欄由 bet_evidence 擋（見 test_bet_evidence_rule），不再有「legacy 缺欄不報」
+        ok = self.v([nrow(1, est_win=ABSENT), nrow(2, est_win=ABSENT)])
+        self.assertEqual(self.errs(ok, "null_vs_zero"), 0)
+        # 同樣的缺欄資料沒有 run-meta ＝ 致命，不降級
+        self.assertEqual(self.v([nrow(1, bet_record_seen=ABSENT, est_win=ABSENT)], meta=None)["rc"], 2)
 
-    # ---- D1 機械防線：bet_evidence／win_consistency（每條必紅必綠；只在 new 計錯，legacy 只提醒）----
+    # ---- D1 機械防線：bet_evidence／win_consistency（每條必紅必綠；錯誤計入 rc）----
     def test_bet_evidence_rule(self):
         # 必紅：通過類、兩欄都存在、沒有任一為 true
         for a, b in ((False, False), (False, None), (None, False), (None, None)):
@@ -321,10 +323,10 @@ class ValidatorChecks(Base):
             self.assertEqual(self.errs(res, "bet_evidence"), 1, (a, b))
         # 附條件通過類同樣適用
         self.assertRed(self.v([nrow(1), nrow(2, "PASS_WITH_ANOMALY", bet_debited=False, bet_record_seen=False)]), "bet_evidence")
-        # 必綠：任一為 true；缺欄（舊資料）不報；非通過類不受此規則管
+        # 必綠：任一為 true；非通過類不受此規則管
         for a, b in ((True, None), (None, True), (True, False), (False, True), (True, True)):
             self.assertClean(self.v([nrow(1), nrow(2, bet_debited=a, bet_record_seen=b)]))
-        # new profile：通過類列缺欄＝錯誤（兩欄必填，值可為 null）
+        # 通過類列缺欄＝錯誤（兩欄必填，值可為 null）
         for kw in (dict(bet_debited=None, bet_record_seen=ABSENT),      # PASS＋只寫 bet_debited:null
                    dict(bet_debited=ABSENT, bet_record_seen=None),
                    dict(bet_debited=ABSENT, bet_record_seen=ABSENT),    # 兩欄皆缺
@@ -336,23 +338,20 @@ class ValidatorChecks(Base):
         self.assertRed(self.v([nrow(1), nrow(2, "PASS_WITH_ANOMALY", bet_debited=ABSENT, bet_record_seen=ABSENT)]), "bet_evidence")
         # 必綠：非通過類缺欄不受管
         self.assertClean(self.v([nrow(1), nrow(2, "LOAD_FAIL", delta=None, before_bal=None, after_bal=None, bet=None, win=None)]))
-        # legacy：兩欄皆缺、只缺一欄都不報（也不當提醒）
-        for kw in (dict(bet_debited=ABSENT, bet_record_seen=ABSENT), dict(bet_debited=False, bet_record_seen=ABSENT)):
-            lg2 = self.v([nrow(1, bet_debited=ABSENT, bet_record_seen=ABSENT), nrow(2, **kw)], meta=None)
-            self.assertEqual(lg2["rc"], 0)
-            self.assertEqual(lg2["checks"]["bet_evidence"].get("errors", 0), 0)
+        # 沒有 run-meta（舊資料）＝ 致命 rc 2，不再有「legacy 兩欄皆缺不報」
+        self.assertEqual(self.v([nrow(1, bet_debited=ABSENT, bet_record_seen=ABSENT)], meta=None)["rc"], 2)
         ok = self.v([nrow(1), nrow(2, "BET_UNCONFIRMED", bet_debited=None, bet_record_seen=None)])
         self.assertEqual(self.errs(ok, "bet_evidence"), 0)
-        # 缺欄時「未評估」要看得見（evaluated=0、skipped 計數），不是靜默當通過
-        legacy_shape = self.v([nrow(1, bet_debited=ABSENT, bet_record_seen=ABSENT),
-                               nrow(2, bet_debited=ABSENT, bet_record_seen=ABSENT)], meta=None)
-        self.assertEqual(legacy_shape["checks"]["bet_evidence"]["evaluated"], 0)
-        self.assertEqual(legacy_shape["checks"]["bet_evidence"]["skipped"], 2)
-        # legacy profile：同樣壞資料只當提醒，不擋
+        # 缺欄不再被略過：兩欄皆缺的通過類列每列都被評估、都算錯誤（原 legacy 的 evaluated=0／skipped=2 已不存在）
+        shape = self.v([nrow(1, bet_debited=ABSENT, bet_record_seen=ABSENT),
+                        nrow(2, bet_debited=ABSENT, bet_record_seen=ABSENT)])
+        self.assertEqual(shape["checks"]["bet_evidence"]["evaluated"], 2)
+        self.assertEqual(shape["checks"]["bet_evidence"]["skipped"], 0)
+        self.assertEqual(shape["checks"]["bet_evidence"]["errors"], 2)
+        # 沒有下注證據的壞資料沒有 run-meta ＝ 致命（不是只提醒）
         lg = self.v([nrow(1), nrow(2, bet_debited=False, bet_record_seen=False)], meta=None)
-        self.assertEqual(lg["rc"], 0)
-        self.assertEqual(lg["profile"], "legacy")
-        self.assertGreaterEqual(lg["reminder_count"], 1)
+        self.assertEqual(lg["rc"], 2)
+        self.assertIsNone(lg["profile"])
 
     def test_win_consistency_rule(self):
         # 必紅：win_equals_bet 與觀測值矛盾（兩個方向）
@@ -373,9 +372,9 @@ class ValidatorChecks(Base):
         self.assertClean(self.v([nrow(1), nrow(2)]))
         # 型別錯（字串）由 null_vs_zero 報，不在這裡重複報
         self.assertEqual(self.errs(self.v([nrow(1), nrow(2, win_equals_bet="yes")]), "win_consistency"), 0)
-        # legacy：只提醒
+        # 同樣的矛盾資料沒有 run-meta ＝ 致命（不是「只提醒」）
         lg = self.v([nrow(1), nrow(2, win=5.0, est_win=5.0)], meta=None)
-        self.assertEqual(lg["rc"], 0)
+        self.assertEqual(lg["rc"], 2)
 
     def test_new_rules_report_through_generator(self):
         # 合成 run：new profile＋清單＋PASS＋兩欄皆 false → all_green=false；一 true 一 null → 可全綠
@@ -464,43 +463,47 @@ class ValidatorChecks(Base):
 
 
 class ValidatorProfile(Base):
-    def test_no_meta_is_legacy_rc0_with_note(self):
+    def test_no_meta_is_fatal_not_legacy(self):
+        """原 legacy 測試改寫：沒有 run-meta ＝ 致命（rc 2），沒有降級提醒、沒有「以舊版規則檢查」。"""
         res = self.v([nrow(1), nrow(2, "整句")], meta=None)
-        self.assertEqual(res["profile"], "legacy")
-        self.assertEqual(res["rc"], 0)
-        self.assertEqual(res["error_count"], 0)
-        self.assertGreaterEqual(res["reminder_count"], 1)
-        self.assertIn("以舊版規則檢查", vg.render_text(res))
-        self.assertIn("以舊版規則檢查", res["profile_note"])
+        self.assertEqual(res["rc"], 2)
+        self.assertIsNone(res["profile"])
+        self.assertTrue(vg.blocks_green(res))
+        self.assertIn("舊資料", res["fatal"])
+        self.assertNotIn("舊版規則", vg.render_text(res))
+        self.assertIn("致命", vg.banner_html(res))
 
-    def test_same_file_new_vs_legacy(self):
+    def test_same_file_only_version_2_is_checked(self):
+        """原 new-vs-legacy 對照改寫：同一份資料只有 schema_version=2 會進檢查（rc 1），缺版本／v1 都是致命（rc 2）。"""
         rows = [nrow(1), nrow(2, "整句")]
         self.assertEqual(self.v(rows, meta=NEW)["rc"], 1)
-        self.assertEqual(self.v(rows, meta={"x": 1})["rc"], 0)
-        self.assertEqual(self.v(rows, meta={"schema_version": 1})["profile"], "legacy")
+        self.assertEqual(self.v(rows, meta={"x": 1})["rc"], 2)
+        self.assertEqual(self.v(rows, meta={"flow_kind": "spin"})["rc"], 2)          # 有 flow_kind 沒版本：不默默當 new
+        res = self.v(rows, meta={"schema_version": 1})
+        self.assertEqual(res["rc"], 2)
+        self.assertIsNone(res["profile"])
 
-    def test_new_format_file_checked_as_legacy_says_so(self):
+    def test_profile_option_is_gone(self):
+        """原「強制 legacy／new」測試改寫：--profile 已移除，傳了就是 argparse 拒絕；預設呼叫對 v2 乾淨資料 rc 0。"""
         d = self.mk([nrow(1), nrow(2)], meta=NEW)
-        res = vg.validate(d.rd, "legacy")
-        self.assertEqual(res["profile"], "legacy")
-        self.assertIn("以舊版規則檢查", vg.render_text(res))
-        p = d.run([VALIDATOR, d.rd, "--profile", "legacy"])
-        self.assertEqual(p.returncode, 0)
-        self.assertIn("以舊版規則檢查", p.stdout)
-        self.assertEqual(d.run([VALIDATOR, d.rd]).returncode, 0)                     # auto → new → 乾淨
-
-    def test_forced_new_on_legacy_dir(self):
-        d = self.mk([nrow(1), nrow(2, "整句")], meta=None)
-        self.assertEqual(vg.validate(d.rd, "new")["rc"], 1)
+        for val in ("legacy", "new", "auto"):
+            p = d.run([VALIDATOR, d.rd, "--profile", val])
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn("unrecognized arguments", p.stderr)
+        self.assertEqual(d.run([VALIDATOR, d.rd]).returncode, 0)
+        with self.assertRaises(TypeError):
+            vg.validate(d.rd, "legacy")
 
     def test_broken_meta_is_fatal_not_legacy(self):
         for meta in ("{broken", "[1]", {"schema_version": "2"}, {"schema_version": 0}, {"schema_version": True},
-                     {"schema_version": None}):
+                     {"schema_version": None}, {"schema_version": 2.0}, {"schema_version": 3}):
             res = self.v([nrow(1)], meta=meta)
             self.assertEqual(res["rc"], 2, repr(meta))
             self.assertTrue(res["fatal"])
-        self.assertEqual(self.v([nrow(1)], meta={"schema_version": 3})["profile"], "new")   # 較高版本→new＋注意
-        self.assertTrue(self.v([nrow(1)], meta={"schema_version": 3})["profile_warnings"])
+        # 原「較高版本→new＋注意」改寫：只認整數 2，3 也是致命（沒有「大於等於 2 就當新格式」）
+        res3 = self.v([nrow(1)], meta={"schema_version": 3})
+        self.assertEqual(res3["rc"], 2)
+        self.assertIsNone(res3["profile"])
 
     def test_missing_files_fatal(self):
         d = self.mk(meta=NEW, games_text=False)
@@ -743,17 +746,22 @@ class GeneratorIntegration(Base):
         self.assertIn("全綠：是", md)
         self.assertNotIn("以舊版規則檢查", md)
 
-    def test_legacy_shows_grey_note_but_not_blocking(self):
-        d = self.mk([nrow(1), nrow(2)], meta=None)
+    def test_no_run_meta_is_red_on_all_three_generators(self):
+        """原 legacy 灰色提醒測試改寫：無 run-meta ＝ 三支產生器都不當掉、all_green=false、頁面／摘要有致命訊息、沒有「以舊版規則檢查」。"""
+        d = self.mk([nrow(1), nrow(2)], meta=None, glist=gl(2))
         for variant in ("simple", "full"):
             p, html = d.qa(variant)
+            self.assertEqual(p.returncode, 0, p.stderr)
             j = json.loads(p.stdout.strip().splitlines()[-1])
-            self.assertTrue(j["all_green"])
-            self.assertEqual(j["schema_profile"], "legacy")
-            self.assertIn("以舊版規則檢查", html)
+            self.assertFalse(j["all_green"])
+            self.assertIsNone(j["schema_profile"])
+            self.assertEqual(j["schema_rc"], 2)
+            self.assertIn("致命", html)
+            self.assertNotIn("以舊版規則檢查", html)
         p, md = d.art()
-        self.assertIn("以舊版規則檢查", md)
-        self.assertTrue(json.loads(p.stdout.strip().splitlines()[-1])["all_green"])
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("致命", md)
+        self.assertFalse(json.loads(p.stdout.strip().splitlines()[-1])["all_green"])
 
     def test_fatal_meta_turns_report_red(self):
         d = self.mk([nrow(1), nrow(2)], meta="{broken")
@@ -780,7 +788,7 @@ class GeneratorIntegration(Base):
         b2 = dict(b)
         del b2["retest_of"]
         b2["status"] = "PASS"
-        j2 = json.loads(self.mk([a, b2], meta=None).qa("simple")[0].stdout.strip().splitlines()[-1])
+        j2 = json.loads(self.mk([a, b2], glist=gl(1)).qa("simple")[0].stdout.strip().splitlines()[-1])
         self.assertEqual(j2["superseded_rows"], 0)                               # 沒有 retest_of：不算取代
         self.assertEqual((j2["fail"], j2["pass"]), (0, 1))                       # 款以最後一行（PASS）為準
         self.assertFalse(j2["all_green"])                                        # all_green 仍逐列判，失敗列還在
@@ -819,10 +827,12 @@ class GeneratorIntegration(Base):
         self.assertIn("1 項錯誤（不算全綠）", html)
         ok = self.mk([nrow(1), nrow(2)], glist=gl(2))
         self.assertTrue(json.loads(ok.detail()[0].stdout.strip().splitlines()[-1])["all_green"])
-        leg = self.mk([nrow(1), nrow(2)], meta=None)
+        leg = self.mk([nrow(1), nrow(2)], meta=None)                                      # 無 run-meta＝致命、紅（原 legacy 全綠已移除）
         p, html = leg.detail()
-        self.assertTrue(json.loads(p.stdout.strip().splitlines()[-1])["all_green"])
-        self.assertIn("以舊版規則檢查", html)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertFalse(json.loads(p.stdout.strip().splitlines()[-1])["all_green"])
+        self.assertIn("致命", html)
+        self.assertNotIn("以舊版規則檢查", html)
 
     def test_detail_only_stats_use_effective_rows(self):
         a = nrow(1, "SPIN_NO_DELTA", delta=0.0)
@@ -831,7 +841,7 @@ class GeneratorIntegration(Base):
         j = json.loads(p.stdout.strip().splitlines()[-1])
         self.assertEqual((j["fail"], j["conditional_pass"], j["superseded_rows"], j["rows"]), (0, 1, 1, 2))
         self.assertIn("1 列被重測取代", html)
-        p, html = self.mk([a, dict(b, retest_of=None)], meta=None).detail()      # 對照：無 retest_of 不取代（但最後一行為準）
+        p, html = self.mk([a, dict(b, retest_of=None)], glist=gl(1)).detail()      # 對照：無 retest_of 不取代（但最後一行為準）
         j = json.loads(p.stdout.strip().splitlines()[-1])
         self.assertEqual((j["superseded_rows"], j["games"], j["all_green"]), (0, 1, False))
 
@@ -922,7 +932,7 @@ class DocDrift(Base):
         skill = open(SKILL_MD, encoding="utf-8").read()
         runner = open(RUNNER_MD, encoding="utf-8").read()
         self.assertIn('"schema_version": 2', skill)
-        self.assertIn(f"schema_version\": {vg.KNOWN_SCHEMA_VERSION}", skill)
+        self.assertIn(f"schema_version\": {vg.SCHEMA_VERSION}", skill)
         self.assertIn("docs/games-jsonl-schema.md", skill)
         self.assertIn("docs/games-jsonl-schema.md", runner)
         self.assertIn("retest_of", skill)
@@ -1057,7 +1067,7 @@ class PerGameAccounting(Base):
 
     def test_last_wins_but_not_green_is_explained(self):
         rows = [grow(1, 1, "LOAD_FAIL", rounds=None, delta=None), grow(2, 1)]
-        d = self.mk(rows, meta=None)
+        d = self.mk(rows, glist=gl(1))
         p, md = d.art()
         j = jl(p)
         self.assertFalse(j["all_green"])
@@ -1069,10 +1079,10 @@ class PerGameAccounting(Base):
             self.assertIn("1 列非乾淨（同款以最後一次計為通過）", d.qa(variant)[1], variant)
         self.assertIn("1 列非乾淨（同款以最後一次計為通過）", d.detail()[1])
         # 必綠：全乾淨、或較早列也不是乾淨但款本身非通過 → 不出現這句
-        clean = self.mk([grow(1, 1), grow(2, 2)], meta=None)
+        clean = self.mk([grow(1, 1), grow(2, 2)])
         self.assertNotIn("列非乾淨（同款", clean.art()[1])
         self.assertNotIn("列非乾淨（同款", clean.qa("simple")[1])
-        failing = self.mk([grow(1, 1), grow(2, 1, "SPIN_NO_DELTA", delta=0.0)], meta=None)
+        failing = self.mk([grow(1, 1), grow(2, 1, "SPIN_NO_DELTA", delta=0.0)])
         self.assertNotIn("列非乾淨（同款", failing.art()[1])
 
     def test_last_tie_and_missing_idx_boundaries(self):
@@ -1092,7 +1102,7 @@ class PerGameAccounting(Base):
         self.assertEqual(rc.game_grades(mixed), [rc.FAIL])
 
     def test_dup_note_says_last_wins(self):
-        d = self.mk([grow(1, 1, "LOAD_FAIL", rounds=None, delta=None), grow(2, 1)], meta=None)
+        d = self.mk([grow(1, 1, "LOAD_FAIL", rounds=None, delta=None), grow(2, 1)])
         self.assertIn("以最後一次為準", d.qa("simple")[1])
 
     def test_full_chain_scenario_four_tools_agree(self):
@@ -1165,7 +1175,7 @@ class AggregatorShapeGrouping(Base):
 
     def test_dup_rows_and_retry_display(self):
         # 舊資料無 retest_of：顯示「同款重複執行」；一輪一行的合法多列不算
-        d = self.mk([grow(1, 1), grow(2, 1), prow(3, 2, 1), prow(4, 2, 2)], meta=None)
+        d = self.mk([grow(1, 1), grow(2, 1), prow(3, 2, 1), prow(4, 2, 2)])
         j = jl(d.qa("simple")[0])
         self.assertEqual((j["dup_rows"], j["retry_rows"]), (1, 0))
         self.assertIn("同款重複執行 1 列", d.qa("simple")[1])
@@ -1240,13 +1250,14 @@ class NumericAndShape(Base):
         self.assertEqual((len(kept), info["broken"]), (2, 1))
         self.assertIsNone(rc.same_game(orig, rt))
 
-    def test_legacy_skip_list(self):
-        res = self.v([nrow(1, rounds=[1, 2]), {"idx": 2, "name": "X", "status": "PASS", "delta": -1.0}], meta=None)
-        for cid in vg.LEGACY_SKIP:
-            self.assertEqual(res["checks"][cid]["status"], "skipped_legacy", cid)
-        self.assertEqual(res["rc"], 0)
-        forced = vg.validate(self.mk([nrow(1, rounds=[1, 2])]).rd, "new")
-        self.assertEqual(forced["rc"], 1)                                                    # 對照：new 才查列形
+    def test_old_row_shape_is_error_no_skip_list(self):
+        """原 legacy 跳過清單測試改寫：舊式 rounds=list 的列形在唯一格式下就是錯誤（原本 legacy 整條略過）；沒有任何檢查被略過。"""
+        res = self.v([nrow(1, rounds=[1, 2]), {"idx": 2, "name": "X", "status": "PASS", "delta": -1.0}])
+        self.assertEqual(res["rc"], 1)
+        self.assertFalse(hasattr(vg, "LEGACY_SKIP"))
+        for cid, j in res["checks"].items():
+            self.assertNotIn(j["status"], ("skipped_legacy", "skipped_new"), cid)
+        self.assertEqual(self.v([nrow(1, rounds=[1, 2])], meta=None)["rc"], 2)
 
     def test_not_evaluated_listed_in_grey_box(self):
         res = self.v([nrow(1), nrow(2)])
@@ -1256,7 +1267,7 @@ class NumericAndShape(Base):
         self.assertIn("未評估，不等於通過", html)
         self.assertIn("retest_of", html)
         self.assertTrue(any("未評估的檢查" in x for x in vg.banner_md(res)))
-        self.assertEqual(vg.not_evaluated(self.v([nrow(1), nrow(2)], meta=None)), [])        # legacy 不列
+        self.assertEqual(vg.not_evaluated(self.v([nrow(1), nrow(2)], meta=None)), [])        # 致命時不列（整份就是紅的）
         # 不影響全綠
         d = self.mk([nrow(1), nrow(2)], glist=gl(2))
         self.assertTrue(jl(d.qa("simple")[0])["all_green"])
