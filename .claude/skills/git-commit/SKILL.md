@@ -25,9 +25,10 @@ description: 建立乾淨的 git commit —— 自動看 diff、寫清楚的訊�
 
 ### 1.5 🔴 敏感內容掃描（stage 之後、commit 之前一定要做）
 - 跑 **`bash scripts/secret-scan.sh`**（掃暫存區）。命中就**停下修正再 commit**，不要硬提交。
-  - 抓：本機路徑、密碼/token/金鑰、私鑰、URL 帳密、誤加的敏感檔（截圖 / `reports/` / `.mcp.json` / `brands/<brand>.yaml`…）。
+  - 抓：本機路徑、密碼/token/金鑰、私鑰、URL 帳密、試算表與雲端資料夾的連結、誤加的敏感檔（截圖 / `reports/` / `.mcp.json` / `brands/<brand>.yaml`…），以及本機詞表 `scripts/secret-scan.local-patterns` 裡的詞（內容與檔名）。
+  - 印出「沒有本機詞表」時，站點與遊戲商名稱沒有檢查到：把這件事告訴使用者，並照下一條自己看 diff。
   - 這也已裝成 **pre-commit hook**（`hooks/pre-commit` + `core.hooksPath`），`git commit` 會自動擋；但走本 skill 時**先手動跑一次**、把問題講給使用者，不要靠 hook 才發現。
-- 掃描器抓不到的「**站點/品牌/帳號被硬編進通用程式/文件**」（值本身合法、但不該出現在 repo）要**靠你人工看 diff 判斷**：通用工具/skill/文件裡不得出現真實站點網域、會員帳號、品牌預設參數（見 CLAUDE.md 核心不變量）。
+- 詞表沒列、掃描器抓不到的「**站點/品牌/帳號被硬編進通用程式/文件**」（值本身合法、但不該出現在 repo）要**靠你人工看 diff 判斷**：通用工具/skill/文件裡不得出現真實站點網域、會員帳號、品牌預設參數（見 CLAUDE.md 核心不變量）。
 
 ### 2. 寫 commit 訊息
 - **首行**：一句話講清楚這次做了什麼（祈使句、≤ ~60 字）。中英文皆可，跟著 repo 既有風格走。

@@ -201,6 +201,7 @@ class SecretScanWordList(unittest.TestCase):
     LISTS = {
         "notepad": "\ufeffQX\r\n# 說明\r\n\r\nZed9".encode("utf-8"),
         "plain": b"QX\n# note\n\nZed9\n",
+        "blanks_around_the_words": b"  QX \r\n\t \n\tZed9\t\r\n",
     }
 
     @staticmethod
@@ -226,6 +227,78 @@ class SecretScanWordList(unittest.TestCase):
 
     def scan(self, words, text):
         return self.run_scan(self.repo(words, text))[0]
+
+    def output(self, repo, *args, folder="", script="scripts/secret-scan.sh", language=None):
+        """（退出碼, 印出的內容）；folder 是在哪個資料夾執行，language 是電腦的語系，空白是沒有設定。"""
+        env = {key: value for key, value in os.environ.items() if key not in ("LANG", "LC_ALL", "LC_CTYPE")} if language is not None else dict(os.environ)
+        r = subprocess.run([repository_bash(), script, *args], cwd=os.path.join(repo, folder), capture_output=True, env={**env, **({"LC_ALL": language} if language else {})})
+        return r.returncode, r.stdout.decode("utf-8")
+
+    def test_a_dot_in_a_word_stands_for_one_chinese_character(self):
+        """電腦的語系不是 UTF-8 時，一個中文字是三個位元組，詞表裡的 . 會對不到。"""
+        for language in ("", "C", "C.UTF-8"):
+            for text, code in (("去 甲乙站 測\n", 1), ("去 甲乙丙站 測\n", 0)):
+                with self.subTest(language=language, text=text):
+                    self.assertEqual(self.output(self.repo("甲.站\n".encode("utf-8"), text), language=language)[0], code)
+
+    def test_a_word_with_borders_is_found_beside_chinese_text(self):
+        """grep 的 \\b 把中文字也當成字母。名稱緊貼中文字時要找得到；是別的英文字的一部分時不算。"""
+        for text, code in (("前台QX站\n", 1), ("QX\n", 1), ("看 qx。\n", 1), ("aqxb、QX9 與 9QX\n", 0)):
+            with self.subTest(text):
+                self.assertEqual(self.scan(rb"\bQX\b", text), code)
+        for words, text in ((rb"\bQX", "前台QX9\n"), (rb"QX\b", "9QX站\n"), (rb"\bZed\b|\bQX\b", "看 QX站\n")):
+            with self.subTest(words):
+                self.assertEqual(self.scan(words, text), 1)
+
+    def test_a_list_of_files_that_git_cannot_give_is_refused(self):
+        """git 出錯時沒有檔案可掃，不能說通過。"""
+        repo = self.repo(self.LISTS["plain"], "沒有名稱\n")
+        write_bytes(os.path.join(repo, ".git", "index"), b"broken")
+        for args in ((), ("--all",)):
+            with self.subTest(args):
+                code, text = self.output(repo, *args)
+                self.assertEqual((code, "git 列不出要掃的檔案" in text), (1, True), text)
+
+    def test_a_word_in_a_file_name_is_refused(self):
+        repo = self.repo(self.LISTS["plain"], "沒有名稱\n")
+        write_text(os.path.join(repo, "summary-電子 qx.md"), "ok\n")
+        self.git(repo, "add", "summary-電子 qx.md")
+        code, text = self.output(repo)
+        self.assertEqual((code, [line.split("] ")[1] for line in text.splitlines() if "✗" in line]), (1, ["summary-電子 qx.md（檔名）"]))
+
+    def test_the_list_of_the_main_folder_is_used_in_a_worktree(self):
+        repo = self.repo(self.LISTS["plain"], "沒有名稱\n")
+        self.git(repo, "add", "scripts/secret-scan.sh")
+        self.git(repo, "commit", "-q", "--no-verify", "-m", "a")
+        other = os.path.join(temp_dir(self), "w")
+        self.git(repo, "worktree", "add", "-q", other)
+        write_text(os.path.join(other, "leak.md"), "前台 QX 的入口\n")
+        self.git(other, "add", "leak.md")
+        self.assertEqual(self.run_scan(other)[0], 1)
+
+    def test_a_missing_list_is_said(self):
+        repo, says = self.repo(self.LISTS["plain"], "前台 QX 的入口\n"), "沒有本機詞表"
+        self.assertNotIn(says, self.output(repo)[1])
+        os.remove(os.path.join(repo, "scripts", "secret-scan.local-patterns"))
+        code, text = self.output(repo)
+        self.assertEqual((code, says in text), (0, True))
+
+    def test_the_scan_can_be_started_in_any_folder(self):
+        repo = self.repo(self.LISTS["plain"], "前台 QX 的入口\n")
+        for args in ((), ("--all",)):
+            with self.subTest(args):
+                self.assertEqual(self.output(repo, *args, folder="scripts", script="secret-scan.sh")[0], 1)
+        outside = temp_dir(self)
+        shutil.copy(os.path.join(ROOT, "scripts", "secret-scan.sh"), outside)
+        code, text = self.output(outside, script="secret-scan.sh")
+        self.assertEqual((code, "找不到 git 的資料夾" in text), (1, True))
+
+    def test_a_scan_started_by_hand_does_not_replace_the_automatic_one(self):
+        """--all 讀的是工作目錄。那裡改乾淨了，要提交的內容還是舊的，所以自動的那一次照樣要做。"""
+        repo = self.repo(self.LISTS["plain"], "前台 QX 的入口\n")
+        write_text(os.path.join(repo, "note.md"), "沒有名稱\n")
+        self.assertEqual(self.output(repo, "--all")[0], 0)
+        self.assertEqual(self.run_scan(repo), (1, True))
 
     def test_a_changed_rule_checks_every_tracked_file_again(self):
         """掃描的寫法改過，以前掃過的檔案要用新的寫法再掃一次；沒改就只掃這次要提交的。"""
@@ -286,6 +359,45 @@ class SecretScanFiles(unittest.TestCase):
         "docs/encoded-id.md": "d%2F" + "1" + "Ab-_" * 10 + "Abc" + "%2Fedit\n",
         "docs/id.md": "表單 " + "1" + "Ab-_" * 10 + "Abc" + " 的分頁\n",
         "docs/summary-甲.md": "pass" + "word: hunter2\n",
+        "docs/大寫的密碼.md": "ADMIN_PASS" + "WORD=hunter2\n",
+        "docs/JSON 的密碼.md": '{"pass' + 'word": "hunter2"}\n',
+        "docs/單引號的密碼.md": "{'pass" + "word': 'hunter2'}\n",
+        "docs/全形冒號的密碼.md": "pass" + "word：hunter2\n",
+        "docs/全形等號的密碼.md": "pass" + "wd＝hunter2\n",
+        "docs/中文的密碼.md": "後台密" + "碼：hunter2\n",
+        "docs/中文的帳密.md": "帳" + "密: bob/hunter2\n",
+        "docs/中文的口令.md": "口" + "令=\"hunter2\"\n",
+        "docs/中文的金鑰.md": "**金" + "鑰**： `abcdef123456`\n",
+        "docs/中文的權杖.md": "權" + "杖＝abcdef123456\n",
+        "docs/Markdown 的密碼.md": "`pass" + "word`: hunter2\n",
+        "docs/Markdown 的密鑰.md": "**sec" + "ret**: abc\n",
+        "docs/存取金鑰.md": "ACCESS_" + "KEY=abc\n",
+        "docs/網址裡的帳密.md": "https:" + "//bob:" + "hunter2@example.com\n",
+        "docs/私鑰.md": "-----BEGIN RSA PRIV" + "ATE KEY-----\n",
+        "docs/雲端金鑰.md": "AK" + "IA" + "AB12" * 4 + "\n",
+        "docs/JWT.md": "ey" + "J" + "Ab1_" * 5 + "." + "Ab1_" * 4 + "\n",
+        "docs/Linux 的路徑.md": "/home" + "/bob/chrome\n",
+        "docs/Mac 的路徑.md": "/Users" + "/bob/chrome\n",
+        "docs/WSL 的路徑.md": "/mnt/c/Users" + "/李四\n",
+        "docs/憑證.pem": "x\n",
+        "docs/__pycache__/x.md": "x\n",
+        "reports/x.md": "x\n",
+        ".mcp.json": "{}\n",
+        ".claude/settings.local.json": "{}\n",
+        "docs/程式裡的密碼.md": 'os.environ["ADMIN_PASS' + 'WORD"] = "hunter2"\n',
+        "docs/字串裡的 JSON.md": '"{\\"tok' + 'en\\":\\"abcdef123456\\"}"\n',
+        "docs/有空格的金鑰.md": "API " + "key: abcdef123456\n",
+        "docs/token.md": "Tok" + "en: abcdef\n",
+        "docs/金鑰.md": '{"api_' + 'key" : "abcdef123456"}\n',
+        "docs/路徑.md": "C:" + "\\Users\\bob\\chrome.exe\n",
+        "docs/JSON 的路徑.md": '{"p": "C:' + '\\\\Users\\\\bob\\\\chrome.exe"}\n',
+        "docs/小寫的路徑.md": "c:" + "\\users\\bob\\x\n",
+        "docs/中文的路徑.md": "D:" + "/Users/小明\n",
+        "docs/金鑰1.md": "key sk" + "-ant-api03-" + "Ab1_" * 6 + "\n",
+        "docs/金鑰2.md": "sk" + "-" + "Ab1" * 8 + "\n",
+        "docs/金鑰3.md": "github" + "_pat_" + "Ab1_" * 6 + "\n",
+        "docs/金鑰4.md": "gho" + "_" + "Ab1" * 8 + "\n",
+        "docs/金鑰5.md": "AI" + "za" + "Ab1_-" * 7 + "\n",
         "docs/截圖.png": "x\n",
         "docs/大寫.PNG": "x\n",
         "docs/utf16.md": ("pass" + "word: hunter2 前台\n").encode("utf-16"),
@@ -300,6 +412,9 @@ class SecretScanFiles(unittest.TestCase):
         "docs/空的.md": "",
         "docs/BOM.md": "\ufeff前台 😀\n",
         "docs/說明.md": LINK + "BOOKTMPL0001/edit\n" + "sha256 " + "1a" * 32 + "\n",
+        "docs/看起來像的.md": "tokens: 1200\nsecret-scan: 通過\nC:\\Program Files\\Git\\bin\ntask" + "-reviewer-prompt-for-every-task.md\nAPI users: 甲\n",
+        "brands/_schema.yaml": "x: 1\n",
+        "docs/說到密碼.md": "密碼：由測試人員輸入\n金鑰： **不**進版\n密碼：____\n密碼：<密碼>\n密碼：(人工輸入)\n帳號與密碼 bob 自己保管\n",
     }
 
     def repo(self, files):
@@ -328,7 +443,8 @@ class SecretScanFiles(unittest.TestCase):
         self.assertEqual(self.refused(repo, files, "--all"), (1, set(self.REFUSED)))
 
     def test_files_without_real_data_pass(self):
-        files = {**self.ALLOWED, ".env.example": read_text(os.path.join(ROOT, ".env.example"))}
+        own = {path: read_text(os.path.join(ROOT, path)) for path in (".env.example", "scripts/secret-scan.sh", "hooks/pre-commit")}  # 掃描自己寫著要找的樣子，不會擋下自己
+        files = {**self.ALLOWED, **own}
         self.assertEqual(self.refused(self.repo(files), files), (0, set()))
 
     def test_value_in_the_example_file_is_not_printed(self):
@@ -467,13 +583,18 @@ class NothingRealInTheRepository(unittest.TestCase):
         with open(path, encoding="utf-8-sig") as f:
             return [w for w in (l.strip() for l in f) if w and not w.startswith("#")]
 
+    @staticmethod
+    def has_word(word, text):
+        """\\b 只看英文字母、數字與底線：名稱緊貼中文字時也找得到，跟 secret-scan.sh 一樣。"""
+        return re.search(word, text, re.I | re.A) is not None
+
     def test_word_list_saved_by_notepad_finds_its_words(self):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
         f = os.path.join(d, "words")
-        write_text(f, "# 說明\r\nQX\r\nA\\+ \\(電子\\)", encoding="utf-8-sig")
+        write_text(f, "# 說明\r\n\\bQX\\b\r\nA\\+ \\(電子\\)", encoding="utf-8-sig")
         self.assertEqual(
-            [[bool(re.search(w, text, re.I)) for w in self.words(f)] for text in ("前台 QX 與 A+ (電子)", "沒有名稱")], [[True, True], [False, False]]
+            [[self.has_word(w, text) for w in self.words(f)] for text in ("前台QX站與 A+ (電子)", "沒有名稱")], [[True, True], [False, False]]
         )
 
     def test_no_local_forbidden_word(self):
@@ -484,7 +605,7 @@ class NothingRealInTheRepository(unittest.TestCase):
         for f in self.files():
             text = read_text(f)
             with self.subTest(os.path.basename(f)):
-                self.assertEqual([n for n, w in enumerate(words) if re.search(w, text, re.I)], [])
+                self.assertEqual([n for n, w in enumerate(words) if self.has_word(w, text)], [])
 
 
 if __name__ == "__main__":
