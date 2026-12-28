@@ -16,18 +16,20 @@
   - reader-hash：repo 裡讀取腳本的雜湊。跟瀏覽器回報的 readerSha256 相同，才是同一支腳本。
   - piece：暫存一段。結尾多出來的換行會去掉（內容本身沒有換行字元）；跟雜湊不同就不存，重送那一段。
   - put：把第 0 段起的各段接起來，核對兩個雜湊、網頁有沒有讀完整、格式，都通過才存。
-    缺了幾段時說出是哪幾段，其他段留著，補送缺的就好。除此之外不論有沒有通過，暫存的各段都會刪除，重來時從第 0 段送起。
+    缺了幾段、有幾段壞掉、或段數寫少了，說出是哪幾段，暫存的各段都留著，補好再執行一次。
+    除此之外不論有沒有通過，暫存的各段都會刪除，重來時從第 0 段送起。
   - put-csv：測試人員自己下載的分頁。合併的儲存格只有第一格有文字；看不出哪些列被隱藏，所以 hidden_known 是 false。
   - put-index：瀏覽器不能用時，人工輸入的分頁清單。
 同名的擷取檔會換成新的；沒有通過時，原本的不變。
 
-之後的程式只用 load_capture() 讀擷取檔。它重算一次雜湊，存檔以後被改過的不會拿來用。
+之後的程式只用 load_capture() 讀擷取檔。它重算一次雜湊與隱藏的列，存檔以後被改過的不會拿來用。
 
 最後一行輸出 {"ok": true, …}：reader-hash 附 sha256，三個 put 附 capture（擷取檔的路徑）。
 退出碼：0 成功；2 輸入不對，或沒有通過核對（沒有存任何東西）。
 """
 import argparse
 import csv
+import io
 import json
 import os
 import re
@@ -39,6 +41,7 @@ import common
 READER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sheet_reader.js")
 READER_FUNCTION = re.compile(r"^// BEGIN reader\n(.*)\n// END reader$", re.MULTILINE | re.DOTALL)
 DIGITS = re.compile("[0-9]+")
+BOOK_ID = re.compile("[A-Za-z0-9_-]+")
 # 讀取腳本輸出的兩種內容，各有哪些鍵。雜湊是照這個順序算的，順序不同就對不上
 PAYLOAD_KEYS = {
     "sheet": ("kind", "book_id", "gid", "complete", "rows", "nums"),
@@ -64,14 +67,23 @@ def payload_hash(capture):
     return common.sha256_text(common.canon({key: capture[key] for key in PAYLOAD_KEYS[capture["kind"]]}))
 
 
+def about_hidden_rows(payload, source):
+    """由列號與來源得知的隱藏列。網頁上每一列都有列號，中間（含最前面）缺的就是隱藏的；最後面隱藏的看不出來。"""
+    if payload["kind"] != "sheet":
+        return {}
+    nums = payload["nums"]
+    return {"hidden_rows": sorted(set(range(1, nums[-1])) - set(nums)), "hidden_known": source == "browser"}
+
+
 def load_capture(path):
     """讀擷取檔，回傳（內容, []）。沒有這個檔、讀不出來、存檔以後被改過，都回傳（None, [說明]）。"""
     try:
         capture = common.read_json(path)
-        unchanged = capture["sha256"] == payload_hash(capture)
+        hidden = {key: capture[key] for key in ("hidden_rows", "hidden_known") if capture["kind"] == "sheet"}
+        unchanged = capture["sha256"] == payload_hash(capture) and hidden == about_hidden_rows(capture, capture["source"])
     except FileNotFoundError:
         return None, [f"沒有 {path}，要先讀取那個分頁"]
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, LookupError, TypeError):
         return None, [f"{path} 讀不出來，或不是 sheet_capture.py 存的檔"]
     if not unchanged:
         return None, [f"{path} 存檔以後被改過，要重新讀取那個分頁"]
@@ -84,6 +96,10 @@ def is_filled(value):
 
 def is_gid(value):
     return isinstance(value, str) and DIGITS.fullmatch(value) is not None
+
+
+def is_book_id(value):
+    return isinstance(value, str) and BOOK_ID.fullmatch(value) is not None
 
 
 def is_row_of_text(row):
@@ -103,6 +119,8 @@ def sheet_problems(payload):
         yield "有的儲存格不是文字"
     elif not rows:
         yield "一列都沒有讀到"
+    elif not any(common.norm(cell) for row in rows for cell in row):
+        yield "每一格都是空白"
     if not isinstance(nums, list) or not all(type(n) is int and n > 0 for n in nums) or any(a >= b for a, b in zip(nums, nums[1:])):
         yield "列號要是由小到大、不重複的正整數"
     elif isinstance(rows, list) and len(rows) != len(nums):
@@ -120,13 +138,16 @@ def index_problems(payload):
     for number, tab in enumerate(tabs, 1):
         if not is_tab(tab):
             yield f"第 {number} 個分頁不對：要有名稱，gid 只能是數字"
+    gids = [tab["gid"] for tab in tabs if is_tab(tab)]
+    for gid in dict.fromkeys(gid for gid in gids if gids.count(gid) > 1):
+        yield f"有 {gids.count(gid)} 個分頁的 gid 都是 {gid}"
 
 
 def payload_problems(payload):
     """要存的內容有哪些地方不合規定。三種來源都要通過。"""
     if payload["complete"] is not True:
         return ["網頁沒有讀完整：可能沒有登入、沒有權限，或開錯頁面"]
-    problems = [] if is_filled(payload["book_id"]) else ["沒有試算表編號"]
+    problems = [] if is_book_id(payload["book_id"]) else ["試算表編號不對：只能有英文字母、數字、底線、連字號"]
     return problems + list(sheet_problems(payload) if payload["kind"] == "sheet" else index_problems(payload))
 
 
@@ -135,11 +156,8 @@ def save(a, payload, source):
     problems = payload_problems(payload)
     if problems:
         raise Refused(*problems)
-    capture = {**payload, "schema": 1, "source": source, "captured_at": common.now_ts(), "sha256": payload_hash(payload)}
-    if payload["kind"] == "sheet":
-        nums = payload["nums"]
-        capture["hidden_rows"] = sorted(set(range(nums[0], nums[-1])) - set(nums))
-        capture["hidden_known"] = source == "browser"
+    about = {"schema": 1, "source": source, "captured_at": common.now_ts(), "sha256": payload_hash(payload)}
+    capture = {**payload, **about, **about_hidden_rows(payload, source)}
     path = os.path.join(a.dir, a.name + ".json")
     common.write_json_atomic(path, capture)
     return {"capture": path.replace(os.sep, "/")}
@@ -160,9 +178,30 @@ def check_no_piece_missing(a):
         raise Refused(f"缺少第 {'、'.join(missing)} 段；其他段還留著，補送這幾段後再執行一次")
 
 
+def read_piece(path):
+    """暫存的一段；檔案壞了是 None。"""
+    try:
+        text = common.read_json(path)
+    except ValueError:
+        return None
+    return text if isinstance(text, str) else None
+
+
 def join_pieces(a):
     """把暫存的第 0 段到第 --pieces 減 1 段依序接起來。"""
-    return "".join(common.read_json(piece_path(a, i)) for i in range(a.pieces))
+    pieces = [read_piece(piece_path(a, i)) for i in range(a.pieces)]
+    broken = [str(i) for i, text in enumerate(pieces) if text is None]
+    if broken:
+        raise Refused(f"暫存的第 {'、'.join(broken)} 段壞了；其他段還留著，重送這幾段後再執行一次")
+    return "".join(pieces)
+
+
+def check_no_piece_left_out(text, a):
+    """內容跟雜湊不同、後面又還有暫存的段：是 --pieces 寫少了。內容對得上時，多的是上一次讀取留下的，不用管。"""
+    stored = sorted(int(name.removesuffix(".json")) for name in os.listdir(pieces_folder(a)) if DIGITS.fullmatch(name.removesuffix(".json")))
+    more = [str(i) for i in stored if i >= a.pieces]
+    if more and common.sha256_text(text) != a.sha256:
+        raise Refused(f"前 {a.pieces} 段接起來跟讀取腳本算的雜湊不同，另外還暫存了第 {'、'.join(more)} 段；--pieces 要寫全部的段數。各段都還留著")
 
 
 def read_exactly(path):
@@ -208,8 +247,11 @@ def do_piece(a):
 def do_put(a):
     if a.file is None:
         check_no_piece_missing(a)
+        text = join_pieces(a)
+        check_no_piece_left_out(text, a)
+    else:
+        text = read_exactly(a.file)
     try:
-        text = join_pieces(a) if a.file is None else read_exactly(a.file)
         check_hashes(text, a)
         return save(a, parse_payload(text), "browser")
     finally:
@@ -218,10 +260,13 @@ def do_put(a):
 
 def do_put_csv(a):
     with open(a.file, encoding="utf-8-sig", newline="") as f:
-        try:
-            rows = list(csv.reader(f, strict=True))
-        except csv.Error as e:
-            raise Refused(f"{a.file} 不是完整的 csv 檔（{e}），請重新下載")
+        text = f.read()
+    if text.lstrip().lower().startswith(("<!doctype html", "<html")):
+        raise Refused(f"{a.file} 是網頁，不是 csv 檔；可能下載時沒有登入，請重新下載")
+    try:
+        rows = list(csv.reader(io.StringIO(text, newline=""), strict=True))
+    except csv.Error as e:
+        raise Refused(f"{a.file} 不是完整的 csv 檔（{e}），請重新下載")
     return save(a, {"kind": "sheet", "book_id": a.book_id, "gid": a.gid, "complete": True, "rows": rows, "nums": list(range(1, len(rows) + 1))}, "csv")
 
 
@@ -244,6 +289,17 @@ def capture_name(name):
     return name
 
 
+def whole_number(least):
+    """--index 與 --pieces 的值：least 以上的整數。"""
+
+    def parse(text):
+        if not DIGITS.fullmatch(text) or int(text) < least:
+            raise argparse.ArgumentTypeError(f"要是 {least} 以上的整數")
+        return int(text)
+
+    return parse
+
+
 def build_parser():
     ap = common.ArgParser(description=__doc__.split("\n")[0])
     actions = ap.add_subparsers(dest="action", required=True)
@@ -256,7 +312,7 @@ def build_parser():
     p.set_defaults(do=do_reader_hash)
 
     p = actions.add_parser("piece", parents=[where], help="暫存瀏覽器取出的一段內容（從標準輸入）")
-    p.add_argument("--index", required=True, type=int, help="第幾段，從 0 起")
+    p.add_argument("--index", required=True, type=whole_number(0), help="第幾段，從 0 起")
     p.add_argument("--sha256", required=True, help="讀取腳本算的這一段的雜湊")
     p.set_defaults(do=do_piece)
 
@@ -264,7 +320,7 @@ def build_parser():
     p.add_argument("--sha256", required=True, help="讀取腳本算的全部內容的雜湊")
     p.add_argument("--reader-sha256", required=True, help="讀取腳本回報的 readerSha256")
     content = p.add_mutually_exclusive_group(required=True)
-    content.add_argument("--pieces", type=int, help="總共幾段；每一段都要先用 piece 暫存")
+    content.add_argument("--pieces", type=whole_number(1), help="總共幾段；每一段都要先用 piece 暫存")
     content.add_argument("--file", help="內容已經是一個檔案時，檔案的位置")
     p.set_defaults(do=do_put)
 

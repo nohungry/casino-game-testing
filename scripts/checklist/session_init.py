@@ -9,6 +9,7 @@
 
 做的事：
   1. 檢查設定檔（規則見 config.py）與表單連結；有問題就一次全部列出，不建立任何東西。
+     表單不能是全檢表公版那一本：結果會填進表單，公版是大家共用的。
   2. 建立 <root>/checklist-<年月日>-<時分>；已經有同名的資料夾時，名稱後面加 -2、-3…，不動原本的。
   3. 在裡面寫入 config.json（這次的有效設定）與 session.json（建立時間、測試種類、表單、設定檔的位置），
      並建立空的 lists/raw、evidence、audit。
@@ -63,7 +64,9 @@ def main(argv=None):
     effective, problems = config.load(a.env)
     book = config.sheet_link(a.book)
     if not book:
-        problems.append(f"--book：要填試算表的連結：{config.SHEET_FORM}")
+        problems.append(f"--book：要填試算表的連結，{config.WHICH_LINK}：{config.SHEET_FORM}")
+    elif effective and book["book_id"] == effective["template_book"]["id"]:
+        problems.append("--book：這是設定檔裡的全檢表公版，不是這間遊戲商的表單；結果會填進表單，請另外提供一本")
     if problems:
         return common.fail(problems)
 

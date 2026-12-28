@@ -58,6 +58,7 @@ class Config(unittest.TestCase):
         ("substring_only_latest", "dev-demo.example.com", "latest.example.com", "SITE_FRONT_HOST"),
         ("substring_only_backstage", "dev-demo-admin.example.com", "backstage-admin.example.com", "SITE_ADMIN_HOST"),
         ("marker_only_as_domain_ending", "dev-demo.example.com", "demo.example.test", "SITE_FRONT_HOST"),
+        ("marker_only_inside_an_encoded_name", "dev-demo.example.com", "xn--test-uz9hq79h.example.com", "SITE_FRONT_HOST"),
         ("port", "dev-demo.example.com", "dev-demo.example.com:8443", "SITE_FRONT_HOST"),
         ("scheme", "dev-demo.example.com", "https://dev-demo.example.com", "SITE_FRONT_HOST"),
         ("wildcard", "dev-demo.example.com", "*.dev.example.com", "SITE_FRONT_HOST"),
@@ -67,6 +68,7 @@ class Config(unittest.TestCase):
         ("types_none_while_cases_set", "TEMPLATE_CASES_TYPES=電子,小遊戲", "TEMPLATE_CASES_TYPES=none", "TEMPLATE_CASES_TYPES"),
         ("template_book_none", "TEMPLATE_BOOK=https://docs.google.com/spreadsheets/d/BOOKTMPL0001/edit?gid=1#gid=1", "TEMPLATE_BOOK=none",
          "TEMPLATE_BOOK"),
+        ("published_link", "BOOKTMPL0001/edit?gid=1#gid=1", "e/2PACX-abc/pubhtml?gid=1", "TEMPLATE_BOOK"),
         ("folder_is_a_sheet", "BUG_IMAGE_FOLDER=none", "BUG_IMAGE_FOLDER=https://docs.google.com/spreadsheets/d/BOOKBUGS0001/edit",
          "BUG_IMAGE_FOLDER"),
         ("account_with_a_space", "member01,agent01", "member 01,agent01", "TEST_ACCOUNTS"),
@@ -132,7 +134,7 @@ class Config(unittest.TestCase):
     def test_every_marker_is_accepted(self):
         import config
         for host in ("stage.example.com", "stg2.example.com", "demo-test.example.com", "uat-1.example.com", "a.qa.example.com",
-                     "dev10-b.example.com"):
+                     "dev10-b.example.com", "stage.xn--fiq228c.example.com"):
             with self.subTest(host):
                 self.assertEqual(config.load(write_env(self, self.with_value("SITE_FRONT_HOST", host)))[1], [])
 
@@ -153,6 +155,8 @@ class Config(unittest.TestCase):
             (book + "/edit", True, None),
             (book + "/edit#gid=42x", True, None),
             (book + "/edit#gid=42 註解", False, None),
+            ("https://docs.google.com/spreadsheets/u/1/d/BOOKPROV0001/edit#gid=7", True, ("BOOKPROV0001", "7")),
+            ("https://docs.google.com/spreadsheets/d/e/2PACX-abc/pubhtml?gid=1", False, None),
             ("https://docs.google.com/document/d/BOOKPROV0001/edit", False, None),
             ("https://docs.google.com.example.com/spreadsheets/d/BOOKPROV0001/edit", False, None),
         ):
@@ -206,6 +210,15 @@ class Config(unittest.TestCase):
         r = run("config.py", "--env", write_env(self, GOOD_ENV), "--out", out)
         self.assertEqual(load(out), last_json(r))
 
+    def test_out_must_not_replace_a_settings_file(self):
+        env = write_env(self, GOOD_ENV)
+        for name in (".env", ".ENV", ".env.other"):
+            with self.subTest(name):
+                out = os.path.join(os.path.dirname(env), name)
+                r = run("config.py", "--env", env, "--out", out)
+                self.assertEqual((r.returncode, "--out" in last_json(r)["problems"][0]), (2, True))
+        self.assertEqual((read_text(env), os.listdir(os.path.dirname(env))), (GOOD_ENV, [".env"]))
+
     def test_hash_covers_the_settings_and_not_itself(self):
         import config
         c = config.load(write_env(self, GOOD_ENV))[0]
@@ -244,6 +257,12 @@ class Session(unittest.TestCase):
         for env, book in ((GOOD_ENV.replace("示範站", ""), GOOD_BOOK), (GOOD_ENV, "not-a-link")):
             self.assertEqual(self.init(env, book, root).returncode, 2)
             self.assertEqual(os.listdir(root), [])
+
+    def test_the_template_workbook_is_not_a_providers_workbook(self):
+        root = self.root()
+        r = self.init(book="https://docs.google.com/spreadsheets/d/BOOKTMPL0001/edit", root=root)
+        self.assertEqual((r.returncode, os.listdir(root)), (2, []))
+        self.assertIn("公版", last_json(r)["problems"][0])
 
     def test_hosts_are_compared_with_the_config(self):
         s, _ = mk_session(self)

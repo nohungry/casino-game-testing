@@ -11,11 +11,12 @@
   - 檔名只能是 .env 或 .env.<名稱>，不接受 .env.example。
   - 一行一個 KEY=value，值是第一個 = 之後到行尾的全部內容；整行以 # 開頭才是註解，值的後面不能加註解（試算表連結本身有 #）。
   - REQUIRED_KEYS 的每個鍵都要填，而且只寫一次；沒有就填 none。缺鍵與空白都是錯誤，這樣分得出「刻意不填」與「忘了填」。
-  - 前台、後台主機名必須帶測試環境標記，不會把正式站當成測試站。網域的結尾（例如 .dev、.qa）不算標記。
+  - 前台、後台主機名必須帶測試環境標記，不會把正式站當成測試站。網域的結尾（例如 .dev、.qa）不算標記，
+    xn-- 開頭的那一段（中文網域的編碼）裡剛好有的字也不算。
   - 其他內容忽略，不印出。填錯的值也不印在訊息裡（可能誤貼了密碼），只說哪個鍵、要怎麼填。
   - 所有問題一次列出。
 
-最後一行輸出有效設定（JSON，含 "ok": true）；--out 把同一份內容另外寫成檔案。
+最後一行輸出有效設定（JSON，含 "ok": true）；--out 把同一份內容另外寫成檔案，檔名不能是 .env 開頭，以免蓋掉設定檔。
 退出碼：0 成功；2 設定檔有問題（沒有寫入任何東西）。
 """
 import os
@@ -33,13 +34,15 @@ ENV_NAME = re.compile(r"\.env(\..+)?")
 HOST = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+")
 TEST_MARKER = re.compile(r"(dev|stage|stg|test|uat|qa)\d*")
 SHEETS = "https://docs.google.com/spreadsheets/d/"
-SHEET_LINK = re.compile(re.escape(SHEETS) + r"([A-Za-z0-9_-]+)/(\S*)")
+# u/<數字>/ 是同時登入幾個 Google 帳號時的寫法。d/e/… 是「發布到網路」的連結，裡面不是試算表編號
+SHEET_LINK = re.compile(r"https://docs\.google\.com/spreadsheets/(?:u/[0-9]+/)?d/(?!e/)([A-Za-z0-9_-]+)/(\S*)")
 GID = re.compile(r"(?<=[?&#])gid=([0-9]+)(?=[&#]|$)")
 DRIVE = "https://drive.google.com/drive/"
 FOLDER_LINK = re.compile(re.escape(DRIVE) + r"(?:u/[0-9]+/)?folders/([A-Za-z0-9_-]+)(?:\?\S*)?")
 ACCOUNT = re.compile(r"[A-Za-z0-9_.-]+")
 
 SHEET_FORM = SHEETS + "<編號>/edit"  # 印在說明裡的連結樣子
+WHICH_LINK = "用編輯頁面網址列上的，不是「發布到網路」的"
 OTHER_COMMAND = "模擬正式環境請用 /test-game-brand run"
 
 
@@ -58,12 +61,17 @@ def parse_text(text):
     return text
 
 
+def has_test_marker(host):
+    """最後一段不看：.dev、.qa 這些網域結尾任何網站都能申請，不代表是測試站。"""
+    labels = [label for label in host.split(".")[:-1] if not label.startswith("xn--")]
+    return any(TEST_MARKER.fullmatch(part) for label in labels for part in label.split("-"))
+
+
 def parse_host(text):
     host = text.lower()
     if not HOST.fullmatch(host):
         raise ValueError(f"只填完整的主機名，不含 https://、通訊埠、路徑、萬用字元；{OTHER_COMMAND}")
-    # 最後一段是網域的結尾：.dev、.qa 這些結尾任何網站都能申請，不代表是測試站
-    if not any(TEST_MARKER.fullmatch(part) for part in re.split("[.-]", host.rpartition(".")[0])):
+    if not has_test_marker(host):
         raise ValueError("主機名以「.」或「-」分開後，除了最後的網域結尾，要有一段是測試環境標記（dev、stage、stg、test、uat、qa，後面可接數字）；"
                          + OTHER_COMMAND)
     return host
@@ -72,14 +80,14 @@ def parse_host(text):
 def parse_book(text):
     link = sheet_link(text)
     if not link:
-        raise ValueError(f"要填整本試算表的連結：{SHEET_FORM}")
+        raise ValueError(f"要填整本試算表的連結，{WHICH_LINK}：{SHEET_FORM}")
     return {"id": link["book_id"]}
 
 
 def parse_tab(text):
     link = sheet_link(text, need_gid=True)
     if not link:
-        raise ValueError(f"要填那一個分頁的連結，網址裡要有 gid：{SHEET_FORM}#gid=<數字>；沒有就填 none")
+        raise ValueError(f"要填那一個分頁的連結，網址裡要有 gid，{WHICH_LINK}：{SHEET_FORM}#gid=<數字>；沒有就填 none")
     return link
 
 
@@ -214,6 +222,8 @@ def main(argv=None):
     ap.add_argument("--env", required=True, help="設定檔的位置，檔名是 .env 或 .env.<名稱>")
     ap.add_argument("--out", default=None, help="把有效設定另外寫成這個 JSON 檔")
     a = ap.parse_args(argv)
+    if a.out and os.path.basename(a.out).lower().startswith(".env"):
+        return common.fail([f"--out：{a.out} 是設定檔用的檔名，請換一個，以免蓋掉設定檔"])
     config, problems = load(a.env)
     if problems:
         return common.fail(problems)

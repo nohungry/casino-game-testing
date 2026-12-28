@@ -41,8 +41,10 @@ class Capture(unittest.TestCase):
         self.assertEqual((c["rows"], c["book_id"], c["gid"], c["source"], c["hidden_known"]), (ODD, "BOOKPROV0001", "77", "browser", True))
 
     def test_hidden_rows_from_row_numbers(self):
-        self.put(sheet_payload([["a"], ["b"], ["c"]], [1, 2, 5]))
-        self.assertEqual(load(self.d, "k.json")["hidden_rows"], [3, 4])
+        for nums, hidden in (([1, 2, 5], [3, 4]), ([2, 3, 5], [1, 4]), ([1, 2, 3], [])):
+            with self.subTest(nums):
+                self.put(sheet_payload([["a"], ["b"], ["c"]], nums))
+                self.assertEqual(load(self.d, "k.json")["hidden_rows"], hidden)
 
     def test_twelve_pieces_in_any_order_with_trailing_line_breaks(self):
         t = sheet_payload(ODD + [["a b", " c "]] * 6)
@@ -91,6 +93,10 @@ class Capture(unittest.TestCase):
             ("index_without_tabs", dict(text=index_payload("表單", []))),
             ("tab_without_gid", dict(text=index_payload("表單", [{"name": "電子", "gid": ""}]))),
             ("index_without_title", dict(text=index_payload("", [{"name": "電子", "gid": "1"}]))),
+            ("no_rows", dict(text=sheet_payload([]))),
+            ("row_number_zero", dict(text=sheet_payload([["a"], ["b"]], [0, 1]))),
+            ("tab_without_name", dict(text=index_payload("表單", [{"name": "", "gid": "1"}]))),
+            ("gid_not_digits", dict(text=index_payload("表單", [{"name": "電子", "gid": "1a"}]))),
         ):
             with self.subTest(name):
                 self.assertEqual(self.put(**kw).returncode, 2)
@@ -135,6 +141,7 @@ class Capture(unittest.TestCase):
             ("incomplete_page", dict(text=sheet_payload([], complete=False)), "沒有讀完整"),
             ("complete_is_a_text", dict(text=sheet_payload(ODD, complete="true")), "沒有讀完整"),
             ("no_rows", dict(text=sheet_payload([])), "一列都沒有"),
+            ("no_text_in_any_cell", dict(text=sheet_payload([["", " "], ["\u200b"]])), "每一格都是空白"),
             ("cell_not_text", dict(text=sheet_payload([["a", 1]])), "不是文字"),
             ("row_not_a_list", dict(text=sheet_payload(["ab"])), "不是文字"),
             ("row_number_twice", dict(text=sheet_payload([["a"], ["b"]], [2, 2])), "列號"),
@@ -143,6 +150,8 @@ class Capture(unittest.TestCase):
             ("lengths_differ", dict(text=sheet_payload([["a"], ["b"]], [1])), "2 列內容、1 個列號"),
             ("gid_not_text", dict(text=sheet_payload(ODD, gid=77)), "gid"),
             ("book_id_empty", dict(text=sheet_payload(ODD, book_id="")), "試算表編號"),
+            ("book_id_is_a_whole_link", dict(text=sheet_payload(ODD, book_id=GOOD_BOOK)), "試算表編號"),
+            ("two_tabs_with_one_gid", dict(text=index_payload("表單", [tab, {"name": "測試案例", "gid": "11"}])), "gid 都是 11"),
             ("index_without_title", dict(text=index_payload("", [tab])), "試算表的名稱"),
             ("index_without_tabs", dict(text=index_payload("表單", [])), "一個分頁都沒有"),
             ("tab_without_gid", dict(text=index_payload("表單", [tab, {"name": "真人", "gid": ""}])), "第 2 個分頁"),
@@ -181,6 +190,41 @@ class Capture(unittest.TestCase):
                 self.assertEqual(self.put(t, pieces=[(0, t[:50]), (1, t[50:])], **kw).returncode, rc)
                 self.assertEqual(os.listdir(os.path.join(self.d, ".pieces")), ["other"])
 
+    def pieces_kept(self):
+        folder = os.path.join(self.d, ".pieces", "k")
+        return sorted(os.listdir(folder)) if os.path.isdir(folder) else []
+
+    def test_wrong_number_of_pieces_deletes_nothing(self):
+        t = sheet_payload(ODD)
+        for i, c in enumerate((t[:20], t[20:40], t[40:])):
+            self.assertEqual(self.piece(i, c), 0)
+        for count, why in ((2, "第 2 段"), (0, "--pieces"), (-1, "--pieces"), (4, "第 3 段")):
+            with self.subTest(count):
+                self.assertIn(why, self.refused(self.put(t, pieces=[], count=count))[0])
+                self.assertEqual(self.pieces_kept(), ["0.json", "1.json", "2.json"])
+        self.assertEqual(self.put(t, pieces=[], count=3).returncode, 0)
+
+    def test_pieces_left_by_an_earlier_longer_read_do_not_matter(self):
+        for i in range(4):
+            self.piece(i, "舊的")
+        t = sheet_payload(ODD)
+        self.assertEqual(self.put(t, pieces=[(0, t[:50]), (1, t[50:])]).returncode, 0)
+        self.assertEqual((load(self.d, "k.json")["rows"], self.pieces_kept()), (ODD, []))
+
+    def test_piece_number_must_not_be_negative(self):
+        self.assertEqual((self.piece(-1, "x"), self.pieces_kept()), (2, []))
+
+    def test_damaged_piece_is_named_and_the_others_are_kept(self):
+        t = sheet_payload(ODD)
+        for i, c in enumerate((t[:20], t[20:40], t[40:])):
+            self.piece(i, c)
+        for name, text in (("cut", '"ab'), ("not_a_text", "12")):
+            with self.subTest(name):
+                write_text(os.path.join(self.d, ".pieces", "k", "1.json"), text)
+                self.assertIn("第 1 段", self.refused(self.put(t, pieces=[], count=3))[0])
+        self.assertEqual(self.piece(1, t[20:40]), 0)
+        self.assertEqual(self.put(t, pieces=[], count=3).returncode, 0)
+
     def test_refused_put_keeps_the_earlier_capture(self):
         path = put_capture(self, self.d, "k", ODD)
         before = load(path)
@@ -191,7 +235,7 @@ class Capture(unittest.TestCase):
         tabs = [{"name": "電子", "gid": "21"}]
         for path, payload, extra in (
             (put_capture(self, self.d, "s", [["a"], ["b"]], [2, 4], gid="7"), sheet_payload([["a"], ["b"]], [2, 4], gid="7"),
-             {"hidden_rows": [3], "hidden_known": True}),
+             {"hidden_rows": [1, 3], "hidden_known": True}),
             (put_index(self, self.d, "i", "BOOKTMPL0001", "公版", tabs), index_payload("公版", tabs, book_id="BOOKTMPL0001"), {}),
         ):
             with self.subTest(os.path.basename(path)):
@@ -231,7 +275,9 @@ class Capture(unittest.TestCase):
     def test_csv_red_samples(self):
         good = '項目,說明\r\n甲,"第一行\n第二行"\r\n'.encode("utf-8")
         for name, data, gid, why in (("not_utf8", "項目,說明\r\n".encode("cp950"), "11", "UTF-8"), ("cut_inside_quotes", good[:-6], "11", "csv"),
-                                     ("empty", b"", "11", "一列都沒有"), ("gid_is_not_a_number", good, "11x", "gid")):
+                                     ("empty", b"", "11", "一列都沒有"), ("gid_is_not_a_number", good, "11x", "gid"),
+                                     ("only_blank_lines", b"\r\n,\r\n", "11", "每一格都是空白"),
+                                     ("login_page", b"<!DOCTYPE html>\n<html><body>Sign in</body></html>", "11", "網頁")):
             with self.subTest(name):
                 self.assertIn(why, self.refused(self.put_csv(data, gid))[0])
                 self.assertFalse(os.path.exists(os.path.join(self.d, "c.json")))
@@ -265,13 +311,17 @@ class Capture(unittest.TestCase):
             ("row_numbers", sheet, {"nums": [1, 2, 3, 5]}, "被改過"),
             ("another_tab", sheet, {"gid": "99"}, "被改過"),
             ("another_book", index, {"book_id": "BOOKOTHER001"}, "被改過"),
+            ("hidden_rows", sheet, {"hidden_rows": [9]}, "被改過"),
+            ("hidden_rows_of_a_csv", os.path.join(self.d, "c.json"), {"hidden_known": True}, "被改過"),
             ("tab_name", index, {"tabs": [{"name": "真人", "gid": "11"}]}, "被改過"),
             ("other_kind", sheet, {"kind": "index"}, "讀不出來"),
             ("unknown_kind", sheet, {"kind": ["sheet"]}, "讀不出來"),
         ):
             with self.subTest(name):
                 self.write_and_refuse(json.dumps({**load(path), **change}, ensure_ascii=False), why)
-        for name, text in (("not_json", '{"kind":'), ("not_an_object", "[]"), ("half_an_emoji", json.dumps({**load(index), "title": "\ud83d"}))):
+        without = lambda key: json.dumps({k: v for k, v in load(sheet).items() if k != key}, ensure_ascii=False)
+        for name, text in (("not_json", '{"kind":'), ("not_an_object", "[]"), ("half_an_emoji", json.dumps({**load(index), "title": "\ud83d"})),
+                           ("no_hidden_rows", without("hidden_rows")), ("no_source", without("source"))):
             with self.subTest(name):
                 self.write_and_refuse(text, "讀不出來")
         self.assertIn("missing.json", sheet_capture.load_capture(os.path.join(self.d, "missing.json"))[1][0])
@@ -419,18 +469,50 @@ class ReaderJs(unittest.TestCase):
         self.assertEqual(("".join(p["text"] for p in r["parts"]), r["sha256"]), (sheet_payload(rows), sha256(sheet_payload(rows))))
         self.assertEqual(load(put_capture(self, temp_dir(self), "k", rows))["rows"], rows)
 
-    def test_index_names_titles_and_items_without_a_gid(self):
-        index = {"kind": "index", "book_id": "BOOKPROV0001"}
-        html = ("<title>A - Google B &lt;C&gt; - Google Sheets</title><script>"
+    OF_INDEX = {"kind": "index", "book_id": "BOOKPROV0001"}
+
+    def test_index_names_and_titles(self):
+        html = ("<html><title>A - Google B &lt;C&gt; - Google Sheets</title><script>"
                 r"""items.push({name: "\\n \/ \' \" \n \t \x41\u4e2d", pageUrl: "x", gid: "0"});"""
-                r"""items.push({name: "gid: \"5\"", pageUrl: "gid\x3d6", gid: "7"});"""
-                r"""items.push({name: "沒有編號", pageUrl: "x"});items.push({name: "下一個", gid: "8"});</script>""")
-        self.assertEqual(self.payload(index, html), index_payload("A - Google B <C>", [
-            {"name": "\\n / ' \" \n \t A中", "gid": "0"}, {"name": 'gid: "5"', "gid": "7"}, {"name": "下一個", "gid": "8"}]))
-        self.assertIs(self.pack(index, html[html.index("<script>"):])["complete"], False)
+                r"""items.push({name: "gid: \"5\"", pageUrl: "gid\x3d6", gid: "7"});</script></html>""")
+        self.assertEqual(self.payload(self.OF_INDEX, html), index_payload("A - Google B <C>", [
+            {"name": "\\n / ' \" \n \t A中", "gid": "0"}, {"name": 'gid: "5"', "gid": "7"}]))
+        self.assertIs(self.pack(self.OF_INDEX, html.replace("title>", "p>"))["complete"], False)
+
+    def test_index_with_a_tab_that_cannot_be_read_is_incomplete(self):
+        entry = lambda gid: f'items.push({{name: "分頁", pageUrl: "x"{gid}}});'
+        page = lambda *entries: f"<html><title>表單 - Google Sheets</title><script>{''.join(entries)}</script></html>"
+        good, last = entry(', gid: "11"'), entry(', gid: "14"')
+        self.assertIs(self.pack(self.OF_INDEX, page(good, last))["complete"], True)
+        for name, html in (
+            ("no_gid", page(good, entry(""), last)),
+            ("gid_without_quotes", page(entry(", gid: 11"), last)),
+            ("gid_in_single_quotes", page(good, entry(", gid: '12'"))),
+            ("name_in_single_quotes", page(good, "items.push({name: '分頁', gid: \"12\"});")),
+            ("cut_after_the_first_tab", page(good, last).split(last)[0]),
+            ("cut_inside_the_second_tab", page(good, last)[:page(good, last).index(last) + 20]),
+        ):
+            with self.subTest(name):
+                self.assertIs(self.pack(self.OF_INDEX, html)["complete"], False)
+
+    def test_failed_answer_is_incomplete_whatever_it_contains(self):
+        body = ("globalThis.fetch=async u=>({status:Number(a[0]),ok:a[0]==='200',text:async()=>a[1]});"
+                "const r=await f(a[2],'BOOKPROV0001','77');return [r.status,r.complete]")
+        for op, html in (("sheet", self.SHEET), ("index", self.INDEX)):
+            for status, complete in (("200", True), ("500", False)):
+                with self.subTest(op, status=status):
+                    self.assertEqual(self.js(body, status, html, op), [int(status), complete])
+
+    def test_failed_read_does_not_leave_the_tab_read_before(self):
+        body = ("globalThis.fetch=async()=>({status:200,ok:true,text:async()=>a[0]});await f('sheet','BOOKPROV0001','1');"
+                "globalThis.fetch=async()=>{throw new Error('斷線')};const errors=[];"
+                "for(const call of [()=>f('sheet','BOOKPROV0001','2'),()=>f('parts',0,1)])await call().catch(e=>errors.push(e.message));return errors")
+        dropped, nothing_read = self.js(body, self.SHEET)
+        self.assertEqual(dropped, "斷線")
+        self.assertIn("還沒有讀過", nothing_read)
 
     def test_what_is_fetched(self):
-        body = ("const urls=[];globalThis.fetch=async u=>{urls.push(u);return {status:Number(a[0]),text:async()=>a[1]}};"
+        body = ("const urls=[];globalThis.fetch=async u=>{urls.push(u);return {status:Number(a[0]),ok:a[0]==='200',text:async()=>a[1]}};"
                 "const r=await f(a[2],'BOOKPROV0001','77');return {...r,urls,parts:await f('parts',0,r.count)}")
         page = "/spreadsheets/d/BOOKPROV0001/htmlview"
         for op, html, url, meta in (("sheet", self.SHEET, page + "/sheet?headers=true&gid=77", {**self.META, "gid": "77"}),

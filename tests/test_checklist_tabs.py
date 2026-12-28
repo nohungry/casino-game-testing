@@ -74,35 +74,49 @@ class Tabs(unittest.TestCase):
         for name, providers, tab, owner in (
             ("case_of_letters_is_ignored", ["QX:電子"], "測試案例-qx", "QX"),
             ("plain_tab_and_one_provider_with_cases", ["甲:電子", "丙:真人"], "測試案例", "甲"),
+            ("full_width_hyphen", ["甲:電子"], "測試案例－甲", "甲"),
+            ("underscore", ["Zed 9:電子"], "測試案例_zed9", "Zed 9"),
         ):
             with self.subTest(name):
                 self.assertEqual(
                     last_json(self.go(providers, [{"name": tab, "gid": "15"}]))["cases"], {owner: {"use": "book", "book": {"name": tab, "gid": "15"}}}
                 )
 
+    def test_tab_names_with_spaces_and_invisible_characters(self):
+        names = (" 電子\u200b ", "測試案例\u200b 甲", " 下注記錄", "Bug  List")
+        j = last_json(self.go(["甲:電子"], [{"name": name, "gid": str(n)} for n, name in enumerate(names, 11)]))
+        self.assertEqual((j["to_create"], [c["gid"] for c in j["to_capture"]], j["bet_record"]["book"]["gid"]), ([], ["11", "12"], "13"))
+
+    def refused(self, r):
+        """必須擋下，而且沒有寫入 tabs.json；回傳各條說明接起來的文字。"""
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(r.args[r.args.index("--session") + 1], "lists", "tabs.json")))
+        return " ".join(last_json(r)["problems"])
+
     def test_red_samples(self):
-        for name, providers, book in (
-            ("type_nowhere", ["甲:彩票"], ONE_TAB),
-            ("not_a_type", ["甲:賽馬"], ONE_TAB),
-            ("same_provider_twice", ["甲:電子", "甲:真人"], ONE_TAB),
-            ("no_type", ["甲"], ONE_TAB),
-            ("empty_name", [":電子"], ONE_TAB),
-            ("same_safe_name", ["甲/乙:電子", "甲:乙:電子"], ONE_TAB),
-            ("two_tabs_for_one_type", ["甲:電子"], [{"name": "電子", "gid": "11"}, {"name": "電子遊戲", "gid": "19"}]),
-            ("plain_case_tab_two_providers", ["甲:電子", "乙:小遊戲"], [{"name": "測試案例", "gid": "15"}]),
-            (
-                "plain_case_tab_beside_a_named_one",
-                ["甲:電子", "乙:小遊戲"],
-                [{"name": "測試案例-甲", "gid": "15"}, {"name": "測試案例", "gid": "16"}],
-            ),
-            ("two_case_tabs_one_provider", ["甲:電子"], [{"name": "測試案例-甲", "gid": "15"}, {"name": "測試案例（甲）", "gid": "16"}]),
+        plain = [{"name": "測試案例", "gid": "15"}]
+        for name, providers, book, why in (
+            ("type_nowhere", ["甲:彩票"], ONE_TAB, "都沒有「彩票」"),
+            ("not_a_type", ["甲:賽馬"], ONE_TAB, "沒有「賽馬」這個類型"),
+            ("same_provider_twice", ["甲:電子", "甲:真人"], ONE_TAB, "不只一次"),
+            ("no_type", ["甲"], ONE_TAB, "要寫成"),
+            ("empty_name", [":電子"], ONE_TAB, "要寫成"),
+            ("same_safe_name", ["甲/乙:電子", "甲:乙:電子"], ONE_TAB, "「甲/乙」與「甲:乙」"),
+            ("names_differ_only_in_letter_case", ["QX:電子", "qx:小遊戲"], ONE_TAB, "「QX」與「qx」"),
+            ("names_differ_only_in_a_separator", ["Zed 9:電子", "Zed-9:小遊戲"], ONE_TAB, "「Zed 9」與「Zed-9」"),
+            ("two_tabs_for_one_type", ["甲:電子"], [{"name": "電子", "gid": "11"}, {"name": "電子遊戲", "gid": "19"}], "2 個「電子」"),
+            ("plain_case_tab_two_providers", ["甲:電子", "乙:小遊戲"], plain, "看不出分頁"),
+            ("plain_case_tab_and_nobody_uses_the_template", ["甲:真人", "丙:真人"], plain, "看不出分頁"),
+            ("plain_case_tab_beside_a_named_one", ["甲:電子", "乙:小遊戲"], [{"name": "測試案例-甲", "gid": "16"}, *plain], "看不出分頁"),
+            ("two_case_tabs_one_provider", ["甲:電子"], [{"name": "測試案例-甲", "gid": "15"}, {"name": "測試案例（甲）", "gid": "16"}],
+             "兩個 test case 分頁"),
         ):
             with self.subTest(name):
-                self.assertEqual(self.go(providers, book).returncode, 2)
+                self.assertIn(why, self.refused(self.go(providers, book)))
 
     def test_index_of_another_workbook_is_refused(self):
-        self.assertEqual(self.go(["甲:電子"], ONE_TAB, book_id="BOOKOTHER001").returncode, 2)
-        self.assertEqual(self.go(["甲:電子"], ONE_TAB, template_id="BOOKOTHER001").returncode, 2)
+        self.assertIn("index-book", self.refused(self.go(["甲:電子"], ONE_TAB, book_id="BOOKOTHER001")))
+        self.assertIn("index-template", self.refused(self.go(["甲:電子"], ONE_TAB, template_id="BOOKOTHER001")))
 
 
 if __name__ == "__main__":

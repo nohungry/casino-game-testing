@@ -14,6 +14,7 @@
     對不上這次任何一間遊戲商的，列在 unmatched_case_tabs，不使用。
   - 只寫「測試案例」、沒有遊戲商名稱的分頁：這次只有一間遊戲商會用到 test case 時就是它的；看不出是誰的就停下。
   - 哪些類型有 case 公版，由設定檔的 TEMPLATE_CASES_TYPES 決定。
+  - 兩間遊戲商的名稱只差大小寫、空格或括號等符號時，分不出檔案與分頁是哪一間的，要分開測。
 
 結果寫進 lists/tabs.json：to_capture 是接下來要讀的分頁，to_compare 是表單與公版都有、要拿來比對差異的公版分頁，
 to_create 是表單缺少的分頁（這一版只列出，不寫入表單）。
@@ -37,19 +38,31 @@ class Refused(Exception):
     """分頁對不起來，不能繼續。參數是給使用者看的說明，一個參數一條。"""
 
 
+def tab_label(text):
+    """分頁名稱去掉「測試案例」之後，或遊戲商名稱，去掉空格與括號等分隔符號的樣子，用來互相比對。"""
+    return LABEL_SEPARATORS.sub("", common.norm(text)).lower()
+
+
+def hard_to_tell_apart(one, other):
+    """兩個名稱的檔名會相同（Windows 的檔名不分大小寫），或同一個分頁名稱兩間都對得上。"""
+    same_file = common.safe_name(one).lower() == common.safe_name(other).lower()
+    return same_file or tab_label(one) == tab_label(other) != ""
+
+
 def parse_providers(values):
     """--provider 的值變成 [{"name", "type"}…]；不合規定的一次全部列出。"""
     providers, problems = [], []
     for value in values:
-        name, separator, type_name = (part.strip() for part in value.rpartition(":"))
+        name, separator, type_name = (common.norm(part) for part in value.rpartition(":"))
+        alike = next((p["name"] for p in providers if hard_to_tell_apart(p["name"], name)), None)
         if not separator or not name:
             problems.append(f"--provider 要寫成 <遊戲商>:<類型>：{value}")
         elif type_name not in common.TYPES:
             problems.append(f"沒有「{type_name}」這個類型，只能是：{'、'.join(common.TYPES)}")
         elif any(p["name"] == name for p in providers):
             problems.append(f"遊戲商「{name}」寫了不只一次")
-        elif any(common.safe_name(p["name"]) == common.safe_name(name) for p in providers):
-            problems.append(f"遊戲商「{name}」跟另一間的檔名會相同（檔名不能用的符號會換成 _），請分開測")
+        elif alike:
+            problems.append(f"遊戲商「{alike}」與「{name}」的名稱太接近，分不出檔案與分頁是哪一間的，請分開測")
         else:
             providers.append({"name": name, "type": type_name})
     if problems:
@@ -101,11 +114,6 @@ def choose_checklists(types, book_tabs, template_tabs):
             raise Refused(f"表單與公版都沒有「{type_name}」的全檢表分頁")
         chosen[type_name] = {"use": "book" if book else "template", "book": book, "template": template}
     return chosen
-
-
-def tab_label(text):
-    """分頁名稱去掉「測試案例」之後，或遊戲商名稱，去掉空格與括號等分隔符號的樣子，用來互相比對。"""
-    return LABEL_SEPARATORS.sub("", common.norm(text)).lower()
 
 
 def owner_of_plain_tab(providers, owners, case_types):
