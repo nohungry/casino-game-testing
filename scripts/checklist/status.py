@@ -19,7 +19,7 @@
   - incomplete：其餘。計畫在確認後被改過、紀錄有讀不出來的行，也是這一種。
 
 最後一行輸出 {"ok", "providers": {遊戲商: {"completion", "counts"}}}，或 {"ok", "sessions": […]}。
-退出碼：0 成功；2 檔案讀不到。
+退出碼：0 成功；2 檔案讀不到或寫不進去。
 """
 import os
 import sys
@@ -306,9 +306,12 @@ def main(argv=None):
         return common.EXIT_OK
     try:
         status = build(a.session)
-        common.write_json_atomic(os.path.join(a.session, OUTPUT), status)
     except UNREADABLE as e:
         return common.fail([f"--session：讀不到 {a.session} 裡需要的檔案（{type(e).__name__}：{e}）"])
+    try:
+        common.write_json_atomic(os.path.join(a.session, OUTPUT), status)
+    except OSError as e:
+        return common.fail([common.cannot_write(e)])
     providers = {name: {"completion": found["completion"], "counts": found["counts"]} for name, found in status["providers"].items()}
     common.emit({"ok": True, "providers": providers})
     return common.EXIT_OK

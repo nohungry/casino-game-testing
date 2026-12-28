@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """流程文件、規則文件與公開 repo 的檢查。
 
-資料全部是編造的；程式一律用命令列執行，只有純函式直接呼叫。
+資料全部是編造的；要驗證的那一次用命令列執行，準備樣本的在同一個行程裡執行，純函式直接呼叫。
 """
 
 import os, sys
@@ -57,6 +57,19 @@ class Docs(unittest.TestCase):
         lobby, row_example = (json.loads(block) for block in re.findall(r"```json\n(.*?)```", self.read(*self.SKILL), re.DOTALL))
         self.assertEqual((set(lobby), plan_validate.is_games(lobby["games"])), ({"provider", "games", "captured_at"}, True))
         self.assertEqual((set(row_example), has_shape(row_example, checks_append.ROW_SHAPE)), (set(checks_append.ROW_SHAPE), True))
+
+    def test_characters_replaced_in_file_names_are_the_ones_the_programs_replace(self):
+        import common
+
+        shown = re.search(r"遊戲商名稱裡有 `([^`]+)` 時，檔名裡的那個字一律換成 `_`", self.read(*self.SKILL))[1].split(" ")
+        self.assertEqual(sorted(shown), sorted(chr(code) for code in range(32, 127) if chr(code) != "_" and common.safe_name(chr(code)) == "_"))
+
+    def test_files_the_ai_writes_are_said_in_both_documents(self):
+        skill = next(line for line in self.read(*self.SKILL).splitlines() if "由 AI 寫" in line)
+        table = [line for line in self.read("docs", "checklist-run.md").splitlines() if line.startswith("|") and "由 AI 寫" in line]
+        names = ("plan.json", "row.json", "readings.json", "evidence/")
+        self.assertEqual([name for name in names if name not in skill or not any(name in line for line in table)], [])
+        self.assertEqual(len(table), len(names) + 1)  # evidence/ 有兩列：截圖、大廳遊戲清單
 
     def test_skill_says_what_it_does_not_do_yet(self):
         for word in ("不下注", "不改後台", "不寫入表單", "{遊戲商}", "--env", "--list"):
@@ -190,16 +203,43 @@ class SecretScanWordList(unittest.TestCase):
         "plain": b"QX\n# note\n\nZed9\n",
     }
 
-    def scan(self, words, text):
-        """一個新的 repo，暫存了一個檔案，掃描的退出碼。"""
+    @staticmethod
+    def git(repo, *args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=repo, check=True, capture_output=True)
+
+    @staticmethod
+    def run_scan(repo):
+        """（退出碼, 這一次有沒有掃全部追蹤的檔案）"""
+        r = subprocess.run([repository_bash(), "scripts/secret-scan.sh"], cwd=repo, capture_output=True)
+        return r.returncode, "全庫體檢" in r.stdout.decode("utf-8")
+
+    def repo(self, words, text):
+        """一個新的 repo，暫存了一個檔案。"""
         repo = temp_dir(self)
         os.makedirs(os.path.join(repo, "scripts"))
         shutil.copy(os.path.join(ROOT, "scripts", "secret-scan.sh"), os.path.join(repo, "scripts"))
         write_bytes(os.path.join(repo, "scripts", "secret-scan.local-patterns"), words)
         write_text(os.path.join(repo, "note.md"), text)
-        for command in (["git", "init", "-q"], ["git", "add", "note.md"]):
-            subprocess.run(command, cwd=repo, check=True, capture_output=True)
-        return subprocess.run([repository_bash(), "scripts/secret-scan.sh"], cwd=repo, capture_output=True).returncode
+        self.git(repo, "init", "-q")
+        self.git(repo, "add", "note.md")
+        return repo
+
+    def scan(self, words, text):
+        return self.run_scan(self.repo(words, text))[0]
+
+    def test_a_changed_rule_checks_every_tracked_file_again(self):
+        """掃描的寫法改過，以前掃過的檔案要用新的寫法再掃一次；沒改就只掃這次要提交的。"""
+        repo = self.repo(self.LISTS["plain"], "沒有名稱\n")
+        self.assertEqual(self.run_scan(repo), (0, True))
+        self.assertEqual(self.run_scan(repo), (0, False))
+        write_text(os.path.join(repo, "old.md"), "前台 QX 的入口\n")
+        self.git(repo, "add", "old.md")
+        self.git(repo, "commit", "-q", "--no-verify", "-m", "舊的寫法沒有掃到")
+        write_text(os.path.join(repo, "note.md"), "還是沒有名稱\n")
+        self.git(repo, "add", "note.md")
+        self.assertEqual(self.run_scan(repo), (0, False))
+        append_text(os.path.join(repo, "scripts", "secret-scan.sh"), "\n# 寫法改過\n")
+        self.assertEqual(self.run_scan(repo), (1, True))
 
     def test_every_word_is_found_however_the_list_was_saved(self):
         for name, words in self.LISTS.items():

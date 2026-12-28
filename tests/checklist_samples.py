@@ -592,8 +592,11 @@ def fill_all(tc, session, skip=(), providers=None):
 # ---- 複查 ----
 
 
-def review_all(tc, session, real=None, planted="cannot_judge"):
-    """把要複查的都複查完，回傳複查了幾包。real＝真的項目一律判讀成什麼（沒給就跟原結果相同）；planted＝混入的樣本判讀成什麼。"""
+def review_all(tc, session, real=None, planted="cannot_judge", seen="看到…", reason=""):
+    """把要複查的都複查完，回傳複查了幾包。
+
+    real＝真的項目一律判讀成什麼（沒給就跟原結果相同）；planted＝混入的樣本判讀成什麼；seen、reason＝代理寫的看到什麼與理由。
+    """
     count = 0
     while True:
         prepared = last_json(call("audit.py", "prepare", "--session", session))
@@ -606,7 +609,7 @@ def review_all(tc, session, real=None, planted="cannot_judge"):
         for entry in load(folder, "package.json")["entries"]:
             expected = key["real"].get(entry["audit_id"], {}).get("expected")
             reading = planted if entry["audit_id"] in key["planted"] else real or expected
-            readings.append({"audit_id": entry["audit_id"], "reading": reading, "seen": "看到…", "reason": ""})
+            readings.append({"audit_id": entry["audit_id"], "reading": reading, "seen": seen, "reason": reason})
         write_json(os.path.join(folder, "readings.json"), readings)
         r = call("audit.py", "compare", "--session", session, "--package", str(prepared["package"]))
         tc.assertEqual(r.returncode, 0, r.stdout + r.stderr)

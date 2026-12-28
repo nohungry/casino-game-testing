@@ -6,27 +6,35 @@
   python3 scripts/checklist/summary.py --session <測試階段資料夾>
 
 寫出 status.json 與 summary-<遊戲商>.md。報告依序是：
-  完成度（含事後補登、前後截圖相同、被拒絕的紀錄）、各狀態的項數、未通過、沒測、待複查、待人工確認、
+  完成度（含產生時間、事後補登、前後截圖相同、被拒絕的紀錄）、各狀態的項數、未通過、沒測、待複查、待人工確認、無此功能與無法測試、
   測試人員的裁決與指定不測、不影響結果的其他遊戲與入口、這次沒有涵蓋。
 沒有內容的章節不寫；「這次沒有涵蓋」每次都寫，全部通過時也一樣。
 
 最後一行輸出 {"ok": true, "files": ["summary-<遊戲商>.md", …]}。
-退出碼：0 已寫入；2 檔案讀不到。
+退出碼：0 已寫入；2 檔案讀不到，或有一個檔案被別的程式開著、寫不進去（這時每一個都維持原本的內容）。
 """
 import os
+import re
 import sys
 
+import checks_append
 import checks_validate
 import common
 import kinds
 import plan_approve
+import plan_render
 import status
 from audit import CANNOT_JUDGE
-from common import norm
 from plan_validate import names_with_role
 from targets import WHOLE_PROVIDER, ProviderTargets
 
 NO_RESULT = ("no_feature", "cannot_test", *status.OPEN)  # 一款遊戲是這幾種時，等於沒有測到結果
+
+# 換行、定位、控制字元與連續的空白，合成一個空格；全形空格是報告自己用的分隔，留著
+GAPS = re.compile(r"(?:[^\S\u3000]|[\x00-\x1f\x7f-\x9f])+")
+# markdown 與 HTML 的符號：前面加反斜線就照原樣顯示。夾在字中間的底線、後面不是代碼的 & 本來就不算
+SYMBOLS = re.compile(r"[\\`*\[\]<>~$]|(?<!\w)_+|_+(?!\w)|&(?=#?\w+;)")
+SYMBOLS_AT_START = re.compile(r"^(?:[-+]|#{1,6}(?=\s|$)|\d{1,9}[.)](?=\s|$))")  # 只有在最前面才算的：清單、標題
 
 
 def join(texts):
@@ -37,8 +45,16 @@ def in_brackets(texts):
     return f"（{join(texts)}）" if texts else ""
 
 
+def one_line(text):
+    """放進報告的文字。清單、畫面、測試人員與代理寫的字裡什麼都可能有：一定變成一行，而且照原樣顯示，才不會冒出假的章節或讓後面的內容不見。"""
+    text = GAPS.sub(" ", common.ZERO_WIDTH.sub("", text)).strip()
+    text = SYMBOLS.sub(lambda found: "".join("\\" + symbol for symbol in found[0]), text)
+    return SYMBOLS_AT_START.sub(lambda found: found[0][:-1] + "\\" + found[0][-1], text)
+
+
 def bullet(text, level=0):
-    return f"{'  ' * level}- {text}"
+    """報告的一行。每一行都要用這裡產生。"""
+    return f"{'  ' * level}- {one_line(text)}"
 
 
 def line_name(line):
@@ -61,14 +77,14 @@ def observed_text(record):
     if record["verdict"] == "cannot_test":
         found.append(kinds.CANNOT_TEST_REASONS.get(record["reason_code"], "沒有寫原因"))
     if observed.get("looked_at") or observed.get("seen"):
-        found.append(f"{norm(observed.get('looked_at'))}：{norm(observed.get('seen'))}")
-    found += [f"{norm(observed[side]['where'])}「{norm(observed[side]['text'])}」" for side in ("a", "b") if side in observed]
+        found.append(f"{observed.get('looked_at') or ''}：{observed.get('seen') or ''}")
+    found += [f"{observed[side]['where']}「{observed[side]['text']}」" for side in ("a", "b") if side in observed]
     if observed.get("answer") is not None:
         found.append(f"答案：{observed['answer']}")
     if observed.get("searched"):
-        found.append(f"找過：{join(norm(searched['place']) for searched in observed['searched'])}")
-    if norm(record["note"]):
-        found.append(f"備註：{norm(record['note'])}")
+        found.append(f"找過：{join(searched['place'] for searched in observed['searched'])}")
+    if common.norm(record["note"]):
+        found.append(f"備註：{record['note']}")
     return "；".join(found) or "沒有寫看到什麼"
 
 
@@ -79,14 +95,15 @@ def row_text(row):
 
 
 class Report:
-    """一間遊戲商的報告。found 是 status.json 裡這間遊戲商的內容。"""
+    """一間遊戲商的報告。current 是 status.json 的內容，info 是 session.json 的，approval 是確認紀錄（沒有就是 None）。"""
 
-    def __init__(self, data, provider, found, info, approval):
-        self.data, self.provider, self.found, self.info, self.approval = data, provider, found, info, approval
+    def __init__(self, data, provider, current, info, approval):
+        self.data, self.provider, self.info, self.approval = data, provider, info, approval
         self.name, self.targets = provider["name"], ProviderTargets(data, provider)
+        self.found, self.generated_at = current["providers"][self.name], current["generated_at"]
         records = {record["seq"]: record for record in common.read_jsonl(os.path.join(data.session, checks_validate.CHECKS))[0] if record["type"] == "row"}
         self.rows = [{**row, "record": records[row["seq"]]} for row in data.checks["rows"] if row["key"][1] == self.name]
-        self.items = {**found["checklist"], **found["cases"], **found["prechecks"]}
+        self.items = {**self.found["checklist"], **self.found["cases"], **self.found["prechecks"]}
         self.entries = {item_id: data.entries[item_id] for item_id in self.items if item_id in data.entries}
         self.state_labels = {**data.snapshot["verdict_labels"], **status.STATE_LABELS}
 
@@ -139,8 +156,13 @@ class Report:
 
     def skip_quote(self, item_id):
         """這一項由測試人員指定不測時的原話；不是就是 None。"""
-        during, entry = self.targets.skip_of(item_id), self.entries[item_id]
-        return during["quote"] if during else entry["skip_quote"] if entry["skip_reason"] == "tester_excluded" else None
+        during = self.targets.skip_of(item_id)
+        return during["quote"] if during else self.entries[item_id]["skip_quote"] if self.left_out(item_id, "tester_excluded") else None
+
+    def left_out(self, item_id, reason):
+        """計畫裡因為這個原因不測的項目。"""
+        entry = self.entries[item_id]
+        return not entry["will_test"] and entry["skip_reason"] == reason
 
     # ---- 各章節：每個都回傳一行一行的文字，沒有內容就是空的 ----
 
@@ -157,6 +179,7 @@ class Report:
             lines.append(bullet(f"完成度：未完成（{join(counts)}）"))
         else:
             lines.append(bullet("完成度：完成" + ("（有同意不測的項目）" if self.found["completion"] == "complete_with_exclusions" else "")))
+        lines.append(bullet(f"報告產生時間：{self.generated_at}"))
         late = [f"{self.row_label(row)}：證據 {max(file['mtime'] for file in row['record']['evidence'])}，寫入 {row['record']['ts']}"
                 for row in self.rows if "late_write" in row["flags"]]
         same = [f"{self.row_label(row)}：{join(row['evidence'])}" for row in self.rows if "same_image" in row["flags"]]
@@ -224,25 +247,25 @@ class Report:
 
     def decisions(self):
         """測試人員說過的每一句話，以及它造成什麼結果；給測試人員核對有沒有抄錯。"""
-        lines = [bullet(f"計畫確認：「{norm(self.approval['quote'])}」")] if self.approval else []
+        lines = [bullet(f"計畫確認：「{self.approval['quote']}」")] if self.approval else []
         lines += [bullet(self.ruling_text(ruling)) for ruling in self.own_rulings(self.data.checks["rulings"])]
         for ruling in self.own_rulings(self.data.checks["stale_rulings"]):
-            lines.append(bullet(f"{self.label(ruling['item_id'])}：計畫改過，這個裁決不再適用「{norm(ruling['quote'])}」"))
+            lines.append(bullet(f"{self.label(ruling['item_id'])}：計畫改過，這個裁決不再適用「{ruling['quote']}」"))
         lines += [bullet(self.said_during_the_test(item_id)) for item_id in dict.fromkeys(change["item_id"] for change in self.targets.skips)]
         for item_id, _ in self.in_state("excluded"):
             lines += self.exclusion(item_id)
-        lines += [bullet(f"{line_name(line)}作廢「{norm(line['quote'])}」") for line in self.data.checks["voided_lines"]]
+        lines += [bullet(f"{line_name(line)}作廢「{line['quote']}」") for line in self.data.checks["voided_lines"]]
         return lines
 
     def ruling_text(self, ruling):
         name = target_name(ruling["target"])
         result = ruling["answer"] if ruling["answer"] is not None else self.state_labels[ruling["verdict"]]
-        return f"{self.label(ruling['item_id'])}{in_brackets([name] if name else [])}：{result}「{norm(ruling['quote'])}」"
+        return f"{self.label(ruling['item_id'])}{in_brackets([name] if name else [])}：{result}「{ruling['quote']}」"
 
     def said_during_the_test(self, item_id):
         """測試中說過這一項不測、要測的每一句話，依先後。"""
         said = [change for change in self.targets.skips if change["item_id"] == item_id]
-        words = "，後來".join(f"{'不測' if change['type'] == 'skip' else '要測'}「{norm(change['quote'])}」" for change in said)
+        words = "，後來".join(f"{'不測' if change['type'] == 'skip' else '要測'}「{change['quote']}」" for change in said)
         changed = said[-1]["item_hash"] != self.data.index.get(item_id, {}).get("hash")
         return f"{self.label(item_id)}{f'（{item_id}）' if changed else ''}：測試中{words}" + ("；清單改過，不再適用" if changed else "")
 
@@ -251,9 +274,30 @@ class Report:
         if self.targets.skip_of(item_id):
             return []
         if self.skip_quote(item_id):
-            return [bullet(f"{self.label(item_id)}：計畫確認時「{norm(self.skip_quote(item_id))}」")]
+            return [bullet(f"{self.label(item_id)}：計畫確認時「{self.skip_quote(item_id)}」")]
         cases = {case: self.skip_quote(case) for case in self.answered_by(item_id) if case in self.items}
-        return [bullet(f"{self.label(item_id)}：跟著 {self.label(case)} 不測「{norm(quote)}」") for case, quote in cases.items() if quote]
+        return [bullet(f"{self.label(item_id)}：跟著 {self.label(case)} 不測「{quote}」") for case, quote in cases.items() if quote]
+
+    def without_a_result(self):
+        """以無此功能或無法測試作結的項目：原因，以及是誰決定的。"""
+        return [bullet(f"{self.label(item_id)}：{self.state_labels[state]}{self.why_untestable(item_id)}，{join(self.decided_by(item_id, item))}")
+                for state in ("no_feature", "cannot_test") for item_id, item in self.in_state(state)]
+
+    def why_untestable(self, item_id):
+        codes = dict.fromkeys(row["record"]["reason_code"] for row in self.rows_of(item_id) if row["valid"] and row["verdict"] == "cannot_test")
+        return in_brackets([kinds.CANNOT_TEST_REASONS[code] for code in codes])
+
+    def decided_by(self, item_id, item):
+        """測試人員這次的裁決、以前決定過而記住的，或判定它的 case。"""
+        reasons = [target["reason"] for target in item["targets"].values() if target["state"] == item["state"]]
+        if self.newest_ruling(item_id) or "ruled" in reasons:
+            return ["測試人員裁決"]
+        cases = self.cases_in(item, item["state"])
+        found = [f"見 {self.labels(cases)}"] if cases else []
+        if reasons:  # 沒有裁決也成立的，只有以前決定過「這間遊戲商沒有這個功能」
+            earlier = self.data.no_feature[checks_append.decision_key(self.data.site, self.name, self.data.index[item_id]["hash"])]
+            found.append(f"以前決定過「{earlier['quote']}」（{earlier['at']}）")
+        return found
 
     def others(self):
         """被換掉的、替補、第二個會員的遊戲，以及主要入口以外的入口：有測到的都列出，未通過的附上看到什麼。"""
@@ -318,12 +362,12 @@ class Report:
     def objections(self, row):
         """複查不同意這一筆時，複查看到什麼。"""
         readings = {**self.state_labels, CANNOT_JUDGE: "看不出來"}
-        return [f"複查：{readings.get(audit['reading'], audit['reading'])}；{norm(audit['seen'])}；{norm(audit['reason'])}"
+        return [f"複查：{readings.get(audit['reading'], audit['reading'])}；{audit['seen']}；{audit['reason']}"
                 for audit in self.data.audits if audit["row_sha256"] == row["row_sha256"] and audit["state"] == "disagree"]
 
     def after_ruling(self, ruling, rows):
         """先前的裁決，以及之後多出來的、不見了的、或現在的值跟當時不同的結果列。"""
-        then, lines = {row["seq"]: row for row in ruling["based_on"]}, [f"先前的裁決：「{norm(ruling['quote'])}」"]
+        then, lines = {row["seq"]: row for row in ruling["based_on"]}, [f"先前的裁決：「{ruling['quote']}」"]
         for row in rows:
             now, before = status.as_ruled(row, self.data.audits), then.pop(row["seq"], None)
             if now != before:
@@ -352,11 +396,15 @@ class Report:
         return [ruled, *lines, *later]
 
     def rulings_on_parts(self, item_id, _item):
-        """對整項的裁決，以及之後對其中一款遊戲、一個入口或一個 case 的裁決。"""
+        """對整項的裁決，以及之後對其中一款遊戲、一個入口或一個 case 的裁決，和那一部分的紀錄。"""
         whole = self.newest_ruling(item_id)
-        later = [ruling for ruling in self.own_rulings(self.data.checks["rulings"])
-                 if ruling["seq"] > whole["seq"] and ruling["item_id"] in (item_id, *self.answered_by(item_id))]
-        return [f"整項的裁決：{self.state_labels[whole['verdict']]}「{norm(whole['quote'])}」", *(f"之後的裁決：{self.ruling_text(ruling)}" for ruling in later)]
+        lines = [f"整項的裁決：{self.state_labels[whole['verdict']]}「{whole['quote']}」"]
+        for ruling in self.own_rulings(self.data.checks["rulings"]):
+            if ruling["seq"] > whole["seq"] and ruling["item_id"] in (item_id, *self.answered_by(item_id)):
+                name = target_name(ruling["target"])
+                rows = [row for row in self.rows_of(ruling["item_id"]) if name in (None, target_name(row["record"]["target"]))]
+                lines += [f"之後的裁決：{self.ruling_text(ruling)}", *(f"紀錄：{self.result_text(row)}；{row_text(row)}" for row in rows)]
+        return lines
 
     def untestable(self, _item_id, item):
         """每一款遊戲為什麼沒有結果。"""
@@ -383,8 +431,8 @@ class Report:
     # ---- 這次沒有涵蓋 ----
 
     def not_covered(self):
-        tested = [entry for entry in self.entries.values() if entry["will_test"]]
-        off = [entry for entry in self.entries.values() if entry["skip_reason"] == "capability_off"]
+        tested = [entry for item_id, entry in self.entries.items() if entry["will_test"] and self.items[item_id]["state"] != "excluded"]
+        off = [item_id for item_id in self.entries if self.left_out(item_id, "capability_off")]
         by_eye = [entry for entry in tested if entry["kind"] == "visual"]
         supplements = [entry for entry in tested if entry["id"] in self.found["checklist"] and entry["method"]["source"] == "supplement"]
         lines = [
@@ -400,7 +448,26 @@ class Report:
         ]
         if not self.found["cases"]:
             lines.append("沒有 test case，只測了全檢表")
-        return [bullet(line) for line in [*lines, *self.games_without_result(), *self.one_sided_signals(), *self.same_failure_everywhere()]]
+        more = (self.left_out_of_the_lists, self.entrances_not_looked_at, self.games_without_result, self.one_sided_signals, self.same_failure_everywhere)
+        return [bullet(line) for line in [*lines, *(line for find in more for line in find())]]
+
+    def left_out_of_the_lists(self):
+        """這間遊戲商用的清單裡，讀取時沒有讀到或看不出來的地方。"""
+        cases = self.data.snapshot["cases"]
+        sources = {"全檢表": self.data.snapshot["checklists"][self.provider["type"]], "test case": cases and cases["sources"].get(self.name)}
+        return [line for name, source in sources.items() if source for line in plan_render.source_lines(name, source)]
+
+    def entrances_not_looked_at(self):
+        """主要入口以外的入口，要逐個入口看的項目裡還沒有算數的紀錄的。"""
+        lines = []
+        items = [item_id for item_id, entry in self.entries.items()
+                 if entry["scope"] == "entrance" and self.targets.needs(item_id, None, self.targets.main_entrance)]
+        for entrance in self.provider["entrances"]:
+            seen = self.found["other_entrances"].get(entrance["id"], {})
+            missing = [item_id for item_id in items if item_id not in seen]
+            if not entrance["main"] and (missing or not seen):
+                lines.append(f"其他入口 {entrance['id']}（{entrance['state']}）沒有看" + (f"的項目：{self.labels(missing)}" if seen else ""))
+        return lines
 
     def games_line(self):
         sampled = self.found["sampled"]
@@ -441,12 +508,13 @@ class Report:
     # ---- 合起來 ----
 
     def text(self):
-        title = f"# 清單測試結果　{self.name}　{self.provider['type']}　電腦版　{self.info['created_at'][:10]}"
+        title = f"# 清單測試結果　{one_line(self.name)}　{self.provider['type']}　電腦版　{self.info['created_at'][:10]}"
         sections = (
             ("未通過", self.failed()),
             ("沒測", self.not_tested()),
             ("待複查", self.waiting_for_review()),
             ("待人工確認", self.to_decide()),
+            ("無此功能與無法測試", self.without_a_result()),
             ("測試人員的裁決與指定不測（請核對原話）", self.decisions()),
             ("其他遊戲與入口（不影響結果）", self.others()),
             ("這次沒有涵蓋", self.not_covered()),
@@ -466,8 +534,7 @@ def reports(session):
     current = status.build_from(data)
     info = common.read_session(session, "session.json")
     approval = common.read_session(session, plan_approve.RECORD) if os.path.exists(os.path.join(session, plan_approve.RECORD)) else None
-    providers = data.plan["providers"]
-    return current, {file_name(p["name"]): Report(data, p, current["providers"][p["name"]], info, approval).text() for p in providers}
+    return current, {file_name(provider["name"]): Report(data, provider, current, info, approval).text() for provider in data.plan["providers"]}
 
 
 def main(argv=None):
@@ -477,11 +544,13 @@ def main(argv=None):
     a = ap.parse_args(argv)
     try:
         current, texts = reports(a.session)
-        common.write_json_atomic(os.path.join(a.session, status.OUTPUT), current)
-        for name, text in texts.items():
-            common.write_text_atomic(os.path.join(a.session, name), text)
     except status.UNREADABLE as e:
         return common.fail([f"--session：讀不到 {a.session} 裡需要的檔案（{type(e).__name__}：{e}）"])
+    contents = {**texts, status.OUTPUT: common.json_text(current)}  # status.json 最後換：它是新的，報告就一定也是新的
+    try:
+        common.write_texts_atomic({os.path.join(a.session, name): text for name, text in contents.items()})
+    except OSError as e:
+        return common.fail([common.cannot_write(e)])
     common.emit({"ok": True, "files": list(texts)})
     return common.EXIT_OK
 

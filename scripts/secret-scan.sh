@@ -13,15 +13,15 @@ mode="${1:-staged}"
 self="scripts/secret-scan.sh"
 fail=0
 
-# 本機詞表變更 → 自動升級為全庫體檢（新詞只有掃過存量才算真正生效）
+# 本機詞表或這支掃描變更 → 自動升級為全庫體檢（新的詞、新的寫法只有掃過存量才算真正生效）
 # hash 記在 .git/ 內（不入版控），全庫掃通過後才更新。
 local_patterns="scripts/secret-scan.local-patterns"
 patterns_marker="$(git rev-parse --git-dir 2>/dev/null)/secret-scan-patterns.sha"
 patterns_hash=""
 if [ -f "$local_patterns" ]; then
-  patterns_hash="$(sha256sum "$local_patterns" 2>/dev/null | awk '{print $1}')"
+  patterns_hash="$(cat "$local_patterns" "$self" 2>/dev/null | sha256sum 2>/dev/null | awk '{print $1}')"
   if [ "$mode" != "--all" ] && [ "$patterns_hash" != "$(cat "$patterns_marker" 2>/dev/null)" ]; then
-    echo "secret-scan: 偵測到本機詞表更新 → 自動升級為全庫體檢（--all）"
+    echo "secret-scan: 偵測到本機詞表或掃描方式更新 → 自動升級為全庫體檢（--all）"
     mode="--all"
   fi
 fi
@@ -106,7 +106,7 @@ if [ "$fail" -ne 0 ]; then
   exit 1
 fi
 echo "✅ secret-scan 通過：暫存區無明顯敏感內容。"
-# 掃描通過才記下詞表 hash（下次詞表沒變就不必重複全庫體檢）
+# 掃描通過才記下 hash（下次詞表與這支掃描都沒變，就不必重複全庫體檢）
 if [ -n "$patterns_hash" ] && [ "$mode" = "--all" ]; then
   printf '%s' "$patterns_hash" > "$patterns_marker" 2>/dev/null || true
 fi

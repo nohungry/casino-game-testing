@@ -369,6 +369,22 @@ class Common(unittest.TestCase):
             common.write_json_atomic(path, {"甲": 2})
         self.assertEqual((common.read_json(path), os.listdir(os.path.dirname(path))), ({"甲": 1}, ["x.json"]))
 
+    def test_several_files_are_written_together_or_not_at_all(self):
+        import common
+        folder = temp_dir(self)
+        one, two = (os.path.join(folder, name) for name in ("a.md", "b.md"))
+        common.write_texts_atomic({one: "甲", two: "乙"})
+        rename = os.replace
+
+        def held(source, target):  # 第二個檔案被別的程式開著
+            if target == two:
+                raise PermissionError(13, "正在使用中", target)
+            rename(source, target)
+
+        with mock.patch("os.replace", side_effect=held), self.assertRaises(PermissionError):
+            common.write_texts_atomic({one: "新的甲", two: "新的乙"})
+        self.assertEqual([read_text(one), read_text(two), *sorted(os.listdir(folder))], ["甲", "乙", "a.md", "b.md"])
+
     def test_canonical_text_and_hash(self):
         import common
         obj = {"b": [1, None], "a": "甲"}

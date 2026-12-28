@@ -2,7 +2,7 @@
 
 這份文件是清單測試（`/test-checklist`）各個檔案與欄位的唯一定義。流程見 `.claude/skills/test-checklist/SKILL.md`，設計與理由見 [`checklist-run-design.md`](checklist-run-design.md)，AI 可以做什麼見 `CLAUDE.md`。
 
-檔案都由 `scripts/checklist/` 的程式寫入，不要手動改：程式會重算雜湊，改過的檔案會被擋下。JSON 檔的 `schema` 是格式的版本，目前都是 1。
+除了下表註明由 AI 寫的，檔案都由 `scripts/checklist/` 的程式寫入，不要手動改：程式會重算雜湊，改過的檔案會被擋下。JSON 檔的 `schema` 是格式的版本，目前都是 1。
 
 ## 1. 測試階段資料夾
 
@@ -15,17 +15,20 @@
 | `lists/raw/<名稱>.json` | 讀到的每一個分頁 |
 | `lists/tabs.json` | 表單有哪些分頁、哪些改讀公版、還缺哪些 |
 | `lists/test-list.json` | 這次要測的清單；之後的程式只認這一份 |
-| `plan.json` | 計畫：每一項怎麼測、不測的原因 |
+| `plan.json` | 計畫：每一項怎麼測、不測的原因。由 AI 寫 |
 | `plan-screen.json` | 最後一次印給測試人員看的確認畫面 |
 | `plan-approval.json` | 測試人員的確認紀錄；重新確認時，舊的移到 `plan-approval-history.jsonl` |
 | `plan-changes.jsonl` | 測試中決定少測的項目、換上的替補遊戲 |
 | `supplements.tsv` | AI 草擬的補測做法，方便貼回 test case 分頁 |
+| `row.json` | 正要寫入的一筆結果（第 7 節），每次蓋掉。由 AI 寫 |
 | `checks.jsonl` | 每一次觀測的結果與測試人員的裁決 |
 | `checks-validated.json` | 每一筆結果算不算數 |
 | `audit/`、`audit.jsonl` | 複查包與複查結果 |
-| `evidence/` | 截圖等證據 |
+| `audit/package-<編號>/readings.json` | 複查代理的判讀（第 10 節）。由 AI 寫 |
+| `evidence/` | 截圖。由 AI 寫 |
+| `evidence/games-<遊戲商>.json` | 大廳遊戲清單（第 4 節的 `games_evidence`）。由 AI 寫 |
 | `status.json` | 每一項的狀態、每間遊戲商的完成度 |
-| `summary-<遊戲商>.md` | 報告 |
+| `summary-<遊戲商>.md` | 報告。遊戲商名稱裡不能當檔名的字換成 `_` |
 
 每次測試共用的檔案放在 `~/.casino-game-testing/`（可用環境變數 `CHECKLIST_HOME` 改位置），在 repo 外面，清掉 `reports/` 不會影響。
 
@@ -264,7 +267,7 @@
 
 寫入時給程式的檔案不用寫 `type`、`seq`、`ts`、`scope`、`basis_sha256`，`evidence` 只寫路徑（`evidence/<檔名>`）。
 
-證據檔要是截圖（png、jpg、webp），直接放在 `evidence/` 裡、不分子資料夾。同一張截圖不能當成同一項同一個對象的第二次觀測；重新操作後要存成新的檔名。
+證據檔要是截圖（png、jpg、webp），直接放在 `evidence/` 裡、不分子資料夾。同一張截圖不能當成同一項同一個對象的第二次觀測；重新操作後要存成新的檔名。重新截的圖內容剛好完全相同時可以寫入，會註記 `same_image`，列在報告最前面。
 
 ### 裁決（`type` 是 `ruling`）
 
@@ -425,4 +428,4 @@
 
 `generated_at` 是計算的時間，`inputs` 是當時各檔案的雜湊。`status.py --list` 列出每一次測試的資料夾、遊戲商、有沒有確認、完成度；檔案讀不出來的，`error` 說是什麼問題。
 
-報告 `summary-<遊戲商>.md` 由 `summary.py` 從上面的檔案產生。
+報告 `summary-<遊戲商>.md` 由 `summary.py` 從上面的檔案產生，跟 `status.json` 一起寫入：有一個被別的程式開著、寫不進去時，全部維持原本的內容。報告是 markdown；清單、畫面與原話裡的符號（例如 `<`、`*`）前面加了反斜線，開啟後照原樣顯示。

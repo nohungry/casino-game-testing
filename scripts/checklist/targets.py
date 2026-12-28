@@ -38,7 +38,9 @@ class ProviderTargets:
         self.provider, self.name, self.entries, self.index = provider, provider["name"], data.entries, data.index
         self.items = [item_id for item_id in data.index if build_snapshot.applies(data.snapshot, item_id, provider)]
         self.main_entrance = next((entrance["id"] for entrance in provider["entrances"] if entrance["main"]), None)
-        self.skips = [change for change in data.changes if change["type"] in ("skip", "unskip") and change["provider"] in (None, self.name)]
+        # 對這間遊戲商說過不測、又要測的項目；別種類型的項目不算，清單裡已經沒有的留著（報告要列出來）
+        self.skips = [change for change in data.changes if change["type"] in ("skip", "unskip") and change["provider"] in (None, self.name)
+                      and (change["item_id"] in self.items or change["item_id"] not in data.index)]
         self.substitutes, self.outdated_substitutes = [], []  # 計畫改過以後對不上的，另外列
         for change in data.changes:
             if change["type"] == "substitute" and change["provider"] == self.name:

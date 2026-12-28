@@ -14,7 +14,7 @@
 寫入時間比證據晚很多的加註 late_write，截圖內容跟同一項前一次觀測完全相同的加註 same_image；報告會列出，但仍然算數。
 
 最後一行輸出 {"ok", "counts", "open"}。
-退出碼：0 沒有要處理的；1 有要重測的結果，或有讀不出來的行（檔案照樣寫）；2 計畫或清單讀不到。
+退出碼：0 沒有要處理的；1 有要重測的結果，或有讀不出來的行（檔案照樣寫）；2 計畫或清單讀不到，或結果寫不進去。
 """
 import os
 import sys
@@ -168,9 +168,12 @@ def main(argv=None):
     a = ap.parse_args(argv)
     try:
         result = validate(a.session)
-        common.write_json_atomic(os.path.join(a.session, OUTPUT), result)
     except (OSError, ValueError, KeyError, TypeError) as e:
         return common.fail([f"--session：讀不到 {a.session} 裡的計畫、清單或結果（{type(e).__name__}）"])
+    try:
+        common.write_json_atomic(os.path.join(a.session, OUTPUT), result)
+    except OSError as e:
+        return common.fail([common.cannot_write(e)])
     for row in result["rows"]:
         if row["seq"] in result["open"]:
             item_id, provider, *target = row["key"]

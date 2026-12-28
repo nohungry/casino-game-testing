@@ -10,7 +10,7 @@
 印出的內容同時存成 plan-screen.json；plan_approve.py 用它核對，確認的就是最後印出的這一份計畫。
 
 最後一行輸出 {"ok": true}。
-退出碼：0 已印出；1 計畫有問題；2 檔案讀不到。
+退出碼：0 已印出；1 計畫有問題；2 檔案讀不到或寫不進去。
 """
 import os
 import sys
@@ -123,6 +123,16 @@ def case_lines(snapshot, providers, template_name):
     return lines
 
 
+def source_lines(name, source):
+    """一份清單讀取時沒有讀到、或看不出來的地方。name 是清單的名稱，source 是清單存檔裡它的來源。"""
+    lines = []
+    if source["hidden_rows"]:
+        lines.append(f"隱藏的列（不算項目）：{name} 第 {join(source['hidden_rows'])} 列")
+    if source["source"] == "csv":
+        lines.append(f"{name}：由 csv 讀入，看不出隱藏的列，也無法核對是不是這個分頁，請核對項數")
+    return lines
+
+
 def attention_lines(snapshot, texts):
     """清單本身要注意的地方：缺欄位、隱藏的列、csv、這次少了哪些項目。"""
     lines = [f"全檢表「{type_name}」分頁裡沒有這間遊戲商的欄位：{join(checklist['providers_without_column'])}"
@@ -131,10 +141,7 @@ def attention_lines(snapshot, texts):
     if snapshot["cases"]:
         sources.update({f"test case-{name}": source for name, source in snapshot["cases"]["sources"].items()})
     for name, source in sources.items():
-        if source["hidden_rows"]:
-            lines.append(f"隱藏的列（不算項目）：{name} 第 {join(source['hidden_rows'])} 列")
-        if source["source"] == "csv":
-            lines.append(f"{name}：由 csv 讀入，看不出隱藏的列，也無法核對是不是這個分頁，請核對項數")
+        lines += source_lines(name, source)
     removed = [texts.label_with_type(item["id"], item["label"]) for diff in snapshot["diff"].values() for item in diff.get("removed", [])]
     if removed:
         lines.append(f"這次清單少了：{join(removed)}")
@@ -224,11 +231,14 @@ def main(argv=None):
         if problems:
             return common.fail(plan_validate.describe(problems), common.EXIT_FAIL)
         screen = screen_of(a.session)
-        common.write_json_atomic(os.path.join(a.session, SCREEN), screen)
     except Refused as e:
         return common.fail(list(e.args))
     except (OSError, ValueError, KeyError, TypeError) as e:
         return common.fail([f"--session：讀不到 {a.session} 裡的計畫或清單存檔（{type(e).__name__}）"])
+    try:
+        common.write_json_atomic(os.path.join(a.session, SCREEN), screen)
+    except OSError as e:
+        return common.fail([common.cannot_write(e)])
     print("\n".join(screen["lines"]))
     common.emit({"ok": True})
     return common.EXIT_OK

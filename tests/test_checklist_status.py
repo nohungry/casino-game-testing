@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """status.py：一個項目的狀態、彙總到遊戲商、完成度。
 
-資料全部是編造的；程式一律用命令列執行，只有純函式直接呼叫。
+資料全部是編造的；要驗證的那一次用命令列執行，準備樣本的在同一個行程裡執行，純函式直接呼叫。
 """
 
 import os, sys
@@ -681,6 +681,20 @@ class Build(unittest.TestCase):
         self.assertEqual(
             (p["completion"], x["state"], x["reason"], p["reasons"]["approval"]), ("incomplete", "not_tested", "no_plan_entry", ["plan_changed"])
         )
+
+    def test_an_output_that_cannot_be_written_is_named(self):
+        """說的是寫不進哪個檔案，不是讀不到計畫。"""
+        for script, output in (("checks_validate.py", "checks-validated.json"), ("plan_render.py", "plan-screen.json"),
+                               ("status.py", "status.json"), ("summary.py", "status.json")):
+            with self.subTest(script):
+                s, home = self.full(skip=("遊戲動畫#1",))
+                self.assertEqual(run(script, "--session", s, env={"CHECKLIST_HOME": home}).returncode, 0)
+                os.unlink(os.path.join(s, output))
+                os.makedirs(os.path.join(s, output))  # 同名的資料夾：每一種系統都換不掉
+                r = run(script, "--session", s, env={"CHECKLIST_HOME": home})
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertRegex(r.stderr, f"寫不進 .*{re.escape(output)}（")
+                self.assertEqual([name for name in os.listdir(s) if name.startswith(".tmp-")], [])
 
     def test_list_leaves_out_other_folders_and_shows_the_newest_first(self):
         root = os.path.dirname(self.s)

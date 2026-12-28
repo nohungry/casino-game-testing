@@ -5,7 +5,8 @@
 每支程式共同的規定：
   - 最先呼叫 setup_io()；命令列參數用 ArgParser 讀。
   - 標準輸出的最後一行是一個含有 ok 的 JSON 物件：成功用 emit()，不成功用 fail()。
-  - JSON 檔用 write_json_atomic()、文字檔用 write_text_atomic() 整份寫入；逐行紀錄檔（jsonl）只用 append_jsonl() 往後加，不改寫舊的行。
+  - JSON 檔用 write_json_atomic()、文字檔用 write_text_atomic() 整份寫入，要一起換掉的幾個檔案用 write_texts_atomic()；
+    逐行紀錄檔（jsonl）只用 append_jsonl() 往後加，不改寫舊的行。
 退出碼：0（EXIT_OK）成功；1（EXIT_FAIL）檢查沒過；2（EXIT_USAGE）輸入不對，沒有寫入任何東西。
 """
 import argparse
@@ -159,27 +160,45 @@ def read_session(session, *parts):
     return read_json(os.path.join(session, *parts))
 
 
-def write_text_atomic(path, text):
-    """先寫到同一個資料夾的暫存檔再改名，中途失敗時原本的檔案不變。
+def write_texts_atomic(texts):
+    """寫入 {路徑: 內容}：全部先寫到同一個資料夾的暫存檔，再照順序改名。磁碟滿了，或有一個被別的程式開著時，每一個檔案都維持原本的內容。
 
     資料夾不存在就建立：共用資料夾（home_dir）在第一次使用的電腦上還不存在。
     """
-    folder = os.path.dirname(os.path.abspath(path))
-    os.makedirs(folder, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=folder)
+    written = {}
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-            f.write(text)
-        os.replace(tmp, path)
+        for path, text in texts.items():
+            folder = os.path.dirname(os.path.abspath(path))
+            os.makedirs(folder, exist_ok=True)
+            fd, written[path] = tempfile.mkstemp(prefix=".tmp-", dir=folder)
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+        for path in filter(os.path.exists, texts):
+            os.replace(path, path)  # 改成自己的名字，內容不變；Windows 上被別的程式開著的檔案會在這裡失敗，這時一個都還沒換掉
+        for path, tmp in written.items():
+            os.replace(tmp, path)
     except BaseException:
-        if os.path.exists(tmp):
+        for tmp in filter(os.path.exists, written.values()):
             os.unlink(tmp)
         raise
 
 
+def write_text_atomic(path, text):
+    write_texts_atomic({path: text})
+
+
+def json_text(obj):
+    """JSON 檔的內容。"""
+    return json.dumps(obj, ensure_ascii=False, indent=2) + "\n"
+
+
 def write_json_atomic(path, obj):
-    """同 write_text_atomic，內容是 JSON。"""
-    write_text_atomic(path, json.dumps(obj, ensure_ascii=False, indent=2) + "\n")
+    write_text_atomic(path, json_text(obj))
+
+
+def cannot_write(e):
+    """寫入失敗（OSError）給使用者看的說明。"""
+    return f"寫不進 {absolute(e.filename2 or e.filename or '')}（{e.strerror}）；被別的程式開著的話，關掉後再執行一次"
 
 
 def _has_unfinished_line(path):

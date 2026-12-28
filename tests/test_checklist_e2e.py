@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """整條流程：從一本表單到三間遊戲商的報告。
 
-照 .claude/skills/test-checklist/SKILL.md 的順序，每一支程式都用命令列執行；資料全部是編造的。
+照 .claude/skills/test-checklist/SKILL.md 的順序，每一支程式都用命令列執行，準備樣本的也是；資料全部是編造的。
 甲、乙是電子（表單沒有清單，讀公版），丙是捕魚（沒有 test case，全檢表由 csv 讀入）。
 """
 
@@ -19,6 +19,11 @@ class EndToEnd(unittest.TestCase):
     def setUp(self):
         self.root, self.home = temp_dir(self), temp_dir(self)
         self.session = None
+        # 樣本的小工具平常在同一個行程裡執行程式，這裡改成命令列，編碼與參數才會真的測到
+        commands = mock.patch("checklist_samples.call", lambda script, *args, stdin=None, home=None: run(
+            script, *args, stdin=stdin, env={"CHECKLIST_HOME": home or self.home}))
+        commands.start()
+        self.addCleanup(commands.stop)
 
     # ---- 執行程式 ----
 
@@ -126,17 +131,46 @@ class EndToEnd(unittest.TestCase):
         self.add("case/1", provider="甲", verdict="fail")
         self.add("捕魚/測試內容/廠商名稱#1", code=2, provider="甲")  # 捕魚的項目不能記在電子遊戲商
 
-    def review(self):
+    def before_the_review(self):
+        """由 AI 判定的結果，複查過才算；由程式比對的已經算了。"""
         self.ok("checks_validate.py")
-        self.assertEqual(review_all(self, self.session), 1)
+        self.ok("summary.py")
+        found = self.status("甲")
+        self.assertEqual(found["counts"]["cases"], {"not_tested": 1, "unaudited": 2})
+        self.assertEqual(found["counts"]["checklist"], {"pass": 1, "not_tested": 1, "unaudited": 3})
+        self.assertIn("## 待複查", self.report("甲"))
+
+    def review(self):
+        """代理只看截圖與項目的文字；它對 case 2 的 G3 看法不同。"""
+        prepared = self.ok("audit.py", "prepare")
+        folder = os.path.join(self.session, "audit", f"package-{prepared['package']}")
+        entries, key = load(folder, "package.json")["entries"], load(self.session, "audit", f".key-{prepared['package']}.json")
+        rows = {row["seq"]: row for row in jsonl(self.session, "checks.jsonl")}
+        self.assertEqual((len(key["real"]), len(key["planted"]), prepared["left"]), (len(rows) - 1, 2, 0))  # 文字比對的那一筆不用複查
+        readings = []
+        for entry in entries:
+            audit_id, real = entry["audit_id"], key["real"].get(entry["audit_id"])
+            self.assertEqual((entry["provider"], re.findall("樣板商|{遊戲商}", json.dumps(entry, ensure_ascii=False))), ("甲", []))
+            shown = [read_bytes(os.path.join(folder, name)) for name in entry["files"]]
+            if real:
+                row = rows[real["seq"]]
+                self.assertEqual(shown, [read_bytes(os.path.join(self.session, file["path"])) for file in row["evidence"]])
+                self.assertEqual(real["expected"], row["observed"].get("answer", row["verdict"]))
+            differs = real and (rows[real["seq"]]["item_id"], entry["target"]["game"]) == ("case/2", "G3")
+            reading = "fail" if differs else real["expected"] if real else "cannot_judge"
+            readings.append({"audit_id": audit_id, "reading": reading, "seen": "圖是別款的" if differs else "看到…", "reason": ""})
+        write_json(os.path.join(folder, "readings.json"), readings)
+        compared = self.ok("audit.py", "compare", "--package", str(prepared["package"]))
+        self.assertEqual((compared["agree"], compared["disagree"]), (len(rows) - 2, 1))
         self.assertIsNone(self.ok("audit.py", "prepare")["package"])
 
     def check_reports(self):
         self.assertEqual(self.ok("summary.py")["files"], ["summary-甲.md", "summary-乙.md", "summary-丙.md"])
         first, second, third = map(self.status, self.PROVIDERS)
         self.assertEqual([each["completion"] for each in (first, second, third)], ["incomplete"] * 3)
-        self.assertEqual(first["counts"]["checklist"], {"fail": 1, "pass": 3, "not_tested": 1})
-        self.assertEqual(first["counts"]["cases"], {"fail": 1, "pass": 1, "not_tested": 1})
+        self.assertEqual(first["counts"]["checklist"], {"fail": 1, "pass": 2, "not_tested": 1, "pending_human": 1})
+        self.assertEqual(first["counts"]["cases"], {"fail": 1, "not_tested": 1, "pending_human": 1})
+        self.assertIn("圖是別款的", self.report("甲").split("## 待人工確認")[1].split("## ")[0])
         states = {item["state"] for part in ("checklist", "cases", "prechecks") for item in second[part].values()}
         self.assertEqual(states, {"not_tested"})
         self.assertEqual((set(third["counts"]["checklist"]), third["counts"]["cases"]), ({"not_tested"}, {}))
@@ -149,12 +183,14 @@ class EndToEnd(unittest.TestCase):
                 self.assertNotIn(text, self.report(name))
 
     def rule(self):
-        quote = "入口圖已確認正常"
-        self.ok("checks_append.py", "ruling", "--item", "case/1", "--provider", "甲", "--verdict", "pass", stdin=quote + "\n")
+        quotes = {"入口圖已確認正常": ("case/1",), "G3 的圖沒有錯": ("case/2", "--game", "G3")}
+        for quote, (item, *target) in quotes.items():
+            self.ok("checks_append.py", "ruling", "--item", item, "--provider", "甲", *target, "--verdict", "pass", stdin=quote + "\n")
         self.ok("summary.py")
         self.assertEqual(self.status("甲")["counts"]["checklist"], {"pass": 4, "not_tested": 1})
-        self.assertIn(quote, self.report("甲"))
-        self.assertNotIn(quote, self.report("乙"))
+        for quote in quotes:
+            self.assertIn(quote, self.report("甲"))
+            self.assertNotIn(quote, self.report("乙"))
 
     def change_the_plan_after_approval(self):
         name = "電子/測試內容/廠商名稱#1"
@@ -174,6 +210,7 @@ class EndToEnd(unittest.TestCase):
         self.write_plan()
         self.confirm_plan()
         self.check_first_provider()
+        self.before_the_review()
         self.review()
         self.check_reports()
         self.rule()
