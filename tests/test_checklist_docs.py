@@ -241,6 +241,22 @@ class SecretScanWordList(unittest.TestCase):
         append_text(os.path.join(repo, "scripts", "secret-scan.sh"), "\n# 寫法改過\n")
         self.assertEqual(self.run_scan(repo), (1, True))
 
+    def test_the_automatic_check_reads_what_will_be_committed(self):
+        """自動掃全部檔案的那一次也讀暫存的內容：工作目錄裡改乾淨了、沒有重新暫存，提交出去的還是舊的。"""
+        repo = self.repo(self.LISTS["plain"], "前台 QX 的入口\n")
+        write_text(os.path.join(repo, "note.md"), "沒有名稱\n")
+        self.assertEqual(self.run_scan(repo), (1, True))
+
+    def test_a_list_that_finds_nothing_is_refused(self):
+        """寫錯的詞、存成別的編碼的詞表什麼都找不到：要說出來，不能通過。印出第幾行，不印那個詞。"""
+        for name, words, needle in (("bracket", "# 說明\nZed9\nQX(\n".encode("utf-8"), "第 3 行"), ("utf16", "QX\r\n".encode("utf-16"), "UTF-8")):
+            with self.subTest(name):
+                r = subprocess.run([repository_bash(), "scripts/secret-scan.sh"], cwd=self.repo(words, "沒有名稱\n"), capture_output=True)
+                text = r.stdout.decode("utf-8")
+                self.assertEqual(r.returncode, 1, text)
+                self.assertIn(needle, text)
+                self.assertNotIn("QX", text)
+
     def test_every_word_is_found_however_the_list_was_saved(self):
         for name, words in self.LISTS.items():
             for text, code in (("前台 QX 的入口\n", 1), ("Zed9 的遊戲\n", 1), ("沒有名稱\n", 0)):
@@ -256,17 +272,33 @@ class SecretScanFiles(unittest.TestCase):
     REFUSED = {
         ".env.example": "SITE_LABEL=\nSITE_FRONT_HOST=front.example.com\n",
         ".env.staging": "SITE_LABEL=\n",
+        ".env-staging": "SITE_LABEL=\n",
+        ".envrc": "SITE_LABEL=\n",
+        ".ENV": "SITE_LABEL=\n",
+        "冒號/.env.example": "SITE_LABEL: QX\n",
+        "空格/.env.example": "SITE_FRONT_HOST front.example.com\n",
+        "註解/.env.example": "# SITE_ADMIN_HOST=admin.example.com\nSITE_LABEL=\n",
+        "記事本/.env.example": "\ufeffSITE_LABEL=QX\r\n",
         "其他/.env": "SITE_LABEL=\n",
         "docs/sheet.md": LINK + "A" * 44 + "/edit\n",
         "docs/folder.md": "https://drive.google.com/drive/" + "folders/" + "B" * 33 + "\n",
+        "docs/encoded.md": "https://example.com/open?u=https%3A%2F%2Fdocs.google" + ".com%2Fspreadsheets%2Fd%2F" + "A" * 44 + "\n",
+        "docs/encoded-id.md": "d%2F" + "1" + "Ab-_" * 10 + "Abc" + "%2Fedit\n",
         "docs/id.md": "表單 " + "1" + "Ab-_" * 10 + "Abc" + " 的分頁\n",
         "docs/summary-甲.md": "pass" + "word: hunter2\n",
         "docs/截圖.png": "x\n",
+        "docs/大寫.PNG": "x\n",
+        "docs/utf16.md": ("pass" + "word: hunter2 前台\n").encode("utf-16"),
+        "docs/utf16-沒有BOM.md": ("pass" + "word: hunter2 前台\n").encode("utf-16-le"),
+        "docs/big5.csv": "前台,後台\r\n".encode("big5"),
         "docs/名稱 有空格.md": "pass" + "word: hunter2\n",
         "brands/甲.yaml": "x: 1\n",
     }
     ALLOWED = {
         "範本/.env.example": "# 說明，例如 電子=1\nSITE_LABEL=\nSITE_FRONT_HOST=  \r\n",
+        "BOM/.env.example": "\ufeff# 說明\r\n\r\nSITE_LABEL=\r\n",
+        "docs/空的.md": "",
+        "docs/BOM.md": "\ufeff前台 😀\n",
         "docs/說明.md": LINK + "BOOKTMPL0001/edit\n" + "sha256 " + "1a" * 32 + "\n",
     }
 
@@ -275,21 +307,24 @@ class SecretScanFiles(unittest.TestCase):
         repo = temp_dir(self)
         for path, text in {**files, "scripts/secret-scan.sh": read_text(os.path.join(ROOT, "scripts", "secret-scan.sh"))}.items():
             os.makedirs(os.path.dirname(os.path.join(repo, path)), exist_ok=True)
-            write_text(os.path.join(repo, path), text)
+            write_bytes(os.path.join(repo, path), text if isinstance(text, bytes) else text.encode("utf-8"))
         SecretScanWordList.git(repo, "init", "-q")
         SecretScanWordList.git(repo, "add", "-f", "--", *files)
         return repo
 
-    def refused(self, repo, files, *args):
-        """（退出碼, files 裡被指出來的）"""
-        r = subprocess.run([repository_bash(), "scripts/secret-scan.sh", *args], cwd=repo, capture_output=True)
+    def refused(self, repo, files, *args, language=None):
+        """（退出碼, files 裡被指出來的）。language 是電腦的語系。"""
+        env = {**os.environ, "LC_ALL": language} if language else None
+        r = subprocess.run([repository_bash(), "scripts/secret-scan.sh", *args], cwd=repo, capture_output=True, env=env)
         lines = [line for line in r.stdout.decode("utf-8").splitlines() if "✗" in line]
         return r.returncode, {path for path in files if any(f"] {path}" in line for line in lines)}
 
     def test_files_with_real_data_are_refused_and_named(self):
         files = {**self.REFUSED, **self.ALLOWED}
         repo = self.repo(files)
-        self.assertEqual(self.refused(repo, files), (1, set(self.REFUSED)))
+        for language in ("C", "C.UTF-8"):
+            with self.subTest(language):
+                self.assertEqual(self.refused(repo, files, language=language), (1, set(self.REFUSED)))
         self.assertEqual(self.refused(repo, files, "--all"), (1, set(self.REFUSED)))
 
     def test_files_without_real_data_pass(self):
@@ -297,10 +332,12 @@ class SecretScanFiles(unittest.TestCase):
         self.assertEqual(self.refused(self.repo(files), files), (0, set()))
 
     def test_value_in_the_example_file_is_not_printed(self):
-        r = subprocess.run([repository_bash(), "scripts/secret-scan.sh"], cwd=self.repo({".env.example": "SITE_LABEL=QX站\n"}), capture_output=True)
+        example = "SITE_LABEL=QX站\n# SITE_ADMIN_HOST: QX.example.com\nSITE_FRONT_HOST QX.example.com\nQX\n"
+        r = subprocess.run([repository_bash(), "scripts/secret-scan.sh"], cwd=self.repo({".env.example": example}), capture_output=True)
         text = r.stdout.decode("utf-8")
-        self.assertIn("SITE_LABEL", text)
-        self.assertNotIn("QX站", text)
+        for line in (":1 SITE_LABEL", ":2 SITE_ADMIN_HOST", ":3 ", ":4 "):
+            self.assertIn(".env.example" + line, text)
+        self.assertNotIn("QX", text)
 
     def test_renamed_file_is_read_again(self):
         repo = self.repo({"docs/a.md": "沒有名稱\n" * 40})
@@ -332,6 +369,24 @@ class SecretScanFiles(unittest.TestCase):
                 repo = self.repo({"docs/a.md": text, "docs/b.md": "x\n"})
                 os.remove(os.path.join(repo, "docs", "a.md"))
                 self.assertEqual(self.refused(repo, ["docs/a.md"], "--all"), (code, {"docs/a.md"} if code else set()))
+        repo = self.repo({"docs/a.md": "沒有名稱\n"})
+        append_text(os.path.join(repo, "docs", "a.md"), "pass" + "word: hunter2\n")
+        self.assertEqual(self.refused(repo, ["docs/a.md"], "--all"), (1, {"docs/a.md"}))  # 還沒 add 的改動也掃得到
+        self.assertEqual(self.refused(repo, ["docs/a.md"]), (0, set()))
+
+    def test_a_search_that_breaks_down_is_refused(self):
+        """grep 自己當掉不等於沒有找到：Git 附的舊版用 -i 找好幾個詞時真的會當掉。"""
+        broken = os.path.join(temp_dir(self), "broken.sh")
+        write_text(broken, 'grep() { if [ "$1" = -an ]; then return 134; fi; command grep "$@"; }\n')
+        for path in ("docs/a.md", ".env.example"):
+            with self.subTest(path):
+                r = subprocess.run([repository_bash(), "scripts/secret-scan.sh"], cwd=self.repo({path: "# x\n"}), capture_output=True,
+                                   env={**os.environ, "BASH_ENV": broken.replace("\\", "/")})
+                self.assertEqual(r.returncode, 1)
+                self.assertIn(f"{path}（grep 出錯，沒有檢查完）", r.stdout.decode("utf-8"))
+
+    def test_an_option_that_is_not_known_is_refused(self):
+        self.assertEqual(self.refused(self.repo({"docs/a.md": "x\n"}), [], "--al")[0], 1)
 
 
 class PythonVersion(unittest.TestCase):

@@ -43,6 +43,8 @@ AI 可以做什麼，以 `CLAUDE.md`「按清單測試的額外授權」為準�
 
 ## 開始之前
 
+`plan` 與 `run` 才要做。`status` 只讀資料夾，不用開瀏覽器。
+
 1. **設定檔**：執行 `python3 scripts/checklist/config.py --env '<設定檔>'`。接著做已有的資料夾時，`<設定檔>` 用 `<S>/session.json` 的 `env_path`。沒有設定檔，請測試人員把 `.env.example` 複製成 `.env` 後自己填；填錯就把程式印出的問題轉告。**AI 不開設定檔**，只看這支程式的輸出。
 2. **瀏覽器**：照 [`test-game-brand`](../test-game-brand/SKILL.md)「瀏覽器就緒」的步驟 1～4 做。AI 開空白頁；測試人員在那個視窗到站點登入前台，再開一個分頁登入後台。
 3. **讀試算表**：用測試人員已登入 Google 的瀏覽器（Claude in Chrome 擴充功能），動手前先問可不可以用。沒有這個工具就照下面的「瀏覽器不能用時」。
