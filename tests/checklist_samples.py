@@ -471,7 +471,9 @@ def edit(suffix, **kw):
 
 
 def approve(tc, session, home=None, quote="可以", replace=False):
-    """用設定檔的主機名確認計畫。"""
+    """印出確認畫面，再用設定檔的主機名確認計畫。"""
+    r = call("plan_render.py", "--session", session, home=home)
+    tc.assertEqual(r.returncode, 0, r.stderr)
     site = load(session, "config.json")["site"]
     hosts = ("--front-host", site["front_host"], "--admin-host", site["admin_host"])
     again = ("--replace",) if replace else ()

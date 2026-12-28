@@ -382,7 +382,7 @@ class Cases(unittest.TestCase):
         self.assertEqual(len(ix), 15)  # 2 types × (5 items + 1 pre-check) + 3 cases
         self.assertEqual(
             (ix["case/1"]["name"], ix["case/1"]["label"], ix["case/1"]["text"]),
-            ("case 1", "case 1 看{遊戲商}的遊戲商入口", "看{遊戲商}的遊戲商入口；預期：有{遊戲商}入口、圖片正常"),
+            ("case 1", "case 1 看{遊戲商}的遊戲商入口", "遊戲入口／遊戲商入口／電腦版；看{遊戲商}的遊戲商入口；預期：有{遊戲商}入口、圖片正常"),
         )
         a, z = {"name": "甲", "type": "電子"}, {"name": "乙", "type": "捕魚"}
         self.assertEqual(
@@ -401,7 +401,7 @@ class Cases(unittest.TestCase):
         import build_snapshot as b
 
         ix = b.index_items(snap(case_session(self, cases_rows([("入口", "", "", "看樣板商\n再看圖片", "好")]))[0]))
-        self.assertEqual((ix["case/1"]["label"], ix["case/1"]["text"]), ("case 1 看{遊戲商} 再看圖片", "看{遊戲商}\n再看圖片；預期：好"))
+        self.assertEqual((ix["case/1"]["label"], ix["case/1"]["text"]), ("case 1 看{遊戲商} 再看圖片", "入口；看{遊戲商}\n再看圖片；預期：好"))
 
     def test_link_column(self):
         rows = cases_rows(CASES, link_col=True)

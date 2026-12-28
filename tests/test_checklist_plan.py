@@ -82,6 +82,19 @@ class Plan(unittest.TestCase):
         ("governs_unknown", dict(entries=edit("是否有大廳#1", governs=["電子/事前確認/是否有大廳#1"]))),
         ("provider_name_in_text", dict(entries=edit("廠商名稱#1", expect="看到甲"))),
         ("provider_name_in_text", dict(entries=edit("廠商名稱#1", fail_when="不是甲"))),
+        ("derive_not_tested", dict(entries=edit("case/1", will_test=False, skip_reason="tester_excluded", skip_quote="不用"))),  # the only case of 廠商入口圖
+        ("derive_not_tested", dict(entries=edit("case/2", will_test=False, skip_reason="tester_excluded", skip_quote="不用"))),  # 遊戲入口圖 has its own test too
+        ("derive_unknown", dict(entries=edit("是否有大廳#1", derive_from=["case/1"]))),
+        ("skip_reason_untrue", dict(entries=edit("case/1", will_test=False, skip_reason="no_method", method={"source": "case", "text": ""}))),
+        ("skip_reason_untrue", dict(entries=edit("廠商入口圖#1", will_test=False, skip_reason="no_method", method={"source": "case", "text": ""}))),
+        ("method_missing", dict(entries=edit("廠商名稱#1", method={"source": "supplement", "text": "\u200b \n"}))),
+        ("search_places_missing", dict(entries=edit("廠商名稱#1", search_places=["遊戲選單", " "]))),
+        ("fail_when_missing", dict(entries=edit("廠商名稱#1", fail_when="\u200b"))),
+        ("source_not_case", dict(entries=edit("廠商名稱#1", method={"source": "case", "text": "看名稱"}))),
+        ("source_not_case", dict(entries=edit("是否有大廳#1", method={"source": "case", "text": "看大廳"}))),
+        ("entrance_id", dict(providers=lambda ps: [{**ps[0], "entrances": [{**ps[0]["entrances"][0], "id": " "}]}])),
+        ("entrance_id", dict(providers=lambda ps: [{**ps[0], "entrances": [{**ps[0]["entrances"][0], "id": "9001/1\n不會測 0 項"}]}])),
+        ("entrance_id", dict(providers=lambda ps: [{**ps[0], "entrances": [{**e, "id": "9001/1"} for e in ps[0]["entrances"]]}])),
     ]
 
     def test_red_samples(self):
@@ -90,6 +103,41 @@ class Plan(unittest.TestCase):
                 rc, codes = self.codes(**over)
                 self.assertEqual(rc, 1)
                 self.assertIn(code, codes)
+
+    def test_item_of_a_skipped_case_is_decided_in_the_plan_too(self):
+        skip = dict(will_test=False, skip_reason="tester_excluded", skip_quote="不用")
+        for name, item in (("skipped_as_well", skip), ("tested_by_itself", dict(own_test=True, derive_from=[], method={"source": "supplement", "text": "看圖"}))):
+            with self.subTest(name):
+                self.assertEqual(self.codes(entries=lambda es: edit("廠商入口圖#1", **item)(edit("case/1", **skip)(es))), (0, []))
+
+    def test_item_without_any_method_may_be_skipped(self):
+        self.assertEqual(self.codes(entries=edit("遊戲動畫#1", will_test=False, skip_reason="no_method", method={"source": "supplement", "text": " "})), (0, []))
+
+    def test_methods_are_never_from_a_case_without_test_cases(self):
+        self.assertIn("source_not_case", self.codes(dict(env_text=NO_CASES_ENV), entries=edit("廠商名稱#1", method={"source": "case", "text": "看名稱"}))[1])
+
+    def test_money_in_the_path_of_a_case_counts(self):
+        case = lambda *path: dict(case_rows=cases_rows([*CASES, (*path, "開啟遊戲看畫面", "顯示正確")]))
+        self.assertEqual(self.codes(case("遊戲畫面", "大小", "顯示")), (0, []))
+        for path in (("餘額與派彩", "大小", "顯示"), ("遊戲畫面", "額度", "顯示"), ("遊戲畫面", "大小", "注單")):
+            with self.subTest(path):
+                self.assertEqual(self.codes(case(*path)), (1, ["money_visual"]))
+
+    def test_the_list_of_games_must_be_the_lobby_of_this_provider(self):
+        for name, path, wrong in (
+            ("of_another_provider", "evidence/games-乙.json", {"provider": "乙"}),
+            ("outside_the_evidence_folder", "lobby.json", {}),
+            ("outside_by_another_spelling", "evidence/../lobby.json", {}),
+            ("blank_name", "evidence/lobby.json", {"games": ["G1", "G2", "G3", "G4", "G5", "G6", "G8", " "]}),
+            ("name_of_two_lines", "evidence/lobby.json", {"games": ["G1", "G2", "G3", "G4", "G5", "G6", "G8", "G7\nG9"]}),
+            ("two_games_of_one_name", "evidence/lobby.json", {"games": ["G1", "G2", "G3", "G4", "G5", "G6", "G8", "G8"]}),
+            ("not_names", "evidence/lobby.json", {"games": 8}),
+        ):
+            with self.subTest(name):
+                s, _ = std_session(self)
+                mk_plan(s, providers=lambda ps: [{**ps[0], "games_evidence": path}])
+                write_json(os.path.join(s, path), {**load(s, "evidence", "games-甲.json"), **wrong})
+                self.assertIn("games_evidence", [p["code"] for p in last_json(run("plan_validate.py", "--session", s))["problems"]])
 
     def test_edited_snapshot_is_noticed(self):
         s, _ = std_session(self)
@@ -130,7 +178,8 @@ class Plan(unittest.TestCase):
     def test_item_left_to_a_case_needs_that_case_at_every_provider(self):
         two = dict(providers=[("丙", "捕魚"), ("丁", "捕魚")], book=({"name": "測試案例-丙", "gid": "15"},))
         self.assertIn("no_method", self.codes(two)[1])  # 丁 has no test cases
-        self.assertEqual(self.codes(two, entries=edit("廠商入口圖#1", own_test=True)), (0, []))
+        self.assertEqual(self.codes(two, entries=edit("廠商入口圖#1", own_test=True)), (1, ["source_not_case"]))
+        self.assertEqual(self.codes(two, entries=edit("廠商入口圖#1", own_test=True, method={"source": "supplement", "text": "看圖"})), (0, []))
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@
      不會用著別間遊戲商的名稱測。寫法不同、沒有換的列在 near_misses。
   4. 表單與公版都有的全檢表，記下兩邊的差異（vs_template）。
   5. 跟上次確認過的同一種清單比對（diff）。上次的清單存在共用資料夾的 lists-seen.json，確認計畫時才更新。
+     這兩種差異不算清單的內容；印確認畫面時會重新比對。
 
 一次測試只用一份 test case：兩間遊戲商的內容（名稱以外）不同時停下，請分開測。
 
@@ -52,13 +53,14 @@ def _checklist_entries(type_name, checklist):
 
 
 def _case_entry(case):
-    name = f"case {case['no']}"
-    return {"id": case["id"], "section": "case", "type": None, "name": name, "text": f"{case['action']}；預期：{case['expected']}",
+    name, path = f"case {case['no']}", "／".join(filter(None, case["path"]))
+    return {"id": case["id"], "section": "case", "type": None, "name": name,
+            "text": "；".join(filter(None, (path, case["action"], f"預期：{case['expected']}"))),
             "label": f"{name} {common.norm(case['action'])}", "hash": case["hash"]}
 
 
 def index_items(snapshot):
-    """每一項（事前確認、測試項目、case）依識別碼排好。label 是給人看的名稱，一定是一行。"""
+    """每一項（事前確認、測試項目、case）依識別碼排好。text 是清單上寫的全部內容；label 是給人看的名稱，一定是一行。"""
     entries = [entry for type_name, checklist in snapshot["checklists"].items() for entry in _checklist_entries(type_name, checklist)]
     if snapshot["cases"]:
         entries += [_case_entry(case) for case in snapshot["cases"]["items"]]
@@ -184,6 +186,14 @@ def difference(checklist, template):
     }
 
 
+def differences(session, snapshot, tabs):
+    """這次的清單跟上次確認過的（diff）、跟公版（vs_template）差在哪裡。"""
+    templates = {entry["key"]: entry for entry in tabs["to_compare"]}
+    vs_template = {type_name: difference(checklist, read_checklist(session, templates[key], type_name))
+                   for type_name, checklist in snapshot["checklists"].items() if (key := f"template-checklist-{type_name}") in templates}
+    return {"diff": compare_with_last_time(snapshot), "vs_template": vs_template}
+
+
 def other_spellings(items, name):
     """各項 case 裡寫法不同、沒有換掉的遊戲商名稱。"""
     texts = ((item["id"], field, text) for item in items
@@ -228,14 +238,11 @@ def build(session):
     template_cases = common.read_json(os.path.join(session, "config.json"))["template_cases"] or {}
     entries = {entry["key"]: entry for entry in tabs["to_capture"] + tabs["to_compare"]}
 
-    checklists, vs_template = {}, {}
+    checklists = {}
     for type_name in tabs["types"]:
         checklist = read_checklist(session, entries[f"checklist-{type_name}"], type_name)
         names = [p["name"] for p in tabs["providers"] if p["type"] == type_name]
         checklists[type_name] = {**checklist, "providers_without_column": providers_without_column(checklist, names)}
-        template = entries.get(f"template-checklist-{type_name}")
-        if template:
-            vs_template[type_name] = difference(checklist, read_checklist(session, template, type_name))
 
     case_lists, sources = {}, {}
     for provider in tabs["cases"]:
@@ -247,7 +254,7 @@ def build(session):
         cases = {"items": items, "list_sha256": common.sha256_text(common.canon([[case["id"], case["hash"]] for case in items])), "sources": sources}
 
     snapshot = {"schema": 1, "built_at": common.now_ts(), "verdict_labels": VERDICT_LABELS, "checklists": checklists, "cases": cases}
-    return {**snapshot, "diff": compare_with_last_time(snapshot), "vs_template": vs_template, "sha256": content_hash(snapshot)}
+    return {**snapshot, **differences(session, snapshot, tabs), "sha256": content_hash(snapshot)}
 
 
 def counts(snapshot):

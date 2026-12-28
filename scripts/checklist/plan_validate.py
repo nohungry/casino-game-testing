@@ -8,7 +8,7 @@
 檢查的是 AI 寫的 plan.json（欄位見 docs/checklist-run.md）。先看欄位的型態，都對了才檢查內容：
   - 計畫是照現在這份清單寫的；遊戲商、入口、要測的遊戲都符合規定。
   - 清單的每一項剛好出現一次。
-  - 會測的項目有測法、預期、什麼情況算未通過；需要的能力這一版已經有。
+  - 會測的項目有測法、預期、什麼情況算未通過；需要的能力這一版已經有；用來判定它的 case 也都會測。
   - 金額類的項目不能只靠看畫面或比對文字判定。
   - 不會測的項目，原因在規定的幾種之內，而且是真的（例如這一版做得到的，不能寫這一版還不能測）。
   - 文字裡不直接寫遊戲商名稱，要寫 {遊戲商}：確認過的測法會沿用到下一間遊戲商。
@@ -23,7 +23,7 @@ import sys
 import build_snapshot
 import common
 import kinds
-from shapes import has_shape, is_count, is_flag, is_list_of, is_text, is_text_or_none, is_texts, one_of
+from shapes import has_shape, is_count, is_evidence_path, is_flag, is_list_of, is_one_line, is_text, is_text_or_none, is_texts, one_of
 
 SCOPES = ("game", "entrance", "provider")
 ROLES = ("main", "backup", "second_member")
@@ -36,7 +36,8 @@ TEXTS = {
     "platform_not_pc": "平台只能是 PC",
     "provider_mismatch": "遊戲商跟這次要測的不同",
     "entrance_main": "主要入口要剛好一個",
-    "games_evidence": "大廳的遊戲清單不存在，或總數跟它不同",
+    "entrance_id": "入口的編號是空的、有多餘的空白，或寫了不只一次",
+    "games_evidence": "大廳的遊戲清單不在 evidence/ 裡、不是這間遊戲商的、名稱有重複或多餘的空白，或總數跟它不同",
     "games_duplicate": "同一款遊戲寫了不只一次",
     "games_not_in_lobby": "大廳的遊戲清單裡沒有這款遊戲",
     "games_count": "要測的遊戲數不對：回歸測試是 5 款（大廳不到 5 款就全部），新遊戲商是全部、沒有替補",
@@ -50,15 +51,18 @@ TEXTS = {
     "needs_unknown": "沒有這種能力",
     "precheck_kind": "事前確認的種類要是 precheck、範圍要是 provider；其他項目不能用 precheck",
     "launch_scope": "只有範圍是 game 的項目可以標成開啟遊戲",
-    "derive_unknown": "derive_from 只能寫清單裡的 case",
+    "derive_unknown": "只有測試項目可以用 derive_from，而且只能寫清單裡的 case",
+    "derive_not_tested": "用來判定它的 case 這次不會測：拿掉那個 case 改成自己測，或這一項也寫不會測",
     "no_method": "沒有辦法得到結果：不自己測，也沒有適用這間遊戲商的 case",
+    "source_not_case": "測法的來源寫 case，但是沒有適用這間遊戲商的 case；AI 自己寫的測法要寫 supplement",
     "governs_unknown": "governs 只能由事前確認使用，而且要是同一個類型的測試項目",
     "provider_name_in_text": "文字裡不要直接寫遊戲商名稱，改寫 {遊戲商}",
     "skip_reason_bad": "不會測的原因不在規定的幾種之內",
     "skip_quote_missing": "測試人員指定不測的，要附原話",
     "skip_reason_untrue": "不會測的原因跟計畫寫的不符",
+    "method_missing": "沒有寫怎麼測",
     "fail_when_missing": "沒有寫預期，或沒有寫什麼情況算未通過",
-    "search_places_missing": "沒有寫要找過哪些地方才能說沒有這個功能",
+    "search_places_missing": "沒有寫要找過哪些地方才能說沒有這個功能，或其中有空白的",
     "kind_not_available": "這種檢查這一版還不能做",
     "capability_off": "需要的能力這一版還沒有",
     "money_visual": "金額類的項目不能只靠看畫面或比對文字判定",
@@ -111,12 +115,20 @@ def shape_problems(plan):
 # ---- 計畫整體與各遊戲商 ----
 
 
+def is_games(value):
+    """遊戲的名稱：每一個都有內容，而且不重複（遊戲只用名稱辨認）。"""
+    return isinstance(value, list) and all(map(is_one_line, value)) and len(set(value)) == len(value)
+
+
 def lobby_games(session, provider):
-    """大廳的遊戲清單（計畫階段讀好的證據檔）；讀不到是 None。"""
-    try:
-        return common.read_session(session, *provider["games_evidence"].split("/"))["games"]
-    except (OSError, ValueError, KeyError, TypeError):
+    """大廳的遊戲清單（計畫階段讀好的證據檔）；讀不到、不是這間遊戲商的、或名稱不對，都是 None。"""
+    if not is_evidence_path(provider["games_evidence"]):
         return None
+    try:
+        lobby = common.read_session(session, provider["games_evidence"])
+    except (OSError, ValueError):
+        return None
+    return lobby["games"] if has_shape(lobby, {"provider": one_of([provider["name"]]), "games": is_games}) else None
 
 
 def names_with_role(provider, role):
@@ -129,6 +141,9 @@ def provider_problems(session, provider, mode):
     main, backups, second = (names_with_role(provider, role) for role in ROLES)
     if sum(entrance["main"] for entrance in provider["entrances"]) != 1:
         codes.append("entrance_main")
+    entrances = [entrance["id"] for entrance in provider["entrances"]]
+    if not all(map(is_one_line, entrances)) or len(set(entrances)) != len(entrances):
+        codes.append("entrance_id")
     lobby = lobby_games(session, provider)
     if lobby is None or provider["total_games"] != len(lobby):
         codes.append("games_evidence")
@@ -176,8 +191,9 @@ def missing_or_repeated(plan, index):
 class EntryChecks:
     """檢查計畫裡的一項。各個方法回傳問題代碼的清單。"""
 
-    def __init__(self, snapshot, tabs, config):
+    def __init__(self, plan, snapshot, tabs, config):
         self.snapshot, self.providers = snapshot, tabs["providers"]
+        self.not_tested = {entry["id"] for entry in plan["entries"] if not entry["will_test"]}
         self.index = build_snapshot.index_items(snapshot)
         self.names = [p["name"] for p in self.providers] + [(config["template_cases"] or {}).get("name")]
 
@@ -208,11 +224,14 @@ class EntryChecks:
     def relations(self, entry):
         """由哪些 case 判定、事前確認管哪些項目。"""
         codes = []
-        if any(self.section(case) != "case" for case in entry["derive_from"]):
+        section = self.section(entry["id"])
+        if any(self.section(case) != "case" for case in entry["derive_from"]) or (entry["derive_from"] and section != "item"):
             codes.append("derive_unknown")
-        if self.section(entry["id"]) == "item" and not entry["own_test"] and self.left_without_a_case(entry):
+        if section == "item" and not entry["own_test"] and self.left_without_a_case(entry):
             codes.append("no_method")
-        if entry["governs"] and not (self.section(entry["id"]) == "precheck" and all(self.same_type_item(entry["id"], i) for i in entry["governs"])):
+        if entry["method"]["source"] == "case" and section != "case" and self.left_without_a_case(entry):
+            codes.append("source_not_case")
+        if entry["governs"] and not (section == "precheck" and all(self.same_type_item(entry["id"], i) for i in entry["governs"])):
             codes.append("governs_unknown")
         return codes
 
@@ -246,21 +265,26 @@ class EntryChecks:
         if reason not in kinds.SKIP_REASONS:
             return ["skip_reason_bad"]
         if reason == "tester_excluded":
-            return [] if (entry["skip_quote"] or "").strip() else ["skip_quote_missing"]
+            return [] if common.norm(entry["skip_quote"]) else ["skip_quote_missing"]
+        has_case = self.section(entry["id"]) == "case" or bool(entry["derive_from"])
         true = {
             "capability_off": self.kind_of_later_stage(entry) or self.needs_later_stage(entry),
             "no_account": "second_account" in entry["needs"],
-            "no_method": not entry["method"]["text"].strip(),
+            "no_method": not has_case and not common.norm(entry["method"]["text"]),
         }[reason]
         return [] if true else ["skip_reason_untrue"]
 
     def tested(self, entry):
         """會測的項目：寫得完整，而且這一版做得到。"""
         codes = []
-        if not entry["expect"].strip() or not entry["fail_when"].strip():
+        if not common.norm(entry["method"]["text"]):
+            codes.append("method_missing")
+        if not common.norm(entry["expect"]) or not common.norm(entry["fail_when"]):
             codes.append("fail_when_missing")
-        if entry["kind"] != "precheck" and not entry["search_places"]:
+        if entry["kind"] != "precheck" and not (entry["search_places"] and all(map(common.norm, entry["search_places"]))):
             codes.append("search_places_missing")
+        if self.not_tested & set(entry["derive_from"]):
+            codes.append("derive_not_tested")
         if self.kind_of_later_stage(entry):
             codes.append("kind_not_available")
         if self.needs_later_stage(entry):
@@ -280,7 +304,7 @@ def validate(session):
         return wrong_shape
     snapshot = common.read_session(session, "lists", "test-list.json")
     tabs = common.read_session(session, "lists", "tabs.json")
-    checks = EntryChecks(snapshot, tabs, common.read_session(session, "config.json"))
+    checks = EntryChecks(plan, snapshot, tabs, common.read_session(session, "config.json"))
     found = plan_problems(session, plan, snapshot, tabs) + missing_or_repeated(plan, checks.index)
     return found + [each for entry in plan["entries"] for each in checks.problems(entry)]
 

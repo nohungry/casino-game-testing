@@ -7,22 +7,26 @@
 
 內容全部由檔案產生（plan.json、清單存檔、設定檔），AI 不自己寫，也不刪改。沒有的情況不印。
 計畫有問題時不印畫面，改列出問題（同 plan_validate.py）。
+印出的內容同時存成 plan-screen.json；plan_approve.py 用它核對，確認的就是最後印出的這一份計畫。
 
 最後一行輸出 {"ok": true}。
 退出碼：0 已印出；1 計畫有問題；2 檔案讀不到。
 """
+import os
 import sys
 
 import build_snapshot
 import common
 import kinds
 import plan_validate
+from common import Refused
 
+SCREEN = "plan-screen.json"
 SEVERAL = "各間遊戲商"  # 一項適用好幾間遊戲商時，{遊戲商} 顯示成這幾個字
 
 
 class Texts:
-    """把清單與計畫裡的文字變成給人看的樣子：{遊戲商} 換成這一項適用的遊戲商。"""
+    """把清單與計畫裡的文字變成給人看的樣子：{遊戲商} 換成這一項適用的遊戲商，而且一定是一行。"""
 
     def __init__(self, snapshot, providers):
         self.snapshot, self.providers = snapshot, providers
@@ -31,7 +35,7 @@ class Texts:
 
     def fill(self, text, item_id):
         names = [p["name"] for p in self.providers if build_snapshot.applies(self.snapshot, item_id, p)]
-        return common.fill_name(text, names[0] if len(names) == 1 else SEVERAL)
+        return common.fill_name(common.norm(text), names[0] if len(names) == 1 else SEVERAL)
 
     def label(self, item_id):
         return self.fill(self.index[item_id]["label"], item_id)
@@ -43,7 +47,7 @@ class Texts:
 
 
 def join(texts):
-    return "、".join(map(str, texts))
+    return "、".join(common.norm(str(text)) for text in texts)
 
 
 def provider_lines(provider, new_provider):
@@ -57,7 +61,7 @@ def provider_lines(provider, new_provider):
 
 
 def workbook_lines(tabs):
-    title = f"表單「{tabs['book_title']}」"
+    title = f"表單「{common.norm(tabs['book_title'])}」"
     if tabs["to_create"]:
         lines = [f"{title}目前缺：{join(tabs['to_create'])}（這一版不寫入表單，缺的清單改讀公版）"]
     else:
@@ -95,7 +99,7 @@ def case_source_text(provider, source, template_name):
         if template_name.lower() == provider.lower():
             return "讀公版，裡面寫的就是這間遊戲商"
         return f"讀公版，「{template_name}」換成「{provider}」共 {source['replaced'][template_name]} 處"
-    text = f"讀表單分頁「{source['tab_name']}」"
+    text = f"讀表單分頁「{common.norm(source['tab_name'])}」"
     if source["leftover_template_name"]:
         text += f"，還留著公版的名稱「{template_name}」{source['leftover_template_name']} 處，已當成「{provider}」"
     elif template_name and not any(source["replaced"].values()):
@@ -143,7 +147,7 @@ def skipped_lines(plan, texts):
         return []
     lines = [f"不會測 {len(skipped)} 項："]
     for entry in skipped:
-        quote = f"「{entry['skip_quote']}」" if entry["skip_reason"] == "tester_excluded" else ""
+        quote = f"「{common.norm(entry['skip_quote'])}」" if entry["skip_reason"] == "tester_excluded" else ""
         lines.append(f"  - {texts.label_with_type(entry['id'])}：{kinds.SKIP_REASONS[entry['skip_reason']]}{quote}")
     return lines
 
@@ -167,13 +171,14 @@ def look_closer_lines(plan, snapshot, texts):
 
 
 def render(session):
-    """確認畫面的全部文字。計畫要先通過 plan_validate。"""
+    """確認畫面，一行一個字串。計畫要先通過 plan_validate。"""
     plan, config, mode = (common.read_session(session, name) for name in ("plan.json", "config.json", "session.json"))
     snapshot, tabs = (common.read_session(session, "lists", name) for name in ("test-list.json", "tabs.json"))
+    snapshot.update(build_snapshot.differences(session, snapshot, tabs))  # 重新比對，不用存檔裡的
     texts = Texts(snapshot, tabs["providers"])
     new_provider = mode["mode"] == "new_provider"
     site = config["site"]
-    lines = [
+    return [
         "按清單測試計畫　" + ("新遊戲商" if new_provider else "回歸測試"),
         f"站點：{site['label']}　前台 {site['front_host']}　後台 {site['admin_host']}　平台：電腦版",
         *(line for provider in plan["providers"] for line in provider_lines(provider, new_provider)),
@@ -185,7 +190,11 @@ def render(session):
         *governs_lines(plan, texts),
         *look_closer_lines(plan, snapshot, texts),
     ]
-    return "\n".join(lines)
+
+
+def screen_of(session):
+    """現在這份計畫的確認畫面，連同計畫的雜湊：畫面上沒有列出的內容改了，也看得出來。"""
+    return {"schema": 1, "plan_sha256": common.sha256_text(common.canon_sorted(common.read_session(session, "plan.json"))), "lines": render(session)}
 
 
 def main(argv=None):
@@ -195,12 +204,15 @@ def main(argv=None):
     a = ap.parse_args(argv)
     try:
         problems = plan_validate.validate(a.session)
-        text = None if problems else render(a.session)
+        if problems:
+            return common.fail(plan_validate.describe(problems), common.EXIT_FAIL)
+        screen = screen_of(a.session)
+        common.write_json_atomic(os.path.join(a.session, SCREEN), screen)
+    except Refused as e:
+        return common.fail(list(e.args))
     except (OSError, ValueError, KeyError, TypeError) as e:
         return common.fail([f"--session：讀不到 {a.session} 裡的計畫或清單存檔（{type(e).__name__}）"])
-    if problems:
-        return common.fail(plan_validate.describe(problems), common.EXIT_FAIL)
-    print(text)
+    print("\n".join(screen["lines"]))
     common.emit({"ok": True})
     return common.EXIT_OK
 

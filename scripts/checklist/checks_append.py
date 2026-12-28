@@ -26,7 +26,6 @@
 退出碼：0 已寫入；2 不能寫（沒有寫入任何東西）。
 """
 import os
-import re
 import sys
 
 import build_snapshot
@@ -37,7 +36,7 @@ import plan_approve
 from checks_validate import CHANGES, CHECKS, LOGS
 from common import Refused
 from plan_validate import SOURCES, names_with_role
-from shapes import has_shape, is_count, is_list_of, is_text, is_text_or_none, is_texts, one_of
+from shapes import has_shape, is_count, is_evidence_path, is_list_of, is_text, is_text_or_none, is_texts, one_of
 from states import as_ruled
 
 DECISIONS = "decisions.json"
@@ -188,8 +187,7 @@ def about_evidence(session, row):
     used_shots = {(file["sha256"], file["mtime_epoch"]) for file in used}  # 換檔名、換寫法的同一張截圖
     found = []
     for name in row["evidence"]:
-        # 檔名最後的點與空格 Windows 會去掉，同一個檔案就有兩種寫法
-        require(re.fullmatch(r"evidence/[^/\\:]*[^/\\:. ]", name), f"證據檔要在這次資料夾的 evidence/ 裡，寫成 evidence/<檔名>：{name}")
+        require(is_evidence_path(name), f"證據檔要在這次資料夾的 evidence/ 裡，寫成 evidence/<檔名>：{name}")
         path = session.path(name)
         require(os.path.isfile(path), f"沒有這個證據檔：{name}")
         require(is_image(path), f"證據檔要是截圖（png、jpg、webp）：{name}")

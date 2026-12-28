@@ -6,12 +6,12 @@
   python3 scripts/checklist/plan_approve.py approve --session <資料夾> --front-host <主機名> --admin-host <主機名> --quote <測試人員的原話> [--replace]
   python3 scripts/checklist/plan_approve.py check --session <資料夾> [--front-host <主機名> --admin-host <主機名>]
 
-approve：計畫沒有問題、主機名跟設定檔相同、設定檔沒有改過，才寫 plan-approval.json。
+approve：計畫沒有問題、確認畫面印的就是現在這份計畫、主機名跟設定檔相同、設定檔沒有改過，才寫 plan-approval.json。
   - --quote 照抄測試人員的回覆。回覆帶條件時不能當成同意：先改計畫，重新印確認畫面，再問一次。
   - 已經確認過時要加 --replace；舊的紀錄移到 plan-approval-history.jsonl。
   - 同時寫 supplements.tsv（AI 草擬的補測做法，方便貼回 test case 分頁），並記下這次確認過的清單。
 
-check：重新算計畫、清單、設定、分頁的雜湊，跟確認時的比。確認只對這個資料夾有效，複製到別處就不算。
+check：重新算計畫、清單、設定、分頁、大廳遊戲清單的雜湊，跟確認時的比。確認只對這個資料夾有效，複製到別處就不算。
 
 最後一行輸出 {"ok": true}，或 {"ok": false, "problems": [代碼]}；代碼的意思見 LABELS。
 退出碼：0 成功；1（check）跟確認時不同；2（approve）不能確認，沒有寫入任何東西。
@@ -26,6 +26,7 @@ import config
 import host_check
 import plan_render
 import plan_validate
+from common import Refused
 
 RECORD = "plan-approval.json"
 HISTORY = "plan-approval-history.jsonl"
@@ -36,6 +37,7 @@ LABELS = {
     "snapshot_changed": "清單存檔在確認後被改過，要重新確認",
     "config_changed": "資料夾裡的 config.json 在確認後被改過",
     "tabs_changed": "lists/tabs.json 在確認後被改過",
+    "games_changed": "大廳的遊戲清單在確認後被改過或不見了",
     "mode_changed": "測試種類跟確認時不同",
     "book_changed": "表單跟確認時不同",
     "env_changed": "設定檔（.env）跟這次開始時不同，或讀不到",
@@ -44,19 +46,24 @@ LABELS = {
 }
 # 確認紀錄的鍵 → 現在重算的值不同時的代碼
 COMPARED = {"plan_sha256": "plan_changed", "snapshot_sha256": "snapshot_changed", "config_sha256": "config_changed", "tabs_sha256": "tabs_changed",
-            "mode": "mode_changed", "session_dir": "moved"}
+            "games_sha256": "games_changed", "mode": "mode_changed"}
 SUPPLEMENT_HEADER = ("類型", "全檢表項目", "測試內容", "預期結果", "未通過條件")
+
+
+def sha256_if_there(path):
+    return common.sha256_file(path) if os.path.isfile(path) else None
 
 
 def current_state(session):
     """確認時要記下、之後要比對的值，全部由檔案的內容重算。"""
-    tabs = common.read_session(session, "lists", "tabs.json")
+    plan, tabs = common.read_session(session, "plan.json"), common.read_session(session, "lists", "tabs.json")
     info = common.read_session(session, "session.json")
     return {
-        "plan_sha256": common.sha256_text(common.canon_sorted(common.read_session(session, "plan.json"))),
+        "plan_sha256": common.sha256_text(common.canon_sorted(plan)),
         "snapshot_sha256": build_snapshot.content_hash(common.read_session(session, "lists", "test-list.json")),
         "config_sha256": config.content_hash(common.read_session(session, "config.json")),
         "tabs_sha256": common.sha256_text(common.canon_sorted(tabs)),
+        "games_sha256": {provider["name"]: sha256_if_there(os.path.join(session, provider["games_evidence"])) for provider in plan["providers"]},
         "mode": info["mode"],
         "book": {"id": info["book"]["id"], "title": tabs["book_title"]},
         "session_dir": common.absolute(session),
@@ -76,6 +83,8 @@ def approved(session):
         return ["not_approved"]
     record, now = common.read_json(path), current_state(session)
     codes = [code for key, code in COMPARED.items() if record[key] != now[key]]
+    if not common.same_path(record["session_dir"], now["session_dir"]):
+        codes.append("moved")
     if record["book"]["id"] != now["book"]["id"]:
         codes.append("book_changed")
     if not env_still_gives(session, record["config_sha256"]):
@@ -101,8 +110,16 @@ def supplements(plan, snapshot, providers):
     return "".join("\t".join(cell(text) for text in row) + "\n" for row in rows)
 
 
+def was_shown(session):
+    """最後印出的確認畫面，是不是現在這份計畫的。"""
+    path = os.path.join(session, plan_render.SCREEN)
+    return os.path.exists(path) and common.read_json(path) == plan_render.screen_of(session)
+
+
 def reasons_not_to_approve(a):
     problems = plan_validate.describe(plan_validate.validate(a.session))
+    if not problems and not was_shown(a.session):
+        problems.append("確認畫面還沒印過，或印出之後計畫、清單改過：重新執行 plan_render.py，請測試人員看過再確認")
     problems += [LABELS[code] for code in host_check.host_problems(a.session, a.front_host, a.admin_host)]
     if not a.quote.strip():
         problems.append("--quote：要照抄測試人員的回覆，不能是空白")
@@ -118,16 +135,25 @@ def do_approve(a):
     if problems:
         return common.fail(problems)
     path = os.path.join(a.session, RECORD)
-    if os.path.exists(path):
-        common.append_jsonl(os.path.join(a.session, HISTORY), common.read_json(path))
+    earlier = common.read_json(path) if os.path.exists(path) else None
     site = common.read_session(a.session, "config.json")["site"]
     snapshot = common.read_session(a.session, "lists", "test-list.json")
     providers = common.read_session(a.session, "lists", "tabs.json")["providers"]
     text = supplements(common.read_session(a.session, "plan.json"), snapshot, providers)
+    record = {
+        "schema": 1,
+        **current_state(a.session),
+        "screen_sha256": common.sha256_file(os.path.join(a.session, plan_render.SCREEN)),
+        "hosts": {"front": site["front_host"], "admin": site["admin_host"]},
+        "quote": a.quote,
+        "approved_at": common.now_ts(),
+    }
+    # 到這裡都只有讀。確認紀錄最後才寫：前面任何一個檔案寫不進去，原本有沒有確認都不變，排除後再執行一次就好
     common.write_text_atomic(os.path.join(a.session, SUPPLEMENTS), text)
-    hosts = {"front": site["front_host"], "admin": site["admin_host"]}
-    common.write_json_atomic(path, {"schema": 1, **current_state(a.session), "hosts": hosts, "quote": a.quote, "approved_at": common.now_ts()})
     build_snapshot.remember_lists(snapshot)
+    if earlier:
+        common.append_jsonl(os.path.join(a.session, HISTORY), earlier)
+    common.write_json_atomic(path, record)
     common.emit({"ok": True})
     return common.EXIT_OK
 
@@ -161,8 +187,13 @@ def main(argv=None):
     a = ap.parse_args(argv)
     try:
         return a.do(a)
-    except (OSError, ValueError, KeyError, TypeError) as e:
-        return common.fail([f"--session：讀不到 {a.session} 裡的檔案，或寫不進去（{type(e).__name__}）"])
+    except Refused as e:
+        return common.fail(list(e.args))
+    except OSError as e:
+        file = common.absolute(e.filename2 or e.filename or a.session)
+        return common.fail([f"讀不到或寫不進 {file}（{e.strerror}）；被別的程式開著的話，關掉後再執行一次"])
+    except (ValueError, KeyError, TypeError) as e:
+        return common.fail([f"--session：{a.session} 裡的檔案內容不完整（{type(e).__name__}）"])
 
 
 if __name__ == "__main__":

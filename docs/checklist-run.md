@@ -16,6 +16,7 @@
 | `lists/tabs.json` | 表單有哪些分頁、哪些改讀公版、還缺哪些 |
 | `lists/test-list.json` | 這次要測的清單；之後的程式只認這一份 |
 | `plan.json` | 計畫：每一項怎麼測、不測的原因 |
+| `plan-screen.json` | 最後一次印給測試人員看的確認畫面 |
 | `plan-approval.json` | 測試人員的確認紀錄；重新確認時，舊的移到 `plan-approval-history.jsonl` |
 | `plan-changes.jsonl` | 測試中決定少測的項目、換上的替補遊戲 |
 | `supplements.tsv` | AI 草擬的補測做法，方便貼回 test case 分頁 |
@@ -93,7 +94,7 @@
 | `checklists.<類型>` | 全檢表；沒有用到的類型不在裡面 |
 | `cases` | test case；這次沒有遊戲商用到時是 `null` |
 | `diff.<清單名稱>` | 跟上次確認過的同一種清單比：第一次使用時 `first_use` 是 `true`；不是第一次時，`added` 新增、`removed` 刪除（`id`、`label`）、`changed` 內容改了 |
-| `vs_template.<類型>` | 表單的全檢表跟公版的差異：`only_in_book` 只有表單有、`only_in_template` 只有公版有、`changed` 說明不同 |
+| `vs_template.<類型>` | 表單的全檢表跟公版的差異：`only_in_book` 只有表單有、`only_in_template` 只有公版有、`changed` 說明不同。確認畫面上的差異會重新比對，不用這裡的 |
 | `sha256` | 清單內容的雜湊（不含 `built_at`、`diff`、`vs_template`） |
 
 `checklists.<類型>` 與 `cases.sources.<遊戲商>` 都記著從哪裡讀的：
@@ -200,8 +201,9 @@
 | `snapshot_sha256` | 計畫依據的清單（`test-list.json` 的 `sha256`） |
 | `platform` | 固定是 `PC` |
 | `providers[]` | 每間遊戲商：`name`、`type`、`entrances`、`total_games`、`games_evidence`、`games` |
-| `providers[].entrances[]` | 入口：`id` 平台編號與排序、`state` 狀態、`main` 是不是主要入口（剛好一個） |
-| `providers[].games_evidence` | 大廳遊戲清單的檔案：`provider`、`games`、`captured_at` |
+| `providers[].entrances[]` | 入口：`id` 平台編號與排序（不重複）、`state` 狀態、`main` 是不是主要入口（剛好一個） |
+| `providers[].total_games` | 大廳一共有幾款遊戲 |
+| `providers[].games_evidence` | 大廳遊戲清單的檔案 `evidence/<檔名>`：`provider` 遊戲商、`games` 每一款遊戲的名稱、`captured_at` 讀取的時間。遊戲只用名稱辨認：多餘的空白要去掉，同名的在後面加編號分開 |
 | `providers[].games[]` | 要測的遊戲：`role` 是 `main` 主要、`backup` 替補、`second_member` 第二個會員 |
 | `entries[]` | 清單的每一項剛好一筆 |
 
@@ -212,8 +214,8 @@
 | `id` | 清單的識別碼 |
 | `scope` | 範圍：`game` 每款遊戲、`entrance` 每個入口、`provider` 整間遊戲商 |
 | `kind` | 檢查種類（第 3 節） |
-| `method` | `source` 是 `case` 照 test case、`supplement` 補測；`text` 是做法 |
-| `own_test`、`derive_from` | 全檢表項目：自己測，或由哪些 case 判定；`own_test` 是 `false` 時只看那些 case |
+| `method` | `text` 是做法。`source` 是 `case` 照 test case（適用的每一間遊戲商都要有那個 case），或 `supplement` 補測，由 AI 自己寫 |
+| `own_test`、`derive_from` | 全檢表項目：自己測，或由哪些 case 判定；`own_test` 是 `false` 時只看那些 case。那些 case 這次都要測；有一個不測，這一項要改成自己測，或也寫不會測 |
 | `expect`、`fail_when` | 預期、什麼情況算未通過 |
 | `search_places` | 要找過哪些地方，才能說沒有這個功能 |
 | `needs` | 需要的能力：`look` 看畫面、`bet` 下注、`reports` 讀報表、`second_account` 第二個帳號、`settings` 改設定、`activity` 活動 |
@@ -224,11 +226,13 @@
 
 ## 5. 確認紀錄（plan-approval.json）
 
-由 `plan_approve.py` 寫入。之後每次寫入結果前都重新計算，不同就擋下。
+由 `plan_approve.py` 寫入。只有最後印出的確認畫面就是現在這份計畫時才能確認：`plan-screen.json` 存著那次印出的 `lines` 每一行、`plan_sha256` 計畫的雜湊。之後每次寫入結果前都重新計算，不同就擋下。
 
 | 欄位 | 說明 |
 |---|---|
 | `plan_sha256`、`snapshot_sha256`、`config_sha256`、`tabs_sha256` | 確認時計畫、清單、設定、分頁的雜湊 |
+| `games_sha256.<遊戲商>` | 確認時大廳遊戲清單檔案的雜湊 |
+| `screen_sha256` | 測試人員看過的那一份 `plan-screen.json` 的雜湊 |
 | `mode`、`book`、`hosts` | 測試種類、表單的編號與名稱、前後台主機名 |
 | `session_dir` | 資料夾位置；搬動或複製就不適用 |
 | `quote`、`approved_at` | 測試人員的原話、時間 |

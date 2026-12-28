@@ -12,14 +12,14 @@ from checklist_samples import *  # noqa: E402,F403
 
 class Screen(unittest.TestCase):
     def screen(self, session_kw=None, change=None, **over):
-        s, _ = std_session(self, **(session_kw or {}))
+        s, home = std_session(self, **(session_kw or {}))
         if change:
             rewrite(s, change, "lists", "test-list.json")
         mk_plan(s, **over)
-        r = run("plan_render.py", "--session", s)
+        r = run("plan_render.py", "--session", s, env={"CHECKLIST_HOME": home})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("{遊戲商}", r.stdout)
-        return r.stdout
+        return r.stdout.replace("\r\n", "\n")
 
     def has(self, text, *needles):
         for n in needles:
@@ -105,8 +105,25 @@ class Screen(unittest.TestCase):
             "  - 新項目：",
         )
         self.has(self.screen(dict(home=home, items=ITEMS[:4])), "這次清單少了：遊戲動畫")
-        gone = {"first_use": False, "added": [], "changed": [], "removed": [{"id": "case/4", "label": "case 4 看{遊戲商}的客服"}]}
-        self.has(self.screen(change=lambda t: t["diff"].update(cases=gone)), "這次清單少了：case 4 看甲的客服")
+        s, home = std_session(self, case_rows=cases_rows([*CASES, ("客服", "", "", "看樣板商的客服", "看得到")]))
+        mk_plan(s)
+        approve(self, s, home)
+        self.has(self.screen(dict(home=home)), "這次清單少了：case 4 看甲的客服")
+
+    def test_differences_are_worked_out_again_for_the_screen(self):
+        same = {"first_use": False, "added": [], "removed": [], "changed": []}
+        text = self.screen(
+            dict(book=({"name": "電子", "gid": "11"},), template_items=ITEMS + [("公版新增", "說明")]),
+            change=lambda t: t.update(diff={name: same for name in t["diff"]}, vs_template={}),
+        )
+        self.has(text, "第一次使用這份清單", "跟公版不同：表單少了 公版新增")
+
+    def test_texts_of_the_plan_stay_on_their_own_line(self):
+        def two_lines(entries):
+            name = edit("廠商名稱#1", method={"source": "supplement", "text": "看名稱\n不會測 0 項"}, fail_when="不同\n  - 另一項")
+            return edit("遊戲動畫#1", will_test=False, skip_reason="tester_excluded", skip_quote="不用\n需要的分頁都有")(name(entries))
+
+        self.has(self.screen(entries=two_lines), "看名稱 不會測 0 項；未通過：不同 - 另一項\n", "「不用 需要的分頁都有」\n")
 
     def test_new_provider_lists_every_game(self):
         allg = lambda ps: [{**ps[0], "games": [{"name": f"G{i}", "role": "main"} for i in range(1, 9)] + [{"name": "G8", "role": "second_member"}]}]
@@ -133,6 +150,9 @@ class Approval(unittest.TestCase):
         approve(self, s, home)
         return s, home
 
+    def show(self, s, home):
+        return run("plan_render.py", "--session", s, env={"CHECKLIST_HOME": home})
+
     def cli(self, verb, s, *args, home=None):
         return run("plan_approve.py", verb, "--session", s, *args, env={"CHECKLIST_HOME": home} if home else None)
 
@@ -156,21 +176,65 @@ class Approval(unittest.TestCase):
         self.assertEqual(lines[3].split("\t")[3], "'=看 動畫")
 
     def test_red_samples_for_approve_write_nothing(self):
-        for name, args, over in (
-            ("host_of_another_site", ("--front-host", "dev-other.example.com", "--admin-host", "dev-demo-admin.example.com", "--quote", "可以"), {}),
-            ("empty_quote", (*self.H, "--quote", ""), {}),
-            ("invalid_plan", (*self.H, "--quote", "可以"), {"platform": "MOBILE"}),
+        def damage(s, home):
+            write_text(os.path.join(home, "lists-seen.json"), "{")
+
+        other = ("--front-host", "dev-other.example.com", "--admin-host", "dev-demo-admin.example.com", "--quote", "可以")
+        for name, args, needle, over, after in (
+            ("host_of_another_site", other, "主機名", {}, None),
+            ("empty_quote", (*self.H, "--quote", ""), "--quote", {}, None),
+            ("invalid_plan", (*self.H, "--quote", "可以"), "平台只能是 PC", {"platform": "MOBILE"}, None),
+            ("damaged_list_file", (*self.H, "--quote", "可以"), "lists-seen.json", {}, damage),
         ):
             with self.subTest(name):
                 s, home = std_session(self)
                 mk_plan(s, **over)
-                self.assertEqual(self.cli("approve", s, *args, home=home).returncode, 2)
-                self.assertFalse(os.path.exists(os.path.join(s, "plan-approval.json")))
-                self.assertFalse(os.path.exists(os.path.join(home, "lists-seen.json")))
+                self.show(s, home)
+                if after:
+                    after(s, home)
+                files = lambda: sorted(os.listdir(s) + os.listdir(home))
+                before = files()
+                r = self.cli("approve", s, *args, home=home)
+                self.assertEqual((r.returncode, len(last_json(r)["problems"])), (2, 1))
+                self.assertIn(needle, last_json(r)["problems"][0])
+                self.assertEqual(files(), before)
+
+    def test_only_the_plan_that_was_shown_can_be_approved(self):
+        s, home = std_session(self)
+        mk_plan(s)
+
+        def answer():
+            r = self.cli("approve", s, *self.H, "--quote", "可以", home=home)
+            return r.returncode, ["確認畫面" in p for p in last_json(r).get("problems", [])]
+
+        self.assertEqual(answer(), (2, [True]))  # never shown
+        self.show(s, home)
+        rewrite(s, lambda p: p["entries"][0].update(expect="改了"), "plan.json")  # an item the screen has no line for
+        self.assertEqual(answer(), (2, [True]))
+        self.assertFalse(os.path.exists(os.path.join(s, "plan-approval.json")))
+        self.show(s, home)
+        self.assertEqual(answer(), (0, []))
+
+    def test_a_file_in_use_leaves_the_earlier_approval(self):
+        s, home = self.ok()
+        self.show(s, home)
+        used = os.path.join(s, "supplements.tsv")
+        os.remove(used)
+        os.mkdir(used)  # cannot be replaced, like a file that is open in a spreadsheet program
+        before = read_bytes(os.path.join(s, "plan-approval.json"))
+        again = lambda: self.cli("approve", s, *self.H, "--quote", "改好了，可以", "--replace", home=home)
+        r = again()
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("supplements.tsv", last_json(r)["problems"][0])
+        self.assertEqual((read_bytes(os.path.join(s, "plan-approval.json")), jsonl(s, "plan-approval-history.jsonl")), (before, []))
+        os.rmdir(used)
+        self.assertEqual(again().returncode, 0)
+        self.assertEqual(len(jsonl(s, "plan-approval-history.jsonl")), 1)
 
     def test_env_changed_or_gone_before_and_after_the_approval(self):
         s, home = std_session(self)
         mk_plan(s)
+        self.show(s, home)
         p = load(s, "session.json")["env_path"]
         text = read_text(p)
         write_text(p, text.replace("member01", "member99"))
@@ -182,10 +246,16 @@ class Approval(unittest.TestCase):
 
     def test_second_approval_needs_replace_and_keeps_the_first(self):
         s, home = self.ok()
+        self.show(s, home)
         args = (*self.H, "--quote", "改好了，可以")
         self.assertEqual(self.cli("approve", s, *args, home=home).returncode, 2)
         self.assertEqual(self.cli("approve", s, *args, "--replace", home=home).returncode, 0)
         self.assertEqual(jsonl(s, "plan-approval-history.jsonl")[0]["quote"], "可以")
+
+    @unittest.skipUnless(os.name == "nt", "Windows 的路徑才不分大小寫")
+    def test_same_folder_in_other_letters(self):
+        s, _ = self.ok()
+        self.assertEqual(self.cli("check", s.swapcase(), *self.H).returncode, 0)
 
     def test_red_samples_for_check(self):
         def moved(s):
@@ -208,6 +278,8 @@ class Approval(unittest.TestCase):
             ("book_changed", lambda s: rewrite(s, lambda x: x.update(book={"id": "BOOKOTHER001"}), "session.json")),
             ("env_changed", env),
             ("moved", moved),
+            ("games_changed", lambda s: rewrite(s, lambda g: g["games"].append("G9"), "evidence", "games-甲.json")),
+            ("games_changed", lambda s: os.remove(os.path.join(s, "evidence", "games-甲.json"))),
         ]
         for code, change in CHANGES:
             with self.subTest(code):

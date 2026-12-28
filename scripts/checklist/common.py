@@ -105,8 +105,13 @@ def a1(row, col):
 
 
 def absolute(path):
-    """絕對路徑，分隔一律用 /。存進檔案、印出來、拿來比對的絕對路徑都用這個寫法。"""
+    """絕對路徑，分隔一律用 /。存進檔案、印出來的絕對路徑都用這個寫法。"""
     return os.path.abspath(path).replace(os.sep, "/")
+
+
+def same_path(one, other):
+    """兩個路徑是不是同一個位置；Windows 的路徑不分大小寫。"""
+    return os.path.normcase(os.path.realpath(one)) == os.path.normcase(os.path.realpath(other))
 
 
 TS_FORMAT = "%Y-%m-%d %H:%M:%S"
