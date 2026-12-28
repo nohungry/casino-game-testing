@@ -73,7 +73,7 @@ def read_index(session, key, book_id):
     if problems:
         raise Refused(*problems)
     if capture["kind"] != "index" or capture["book_id"] != book_id:
-        raise Refused(f"lists/raw/{key}.json 不是這次那本試算表的分頁清單")
+        raise Refused(f"lists/raw/{key}.json 不是這次那本試算表的分頁清單；重新讀分頁清單，或用 put-index 輸入")
     return capture
 
 

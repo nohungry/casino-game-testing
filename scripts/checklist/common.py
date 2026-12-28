@@ -25,6 +25,7 @@ try:
 except ImportError:  # 不是 Windows
     import fcntl
 
+MIN_PYTHON = (3, 12)  # 測過的最舊版本
 EXIT_OK, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
 TYPES = ("電子", "真人", "小遊戲", "捕魚", "體育", "彩票")
 PLACEHOLDER = "{遊戲商}"  # 項目與測法的文字裡，用它代表這次測的遊戲商
@@ -97,7 +98,7 @@ def sha256_bytes(data):
 
 def sha256_file(path):
     with open(path, "rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
+        return sha256_bytes(f.read())
 
 
 def norm(s):
@@ -313,3 +314,8 @@ def read_jsonl(path):
     """讀逐行紀錄檔，回傳（各列, 讀不出來的行號）。"""
     lines = jsonl_lines(path)
     return [obj for _, _, obj in lines if obj is not None], [number for number, _, obj in lines if obj is None]
+
+
+if sys.version_info < MIN_PYTHON:
+    setup_io()
+    sys.exit(fail(["要用 Python {}.{} 以上，現在是 {}.{}；有 uv 的話，把指令開頭的 python3 改成 uv run python".format(*MIN_PYTHON, *sys.version_info[:2])]))

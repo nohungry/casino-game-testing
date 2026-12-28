@@ -248,6 +248,110 @@ class SecretScanWordList(unittest.TestCase):
                     self.assertEqual(self.scan(words, text), code)
 
 
+@unittest.skipUnless(repository_bash(), "這台電腦沒有 bash")
+class SecretScanFiles(unittest.TestCase):
+    """進版前的掃描：這個流程會產生的檔案，填了真的資料就擋下，不管檔名有沒有中文。樣本分段寫，這個測試檔自己才不會被擋。"""
+
+    LINK = "https://docs.google.com/spreadsheets/" + "d/"
+    REFUSED = {
+        ".env.example": "SITE_LABEL=\nSITE_FRONT_HOST=front.example.com\n",
+        ".env.staging": "SITE_LABEL=\n",
+        "其他/.env": "SITE_LABEL=\n",
+        "docs/sheet.md": LINK + "A" * 44 + "/edit\n",
+        "docs/folder.md": "https://drive.google.com/drive/" + "folders/" + "B" * 33 + "\n",
+        "docs/id.md": "表單 " + "1" + "Ab-_" * 10 + "Abc" + " 的分頁\n",
+        "docs/summary-甲.md": "pass" + "word: hunter2\n",
+        "docs/截圖.png": "x\n",
+        "docs/名稱 有空格.md": "pass" + "word: hunter2\n",
+        "brands/甲.yaml": "x: 1\n",
+    }
+    ALLOWED = {
+        "範本/.env.example": "# 說明，例如 電子=1\nSITE_LABEL=\nSITE_FRONT_HOST=  \r\n",
+        "docs/說明.md": LINK + "BOOKTMPL0001/edit\n" + "sha256 " + "1a" * 32 + "\n",
+    }
+
+    def repo(self, files):
+        """一個新的 repo，files 都已經暫存。"""
+        repo = temp_dir(self)
+        for path, text in {**files, "scripts/secret-scan.sh": read_text(os.path.join(ROOT, "scripts", "secret-scan.sh"))}.items():
+            os.makedirs(os.path.dirname(os.path.join(repo, path)), exist_ok=True)
+            write_text(os.path.join(repo, path), text)
+        SecretScanWordList.git(repo, "init", "-q")
+        SecretScanWordList.git(repo, "add", "-f", "--", *files)
+        return repo
+
+    def refused(self, repo, files, *args):
+        """（退出碼, files 裡被指出來的）"""
+        r = subprocess.run([repository_bash(), "scripts/secret-scan.sh", *args], cwd=repo, capture_output=True)
+        lines = [line for line in r.stdout.decode("utf-8").splitlines() if "✗" in line]
+        return r.returncode, {path for path in files if any(f"] {path}" in line for line in lines)}
+
+    def test_files_with_real_data_are_refused_and_named(self):
+        files = {**self.REFUSED, **self.ALLOWED}
+        repo = self.repo(files)
+        self.assertEqual(self.refused(repo, files), (1, set(self.REFUSED)))
+        self.assertEqual(self.refused(repo, files, "--all"), (1, set(self.REFUSED)))
+
+    def test_files_without_real_data_pass(self):
+        files = {**self.ALLOWED, ".env.example": read_text(os.path.join(ROOT, ".env.example"))}
+        self.assertEqual(self.refused(self.repo(files), files), (0, set()))
+
+    def test_value_in_the_example_file_is_not_printed(self):
+        r = subprocess.run([repository_bash(), "scripts/secret-scan.sh"], cwd=self.repo({".env.example": "SITE_LABEL=QX站\n"}), capture_output=True)
+        text = r.stdout.decode("utf-8")
+        self.assertIn("SITE_LABEL", text)
+        self.assertNotIn("QX站", text)
+
+    def test_renamed_file_is_read_again(self):
+        repo = self.repo({"docs/a.md": "沒有名稱\n" * 40})
+        SecretScanWordList.git(repo, "commit", "-q", "--no-verify", "-m", "a")
+        SecretScanWordList.git(repo, "mv", "docs/a.md", "docs/乙.md")
+        append_text(os.path.join(repo, "docs", "乙.md"), "pass" + "word: hunter2\n")
+        SecretScanWordList.git(repo, "add", "docs")
+        self.assertEqual(self.refused(repo, ["docs/乙.md"]), (1, {"docs/乙.md"}))
+
+    def test_deleted_file_is_not_scanned(self):
+        repo = self.repo({"docs/a.md": "pass" + "word: hunter2\n", "docs/b.md": "x\n"})
+        SecretScanWordList.git(repo, "commit", "-q", "--no-verify", "-m", "a")
+        SecretScanWordList.git(repo, "rm", "-q", "docs/a.md")
+        append_text(os.path.join(repo, "docs", "b.md"), "y\n")
+        SecretScanWordList.git(repo, "add", "docs/b.md")
+        self.assertEqual(self.refused(repo, ["docs/a.md", "docs/b.md"]), (0, set()))
+
+    def test_file_that_cannot_be_read_is_refused(self):
+        repo = self.repo({"docs/a.md": "沒有名稱\n"})
+        blob = subprocess.run(["git", "rev-parse", ":docs/a.md"], cwd=repo, capture_output=True, text=True).stdout.strip()
+        stored = os.path.join(repo, ".git", "objects", blob[:2], blob[2:])
+        os.chmod(stored, 0o600)
+        os.remove(stored)
+        self.assertEqual(self.refused(repo, ["docs/a.md"]), (1, {"docs/a.md"}))
+
+    def test_all_reads_the_stored_copy_of_a_file_missing_from_the_folder(self):
+        for text, code in (("pass" + "word: hunter2\n", 1), ("沒有名稱\n", 0)):
+            with self.subTest(code):
+                repo = self.repo({"docs/a.md": text, "docs/b.md": "x\n"})
+                os.remove(os.path.join(repo, "docs", "a.md"))
+                self.assertEqual(self.refused(repo, ["docs/a.md"], "--all"), (code, {"docs/a.md"} if code else set()))
+
+
+class PythonVersion(unittest.TestCase):
+    """Python 太舊時一開始就說清楚，不是做到一半才停。"""
+
+    PROGRAM = (
+        "import os, runpy, sys; sys.version_info = eval(sys.argv[1]); sys.argv = sys.argv[2:]; "
+        "sys.path.insert(0, os.path.dirname(sys.argv[0])); runpy.run_path(sys.argv[0], run_name='__main__')"
+    )
+
+    def test_old_python_is_refused_at_once(self):
+        for version, says in (((3, 11, 9), "3.12"), ((3, 12, 0), "找不到設定檔")):
+            with self.subTest(version):
+                r = subprocess.run(
+                    [sys.executable, "-c", self.PROGRAM, repr(version), os.path.join(CK, "config.py"), "--env", os.path.join(temp_dir(self), ".env.none")],
+                    capture_output=True, text=True, encoding="utf-8")
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertIn(says, " ".join(last_json(r)["problems"]))
+
+
 class NothingRealInTheRepository(unittest.TestCase):
     """Every file this feature adds: no spreadsheet or folder id, no real test host, none of the local forbidden words."""
 

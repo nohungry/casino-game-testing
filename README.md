@@ -98,10 +98,10 @@ uv run .claude/skills/qa-report/gen_detail_only.py <report_dir> --names <對照>
 
 - **版本管理**：`pyproject.toml`（`requires-python`）、`uv.lock`、`.python-version` 都已 commit，團隊環境一致可重現；`.venv/` 不入 repo。
 - **目前零第三方依賴**（純標準庫）；未來要寫 `.xlsx` / 接 Google Sheets API 時 `uv add openpyxl` / `uv add gspread` 即可。
-- 無 uv 時可退回 `python3 <script>`（腳本純標準庫，任何 Python 3 皆可跑）。
+- 無 uv 時可退回 `python3 <script>`（報告產生器純標準庫，任何 Python 3 皆可跑；`/test-checklist` 的程式要 3.12 以上）。
 
 ### 安全防線：進版前敏感掃描
-避免把本機路徑、密碼/token/金鑰、或誤加的敏感檔（截圖 / `reports/` / `.mcp.json` / `brands/<brand>.yaml`）commit 進 repo。
+避免把本機路徑、密碼/token/金鑰、Google 試算表與雲端資料夾的連結、或誤加的敏感檔（截圖 / `reports/` / `.mcp.json` / `.env` / `brands/<brand>.yaml`）commit 進 repo。
 
 ```bash
 git config core.hooksPath hooks        # 啟用 pre-commit 掃描（在 Claude Code 內開過 session 會自動設好）
@@ -150,11 +150,15 @@ bash scripts/secret-scan.sh --all      # 想手動全庫體檢時
 
 清單放在團隊的試算表，每次開跑重新讀，增刪項目不用改工具。只用在測試環境。
 
-1. **填設定檔（一次）**：`cp .env.example .env`，填站點與各公版的位置。一個檔一個站點，其他站點用 `.env.<站點>`。`.env` 不進 repo。
-2. **登入**：在 AI 開的瀏覽器登入前台與後台。
-3. **讀清單、確認計畫**：`/test-checklist plan <表單連結> <遊戲商>:<類型>`。每次提供一本這間遊戲商的表單；表單沒有的全檢表、test case 改讀公版，test case 裡的遊戲商名稱換成這一間。新遊戲商加 `--new`（測全部遊戲），沒加是回歸測試（每間 5 款遊戲）。AI 印出計畫，你確認後才開始。
-4. **測試**：`/test-checklist run`。每測完一項就寫結果、附截圖，再由另一個 agent 只看截圖複查。
-5. **看進度**：`/test-checklist status`。
+1. **準備（一次）**：
+   - `cp .env.example .env`，填站點與各公版的位置。一個檔一個站點，其他站點用 `.env.<站點>`。`.env` 不進 repo。
+   - Python 3.12 以上（`python3 --version`）。版本太舊時照上面裝 uv，指令改用 `uv run python`。
+   - 讀試算表用：Chrome 裝 Claude in Chrome 擴充功能，並登入看得到表單的 Google 帳號。沒有的話，每個分頁下載成 csv 給 AI。
+2. **讀清單、確認計畫**：`/test-checklist plan <表單連結> <遊戲商>:<類型>`。AI 先開一個空白的瀏覽器，等你登入前台，再開一個分頁登入後台；接著讀清單、印出計畫，你確認後才開始。
+   - 每次提供一本這間遊戲商的表單。表單沒有的全檢表、test case 改讀公版，test case 裡的遊戲商名稱換成這一間。
+   - 新遊戲商加 `--new`（測全部遊戲），沒加是回歸測試（每間 5 款遊戲）。
+3. **測試**：`/test-checklist run`。每測完一項就寫結果、附截圖，再由另一個 agent 只看截圖複查。
+4. **看進度**：`/test-checklist status`。
 
 報告在 `reports/checklist-<年月日>-<時分>/summary-<遊戲商>.md`，每一項有結果，或列為沒測並寫原因。
 

@@ -4,7 +4,8 @@
 #   scripts/secret-scan.sh            預設：掃暫存區 (git diff --cached)
 #   scripts/secret-scan.sh --all      全庫體檢：掃所有追蹤檔
 # 抓：本機路徑(/home、/mnt/c/Users、C:\Users)、密碼/token/金鑰關鍵字、私鑰、
-#     JWT/雲端金鑰格式、URL 內含帳密，以及誤加的敏感檔類型(截圖/reports/.mcp.json/brands 參數…)。
+#     JWT/雲端金鑰格式、URL 內含帳密、Google 試算表與雲端資料夾的連結或編號，
+#     以及誤加的敏感檔類型(截圖/reports/.mcp.json/.env/brands 參數…)、填了值的 .env.example。
 # 站點/帳號硬編這種「值本身合法、只是不該出現在通用工具」的情況 pattern 難通用偵測，
 # 靠 /git-commit skill 提示 + 人工 review 補；本腳本專抓可穩定 pattern 化的類型。
 set -u
@@ -27,15 +28,17 @@ if [ -f "$local_patterns" ]; then
 fi
 
 # 不用 mapfile：macOS 系統 bash 3.2 沒有，跨平台用 while read 收集
+# 檔名用 -z 讀：git 預設把中文檔名印成跳脫碼，檔案類型對不上、內容也讀不到，等於沒掃
 files=()
 if [ "$mode" = "--all" ]; then
   # --all 讀「工作目錄」內容做全庫體檢（staged 模式讀 index，兩者語義不同：
-  # 體檢看的是現況檔案，未 add 的改動也會掃到）
-  while IFS= read -r _f; do files+=("$_f"); done < <(git ls-files)
-  getcontent() { cat "$1" 2>/dev/null; }
+  # 體檢看的是現況檔案，未 add 的改動也會掃到）；工作目錄裡沒有的改讀 index
+  while IFS= read -r -d '' _f; do files+=("$_f"); done < <(git ls-files -z)
+  getcontent() { cat "./$1" 2>/dev/null || git show ":0:$1" 2>/dev/null; }
 else
-  while IFS= read -r _f; do files+=("$_f"); done < <(git diff --cached --name-only --diff-filter=ACM)
-  getcontent() { git show ":$1" 2>/dev/null; }
+  # 除了刪除的都掃；改名的當成新檔，否則改名時加進去的內容掃不到
+  while IFS= read -r -d '' _f; do files+=("$_f"); done < <(git diff --cached --name-only --no-renames --diff-filter=d -z)
+  getcontent() { git show ":0:$1" 2>/dev/null; }
 fi
 
 if [ "${#files[@]}" -eq 0 ]; then
@@ -54,6 +57,8 @@ for f in "${files[@]}"; do
     reports/*)                              report "報告目錄"  "$f（reports/ 不入 repo）" ;;
     .mcp.json)                              report "MCP設定"   "$f（含本機路徑；範本用 .mcp.json.example）" ;;
     *settings.local.json)                   report "本機設定"  "$f" ;;
+    .env.example|*/.env.example) : ;;       # 範本可以進版，但不能有值，見 (2)
+    .env.*|*/.env.*)                        report "設定檔"    "$f（站點設定不入 repo；範本用 .env.example）" ;;
     *.env|*.pem|*.key|*.p12|*id_rsa*)       report "憑證/金鑰檔" "$f" ;;
     brands/_schema.yaml|brands/_template.yaml) : ;;
     brands/*.yaml)                          report "品牌參數"  "$f（brands/<brand>.yaml 不入 repo）" ;;
@@ -63,8 +68,17 @@ for f in "${files[@]}"; do
   # (2) 內容 pattern（略過掃描器自身與 hook，其內含 pattern 定義會自我誤判）
   case "$f" in "$self"|hooks/pre-commit) continue ;; esac
 
-  content="$(getcontent "$f")"
+  if ! content="$(getcontent "$f")"; then report "讀不到" "$f（讀不到內容，沒辦法檢查）"; continue; fi
   printf '%s' "$content" | grep -Iq . 2>/dev/null || continue   # 二進位跳過
+
+  # 範本只放鍵。只印出是哪一個鍵，不印值
+  case "$f" in
+    .env.example|*/.env.example)
+      filled="$(printf '%s\n' "$content" | grep -nE '^[[:space:]]*[^#[:space:]][^=]*=[[:space:]]*[^[:space:]]' || true)"
+      if [ -n "$filled" ]; then
+        while IFS= read -r line; do report "範本填了值" "$f:${line%%=*}（值填在 .env）"; done <<< "$filled"
+      fi ;;
+  esac
 
   hits="$(printf '%s\n' "$content" | grep -nE \
       -e '/home/[A-Za-z0-9_][A-Za-z0-9_.-]*/' \
@@ -78,6 +92,8 @@ for f in "${files[@]}"; do
       -e 'AKIA[0-9A-Z]{16}' \
       -e 'eyJ[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]{10,}' \
       -e '://[^/[:space:]]+:[^/@[:space:]]+@' \
+      -e '(docs|drive|script)\.google\.com/[^[:space:]]*[A-Za-z0-9_-]{25,}' \
+      -e '(^|[^A-Za-z0-9_-])1[A-Za-z0-9_-]{43}([^A-Za-z0-9_-]|$)' \
       2>/dev/null || true)"
   if [ -n "$hits" ]; then
     while IFS= read -r line; do report "內容" "$f:$line"; done <<< "$hits"
