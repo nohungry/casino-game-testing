@@ -55,7 +55,7 @@ PROBLEM_LABELS = {
     "answer_not_allowed": "答案不在可選的答案裡",
     "verdict_not_allowed": "這種檢查不能填這個結果",
     "evidence_changed": "證據檔在登記後被改過或不見了",
-    "entry_changed": "計畫重新確認後這一項改了",
+    "entry_changed": "清單或計畫改過，這一項要重測",
 }
 
 

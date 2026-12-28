@@ -120,6 +120,53 @@ class Audit(unittest.TestCase):
                 self.assertIn(name, last_json(r)["problems"])
                 self.assertEqual(self.log(), [])
 
+    def test_two_readings_of_one_entry_are_never_merged(self):
+        for name, which, reading, codes in (
+            ("real_entry", "real", "fail", {"reading_duplicate"}),
+            ("planted_entry", "planted", "pass", {"reading_duplicate", "planted_not_caught"}),
+        ):
+            for first in (True, False):
+                with self.subTest(name, first=first):
+                    d, pkg, key = self.prepare()
+                    self.assertEqual(self.answer(d, pkg, key, extra=[{"audit_id": "0" * 12}]).returncode, 1)  # writes readings.json
+                    readings = load(d, "readings.json")[:-1]
+                    second = {"audit_id": list(key[which])[0], "reading": reading, "seen": "看到…", "reason": ""}
+                    write_json(os.path.join(d, "readings.json"), [second, *readings] if first else [*readings, second])
+                    r = self.compare(pkg)
+                    self.assertEqual((r.returncode, set(last_json(r)["problems"])), (1, codes))
+                    self.assertEqual(self.log(), [])
+
+    def test_reading_with_a_missing_or_wrong_field_is_invalid(self):
+        for name, change in (
+            ("no_seen", lambda x: x.pop("seen")),
+            ("seen_is_a_number", lambda x: x.update(seen=5)),
+            ("seen_only_looks_empty", lambda x: x.update(seen="\u200b ")),
+            ("reading_is_a_list", lambda x: x.update(reading=["pass"])),
+            ("no_reason", lambda x: x.pop("reason")),
+        ):
+            with self.subTest(name):
+                d, pkg, key = self.prepare()
+                self.answer(d, pkg, key, extra=[{"audit_id": "0" * 12}])
+                readings = load(d, "readings.json")[:-1]
+                change(next(x for x in readings if x["audit_id"] in key["real"]))
+                write_json(os.path.join(d, "readings.json"), readings)
+                r = self.compare(pkg)
+                self.assertEqual((r.returncode, last_json(r)["problems"]), (1, ["reading_invalid"]))
+        for name, content in (("not_a_list", {"readings": []}), ("no_audit_id", [{"reading": "pass"}])):
+            with self.subTest(name):
+                write_json(os.path.join(d, "readings.json"), content)
+                self.assertEqual(self.compare(pkg).returncode, 2)
+        self.assertEqual(self.log(), [])
+
+    def test_many_rows_are_reviewed_in_several_packages(self):
+        import audit
+
+        with mock.patch.object(audit, "ROWS_PER_PACKAGE", 2):
+            j = last_json(call("audit.py", "prepare", "--session", self.s))
+            self.assertEqual((j["entries"], j["planted"], j["left"]), (4, 2, 1))  # three rows wait: two of them, two planted, one left
+            self.assertEqual(review_all(self, self.s), 2)
+        self.assertEqual(sorted(l["seq"] for l in self.log()), [1, 2, 3])
+
     def test_no_readings_and_compare_twice(self):
         d, pkg, key = self.prepare()
         self.assertEqual(self.compare(pkg).returncode, 2)

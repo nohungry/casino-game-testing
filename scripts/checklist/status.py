@@ -29,12 +29,13 @@ import checks_append
 import checks_validate
 import common
 import plan_approve
-from audit import LOG as AUDIT_LOG
+from checks_append import NO_TARGET
+from common import Refused
 from plan_validate import names_with_role
-from states import OPEN, REASON_LABELS, RESULTS, STATE_LABELS, STATES, combine, roll_up, target_state  # noqa: F401（其他程式由這裡取用）
+from states import (  # noqa: F401（其他程式由這裡取用）
+    OPEN, REASON_LABELS, RESULTS, STATE_LABELS, STATES, as_ruled, combine, reopened, roll_up, target_state)
 
 OUTPUT = "status.json"
-NO_TARGET = {"game": None, "entrance": None}
 
 
 class Data:
@@ -48,11 +49,15 @@ class Data:
         self.index = build_snapshot.index_items(self.snapshot)
         self.site = common.read_session(session, "config.json")["site"]["label"]
         self.checks = checks_validate.validate(session)
-        self.audits = common.read_jsonl(os.path.join(session, AUDIT_LOG))[0]
-        self.changes = common.read_jsonl(os.path.join(session, checks_append.CHANGES))[0]
+        self.audits = common.read_jsonl(os.path.join(session, checks_validate.AUDITS))[0]
+        self.changes = common.read_jsonl(os.path.join(session, checks_validate.CHANGES))[0]
         self.no_feature = checks_append.read_decisions()["no_feature"]
-        # .env 之後會改來測別間遊戲商，不影響已經測完的這一次；這次用的設定在自己的 config.json
-        self.approval = [code for code in plan_approve.approved(session) if code != "env_changed"]
+        self.approval = approval_problems(session)
+
+
+def approval_problems(session):
+    """確認紀錄不符的代碼。.env 之後會改來測別間遊戲商，不影響已經測完的這一次；這次用的設定在自己的 config.json。"""
+    return [code for code in plan_approve.approved(session) if code != "env_changed"]
 
 
 class ProviderStatus:
@@ -66,7 +71,7 @@ class ProviderStatus:
         self.substitutes = [{"from": change["from"], "to": change["to"]} for change in data.changes
                             if change["type"] == "substitute" and change["provider"] == self.name]
         self.main_entrance = next((e["id"] for e in provider["entrances"] if e["main"]), None)
-        self.states, self.other_entrances = {}, {}
+        self.states, self.other_games, self.other_entrances = {}, {}, {}
         for item_id in sorted(self.items, key=self.is_checklist_item):  # 先算 case 與事前確認，全檢表的項目要用到
             self.states[item_id] = self.checklist_item(item_id) if self.is_checklist_item(item_id) else self.case_or_precheck(item_id)
 
@@ -101,9 +106,8 @@ class ProviderStatus:
         """由各個對象的狀態得出一項的（狀態, 原因, 答案, 各對象的狀態）。"""
         entry = self.data.entries[item_id]
         targets = {game or entrance or "-": self.state_at(item_id, game, entrance) for game, entrance in self.targets_of(entry)}
-        if entry["scope"] == "entrance":
-            self.note_other_entrances(item_id)
-        shown = {name: {key: found[key] for key in ("state", "reason", "rows")} for name, found in targets.items()}
+        self.note_others(item_id, targets)
+        shown = {name: brief(found) for name, found in targets.items()}
         if len(targets) == 1:
             only, = targets.values()
             if only["state"] == "cannot_test" and only["reason"] != "ruled":
@@ -113,11 +117,12 @@ class ProviderStatus:
         reason = next((found["reason"] for found in targets.values() if found["state"] == state), "all_cannot_test")
         return state, reason, None, shown
 
-    def note_other_entrances(self, item_id):
-        for entrance in self.provider["entrances"]:
-            found = None if entrance["main"] else self.state_at(item_id, None, entrance["id"])
-            if found and found["rows"]:
-                self.other_entrances.setdefault(entrance["id"], {})[item_id] = {key: found[key] for key in ("state", "reason", "rows")}
+    def note_others(self, item_id, targets):
+        """不影響結果的遊戲（被換掉的、替補、第二個會員的）與入口：有算數的紀錄就另外列出，不能就這樣不見。"""
+        for game, entrance in dict.fromkeys(tuple(row["key"][2:]) for row in self.rows if row["key"][0] == item_id and row["valid"]):
+            name, others = (game, self.other_games) if game else (entrance, self.other_entrances)
+            if name and name not in targets:
+                others.setdefault(name, {})[item_id] = brief(self.state_at(item_id, game, entrance))
 
     # ---- 一項的狀態 ----
 
@@ -128,15 +133,17 @@ class ProviderStatus:
         return during or (not entry["will_test"] and entry["skip_reason"] == "tester_excluded")
 
     def ruled_as_a_whole(self, item_id):
-        """對整項的裁決；沒有就是 None。之後又有它（或它的 case）的新結果列時，要重新確認。"""
-        rulings = [r for r in self.rulings if r["item_id"] == item_id and r["target"] == NO_TARGET]
-        if not rulings:
-            return None
-        newest = max(rulings, key=lambda ruling: ruling["seq"])
+        """對整項的裁決；沒有就是 None。之後它（或它的 case）的結果列變了，或對其中一部分做了不同的裁決，都要重新確認。"""
         items = {item_id, *(self.data.entries[item_id]["derive_from"] if self.is_checklist_item(item_id) else [])}
-        if any(row["key"][0] in items and row["seq"] > newest["seq"] for row in self.rows):
-            return "pending_human", "new_rows_after_ruling", None
-        return newest["verdict"], "ruled", newest["answer"]
+        rulings = [ruling for ruling in self.rulings if ruling["item_id"] in items]
+        whole = [ruling for ruling in rulings if ruling["item_id"] == item_id and ruling["target"] == NO_TARGET]
+        if not whole:
+            return None
+        newest = max(whole, key=lambda ruling: ruling["seq"])
+        reason = reopened(newest, [row for row in self.rows if row["key"][0] in items])
+        if not reason and any(ruling["seq"] > newest["seq"] and ruling["verdict"] != newest["verdict"] for ruling in rulings):
+            reason = "newer_ruling_on_a_part"
+        return ("pending_human", reason, None) if reason else (newest["verdict"], "ruled", newest["answer"])
 
     def decided_without_targets(self, item_id):
         """不用看各個對象就決定的狀態；都不符合就是 None。"""
@@ -214,6 +221,7 @@ class ProviderStatus:
             "reasons": reasons,
             "counts": {name: count_states(states) for name, states in sections.items()},
             **sections,
+            "other_games": self.other_games,
             "other_entrances": self.other_entrances,
             "sampled": {
                 "main": names_with_role(self.provider, "main"),
@@ -227,6 +235,11 @@ class ProviderStatus:
         if reasons["bad_lines"] or reasons["approval"] or any(state in OPEN for state in found):
             return "incomplete"
         return "complete_with_exclusions" if "excluded" in found else "complete"
+
+
+def brief(found):
+    """寫進 status.json 的一個對象的狀態；答案寫在項目那一層。"""
+    return {key: found[key] for key in ("state", "reason", "rows")}
 
 
 def count_states(states):
@@ -253,27 +266,29 @@ def build_from(data):
     }
 
 
-UNREADABLE = (OSError, ValueError, KeyError, TypeError)
+UNREADABLE = (OSError, ValueError, KeyError, TypeError, Refused)
 
 
 def about_session(folder):
-    """一個測試階段資料夾的概況；不是測試階段資料夾就是 None。還沒有計畫時，遊戲商與完成度是空的。"""
-    try:
-        info = common.read_session(folder, "session.json")
-        found = {"session": common.absolute(folder), "created_at": info["created_at"], "mode": info["mode"]}
-    except UNREADABLE:
+    """一個測試階段資料夾的概況；不是測試階段資料夾就是 None。還沒有計畫時，遊戲商與完成度是空的；檔案讀不出來時，error 說是什麼問題。"""
+    has = lambda name: os.path.exists(os.path.join(folder, name))
+    if not has("session.json"):
         return None
+    found = {"session": common.absolute(folder), "created_at": "", "mode": None, "providers": [], "approved": False, "completion": {}, "error": None}
+    reading = "session.json"
     try:
-        providers = build(folder)["providers"]
-        approved = not plan_approve.approved(folder)
-    except UNREADABLE:
-        providers, approved = {}, False
-    return {
-        **found,
-        "providers": [f"{name}（{provider['type']}）" for name, provider in providers.items()],
-        "approved": approved,
-        "completion": {name: provider["completion"] for name, provider in providers.items()},
-    }
+        info = common.read_session(folder, reading)
+        found.update(created_at=info["created_at"], mode=info["mode"])
+        if has("plan.json"):
+            reading = "計畫、清單或紀錄"
+            providers = build(folder)["providers"]
+            found.update(
+                providers=[f"{name}（{provider['type']}）" for name, provider in providers.items()],
+                approved=not approval_problems(folder),
+                completion={name: provider["completion"] for name, provider in providers.items()})
+    except UNREADABLE as e:
+        found["error"] = f"{reading}讀不出來（{type(e).__name__}：{e}）"
+    return found
 
 
 def list_sessions(root):

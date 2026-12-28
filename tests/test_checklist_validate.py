@@ -91,7 +91,15 @@ class Validate(unittest.TestCase):
         self.assertEqual(self.result()[1]["bad_lines"], [])
         data = read_bytes(f)
         write_bytes(f, data.replace(b'"seq":2,"a', b'"seq":2,"b'))
-        self.assertEqual(self.result()[1]["bad_lines"], [2])
+        self.assertEqual(self.result()[1]["bad_lines"], [{"log": "checks.jsonl", "line": 2}])
+
+    def test_unreadable_lines_of_the_other_logs_are_reported_too(self):
+        for log in ("plan-changes.jsonl", "audit.jsonl"):
+            append_bytes(os.path.join(self.s, log), b'{"type":')
+        rc, j = self.result()
+        self.assertEqual((rc, j["bad_lines"], j["counts"]["bad_lines"]), (1, [{"log": n, "line": 1} for n in ("plan-changes.jsonl", "audit.jsonl")], 2))
+        run("checks_append.py", "void-line", "--session", self.s, "--log", "audit.jsonl", "--line", "1", "--quote", "當機留下的")
+        self.assertEqual(self.result()[1]["bad_lines"], [{"log": "plan-changes.jsonl", "line": 1}])
 
     def test_late_write_is_flagged(self):
         self.assertEqual(self.one("case/1", evidence=[evidence(self.s, age=45 * 60)])[1]["flags"], ["late_write"])
@@ -101,13 +109,14 @@ class Validate(unittest.TestCase):
         add_row(self, self.s, "case/1")
         append_bytes(os.path.join(self.s, "checks.jsonl"), '{"type":"row","seq":2,"item_id":"電'.encode("utf-8")[:-1])  # cut inside a character
         rc, j = self.result()
-        self.assertEqual((rc, j["bad_lines"], j["counts"]["rows"], j["rows"][0]["valid"]), (1, [2], 1, True))
+        damaged = [{"log": "checks.jsonl", "line": 2}]
+        self.assertEqual((rc, j["bad_lines"], j["counts"]["rows"], j["rows"][0]["valid"]), (1, damaged, 1, True))
         add_row(self, self.s, "廠商名稱#1")
         rc, j = self.result()
-        self.assertEqual((rc, j["bad_lines"], j["counts"]["rows"]), (1, [2], 2))
+        self.assertEqual((rc, j["bad_lines"], j["counts"]["rows"]), (1, damaged, 2))
         run("checks_append.py", "void-line", "--session", self.s, "--line", "2", "--quote", "當機留下的")
         rc, j = self.result()
-        self.assertEqual((rc, j["bad_lines"], j["voided_lines"]), (0, [], [{"line": 2, "quote": "當機留下的"}]))
+        self.assertEqual((rc, j["bad_lines"], j["voided_lines"]), (0, [], [{**damaged[0], "quote": "當機留下的"}]))
 
     def test_rows_and_rulings_of_an_older_plan(self):
         add_row(self, self.s, "case/1", verdict="fail")
@@ -122,6 +131,41 @@ class Validate(unittest.TestCase):
         mk_plan(self.s, entries=edit("case/1", kind="text_match"))
         approve(self, self.s, self.home, quote="改成比對文字", replace=True)
         self.assertEqual(self.result()[1]["rows"][0]["problems"], ["entry_changed"])
+
+    def test_what_makes_an_item_have_to_be_tested_again(self):
+        """改了怎麼判斷，先前的結果與裁決就不算數；改別的地方不影響。"""
+        method = lambda text: {"source": "case", "text": text}
+        for name, suffix, over, again in (
+            ("method", "case/1", dict(method=method("換一種做法")), True),
+            ("expect", "case/1", dict(expect="別的預期"), True),
+            ("fail_when", "case/1", dict(fail_when="別的情況"), True),
+            ("motion", "case/1", dict(motion=True), True),
+            ("places_to_search", "case/1", dict(search_places=["遊戲選單", "大廳"]), False),
+            ("another_item", "case/2", dict(expect="別的預期"), False),
+        ):
+            with self.subTest(name):
+                s, home = std_session(self)
+                mk_plan(s)
+                approve(self, s, home)
+                add_row(self, s, "case/1")
+                rule = ("--item", "case/1", "--provider", "甲", "--verdict", "pass", "--quote", "算通過")
+                self.assertEqual(run("checks_append.py", "ruling", "--session", s, *rule).returncode, 0)
+                mk_plan(s, entries=edit(suffix, **over))
+                approve(self, s, home, replace=True)
+                rc, j = self.result(s)
+                self.assertEqual((rc, j["rows"][0]["problems"], len(j["stale_rulings"])), (1, ["entry_changed"], 1) if again else (0, [], 0))
+
+    def test_results_of_a_replaced_case_do_not_move_to_the_new_one(self):
+        add_row(self, self.s, "case/1")
+        add_row(self, self.s, "廠商名稱#1")
+        before = self.result()[1]["rows"][0]["row_sha256"]
+        recapture_cases(self, self.s, cases_rows([("遊戲入口", "遊戲商入口", "電腦版", "檢查大廳的退出按鈕", "可以回到首頁"), *CASES[1:]]))
+        mk_plan(self.s)
+        approve(self, self.s, self.home, replace=True)
+        self.assertEqual([r["problems"] for r in self.result()[1]["rows"]], [["entry_changed"], []])
+        add_row(self, self.s, "case/1")
+        self.assertEqual([r["valid"] for r in self.result()[1]["rows"]], [False, True, True])
+        self.assertNotEqual(self.result()[1]["rows"][2]["row_sha256"], before)
 
     def test_row_hash_ignores_sequence_and_time(self):
         when = time.time() - 60

@@ -28,14 +28,11 @@ import sys
 
 import common
 import sheet_capture
+from common import Refused
 
 BET_RECORD_NAMES = ("投注紀錄", "投注記錄", "下注紀錄", "下注記錄")
 CASE_TAB = "測試案例"
 LABEL_SEPARATORS = re.compile(r"[ \-－_()（）]")
-
-
-class Refused(Exception):
-    """分頁對不起來，不能繼續。參數是給使用者看的說明，一個參數一條。"""
 
 
 def tab_label(text):

@@ -341,6 +341,14 @@ def case_session(
     return session, home, call("build_snapshot.py", "--session", session, home=home)
 
 
+def recapture_cases(tc, session, rows):
+    """test case 分頁的內容改了：重新讀取、重新整理清單。只用在一間遊戲商的樣本。"""
+    entry = next(e for e in load(session, "lists", "tabs.json")["to_capture"] if e["key"].startswith("cases-"))
+    put_capture(tc, os.path.join(session, "lists", "raw"), entry["key"], rows, book_id=entry["book_id"], gid=entry["gid"])
+    r = call("build_snapshot.py", "--session", session)
+    tc.assertEqual(r.returncode, 0, r.stderr)
+
+
 def remember(home, session):
     """把這次的清單記成「上次確認過的」。"""
     import build_snapshot
@@ -474,13 +482,14 @@ def approve(tc, session, home=None, quote="可以", replace=False):
 # ---- 結果列 ----
 
 _SHOT = itertools.count(1)
+PNG = b"\x89PNG\r\n\x1a\n"  # PNG 檔固定的開頭
 
 
 def evidence(session, name=None, age=0, content=None):
-    """建立一個證據檔，回傳它在資料夾裡的路徑。age＝檔案時間是幾秒以前。"""
+    """建立一個證據檔，回傳它在資料夾裡的路徑。age＝檔案時間是幾秒以前。每一張的內容都不同。"""
     name = name or f"shot-{next(_SHOT)}.png"
     path = os.path.join(session, "evidence", name)
-    write_bytes(path, name.encode("utf-8") if content is None else content)
+    write_bytes(path, PNG + name.encode("utf-8") if content is None else content)
     when = time.time() - age
     os.utime(path, (when, when))
     return "evidence/" + name

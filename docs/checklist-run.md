@@ -249,6 +249,7 @@
 | `item_id`、`provider`、`platform` | 哪一項、哪間遊戲商、固定是 `PC` |
 | `target` | 對象：`game` 哪款遊戲、`entrance` 哪個入口；整間測一次的兩個都是 `null` |
 | `kind`、`scope` | 寫入當時計畫的檢查種類與範圍 |
+| `basis_sha256` | 寫入當時這一項的內容、做法、預期、未通過的情況、檢查種類、範圍、`motion` 合起來的雜湊；之後清單或計畫改了其中任何一個，這一筆就不算數，要重測 |
 | `verdict` | `pass` 通過、`fail` 未通過、`no_feature` 無此功能、`cannot_test` 無法測試；事前確認是 `answered` |
 | `observed` | 實際看到的，必要內容見第 3 節 |
 | `evidence[]` | 證據檔：`path`、`mtime` 與 `mtime_epoch` 檔案時間、`sha256` |
@@ -256,21 +257,23 @@
 | `reason_code` | 無法測試的原因；其他是 `null` |
 | `note` | 補充說明 |
 
-寫入時給程式的檔案不用寫 `type`、`seq`、`ts`、`scope`，`evidence` 只寫路徑（`evidence/<檔名>`）。
+寫入時給程式的檔案不用寫 `type`、`seq`、`ts`、`scope`、`basis_sha256`，`evidence` 只寫路徑（`evidence/<檔名>`）。
+
+證據檔要是截圖（png、jpg、webp），直接放在 `evidence/` 裡、不分子資料夾。同一張截圖不能當成同一項同一個對象的第二次觀測；重新操作後要存成新的檔名。
 
 ### 裁決（`type` 是 `ruling`）
 
 | 欄位 | 說明 |
 |---|---|
-| `seq`、`ts`、`item_id`、`provider`、`scope` | 同結果列 |
+| `seq`、`ts`、`item_id`、`provider`、`scope`、`basis_sha256` | 同結果列 |
 | `target` | 只裁決一款遊戲或一個入口；兩個都是 `null` 時裁決整項 |
 | `verdict`、`answer` | 測試人員決定的結果；事前確認是 `answered` 加上答案 |
 | `quote` | 測試人員的原話 |
-| `based_on_seq` | 裁決當時依據的結果列；之後有新的結果列，就要重新確認 |
+| `based_on[]` | 裁決當時依據的結果列：`seq`，以及當時的 `valid`、`verdict`、`answer`（同第 9 節）。至少一筆有截圖。之後多了結果列，或這幾筆的值變了，就要重新確認 |
 
 ### 作廢的行（`type` 是 `void_line`）
 
-`line` 讀不出來的行號、`line_sha256` 那一行的雜湊、`quote` 測試人員的原話。
+`log` 哪一個紀錄檔（`checks.jsonl`、`plan-changes.jsonl`、`audit.jsonl`）、`line` 讀不出來的行號、`line_sha256` 那一行的雜湊、`quote` 測試人員的原話。
 
 ### decisions.json
 
@@ -285,12 +288,12 @@
 
 ## 9. 驗證結果（checks-validated.json）
 
-每次從 `checks.jsonl` 重算。
+每次從 `checks.jsonl` 重算；`checks_sha256` 是當時那個檔案的雜湊。
 
 | 欄位 | 說明 |
 |---|---|
-| `rows[]` | 每一筆結果：`key`（項目、遊戲商、遊戲、入口）、`valid` 算不算數、`verdict` 結果、`answer` 答案、`problems` 不算數的原因、`flags` 註記、`needs_audit` 要不要複查、`row_sha256` 內容的雜湊 |
-| `bad_lines`、`voided_lines` | 讀不出來的行號；已經作廢的行 |
+| `rows[]` | 每一筆結果：`key`（項目、遊戲商、遊戲、入口）、`kind`、`evaluated` 有沒有算出結果、`valid` 算不算數、`verdict` 結果、`answer` 答案、`allowed` 事前確認可選的答案、`evidence` 證據檔、`problems` 不算數的原因、`flags` 註記、`needs_audit` 要不要複查、`row_sha256` 內容的雜湊。截圖後來被改過或不見的，有結果但不算數 |
+| `bad_lines`、`voided_lines` | 三個紀錄檔裡讀不出來的行；已經作廢的行。都有 `log`、`line` |
 | `rulings`、`stale_rulings` | 有效的裁決；計畫改過、不再適用的裁決 |
 | `counts` | 筆數：`rows`、`valid`、`rejected`、`late`、`bad_lines` |
 
@@ -309,7 +312,7 @@
 | `answer_not_allowed` | 答案不在可選的答案裡 |
 | `verdict_not_allowed` | 這種檢查不能填這個結果 |
 | `evidence_changed` | 證據檔在登記後被改過或不見了 |
-| `entry_changed` | 計畫重新確認後這一項改了 |
+| `entry_changed` | 清單或計畫改過，這一項要重測 |
 
 `flags`：`ai_verdict_differs` 程式算的結果跟 AI 填的不同，用程式的；`late_write` 寫入時間比證據晚 30 分鐘以上。
 
@@ -323,7 +326,7 @@
 
 ### readings.json
 
-複查代理寫的判讀：`audit_id`、`reading`、`seen` 看到什麼、`reason` 理由。`reading` 是四種結果或可選的答案，看不出來是 `cannot_judge`。
+複查代理寫的判讀，每一項剛好一筆：`audit_id`、`reading`、`seen` 看到什麼、`reason` 理由，都是文字。`reading` 是四種結果或可選的答案，看不出來是 `cannot_judge`。
 
 ### audit.jsonl
 
@@ -351,11 +354,12 @@
 
 對象是一款遊戲、一個入口，或整間遊戲商。依序判斷，先符合的決定：
 
-1. 有裁決：照最新的裁決。裁決後又有新的結果列，就是待人工確認。
+1. 有裁決：照最新的裁決。裁決後又有新的結果列，或依據的那幾筆變了，就是待人工確認。
 2. 沒有算數的結果列：沒測。
 3. 先未通過、後通過：待人工確認。未通過只出現一次：沒測，要再測一次。事前確認前後答案不同：待人工確認。
-4. 其他取最差的結果：未通過、無法測試、無此功能、通過。決定結果的那幾筆都要複查過；不同意是待人工確認，還沒複查是待複查。
-5. 第一次判定無此功能：待人工確認。
+4. 有一筆的截圖被改過或不見了，而且把它算進去結果會不同：待人工確認。
+5. 其他取最差的結果：未通過、無法測試、無此功能、通過。決定結果的那幾筆都要複查過；不同意是待人工確認，還沒複查是待複查。
+6. 第一次判定無此功能：待人工確認。
 
 ### 合成一項的狀態
 
@@ -364,18 +368,22 @@
 - 只有一個對象、而且是無法測試時，也是待人工確認。
 - 全檢表的一項由自己的結果與 `derive_from` 的 case 合起來，規則相同。
 - 事前確認答「是」的功能，`governs` 列出的項目不能整間是無此功能，改為待人工確認。
+- 對整項的裁決優先於以上規則。之後它或它的 case 多了結果列、依據的那幾筆變了，或又對其中一部分做了不同的裁決，就是待人工確認。
 
 ### 原因
 
 | 代碼 | 說明 |
 |---|---|
 | `new_rows_after_ruling` | 裁決後又有新的紀錄 |
+| `ruled_rows_changed` | 裁決依據的紀錄後來變了 |
+| `newer_ruling_on_a_part` | 裁決整項之後，又對其中一部分做了不同的裁決 |
 | `ruled` | 測試人員裁決 |
 | `rows_rejected` | 紀錄被拒絕 |
 | `no_valid_row` | 還沒有紀錄 |
 | `fail_then_pass` | 先未通過後通過 |
 | `fail_not_reproduced` | 未通過只出現一次，還沒重現 |
 | `answers_differ` | 前後答案不同 |
+| `lost_evidence_differs` | 有一筆截圖被改過或不見了，它的結果跟其他的不同 |
 | `auditor_disagrees` | 複查不同意 |
 | `first_no_feature` | 第一次判定無此功能 |
 | `cannot_test_unconfirmed` | 無法測試，待確認 |
@@ -401,9 +409,10 @@
 | `reasons` | `not_tested`、`unaudited`、`pending_human` 各幾項；`rejected_rows` 被拒絕的紀錄、`late_writes` 事後補登、`bad_lines` 讀不出來的行；`approval` 確認紀錄不符的代碼 |
 | `counts` | 全檢表 `checklist`、test case `cases`、事前確認 `prechecks` 各狀態的項數 |
 | `checklist`、`cases`、`prechecks` | 每一項的 `state`、`reason`、`targets`（各對象的狀態與結果列編號）；事前確認另有 `answer`，全檢表另有 `parts`（`own` 自己的狀態、`cases` 各 case 的狀態） |
-| `other_entrances` | 主要入口以外的入口，有結果的才列；不影響完成度 |
+| `other_games` | 不影響結果的遊戲（被換掉的、替補、第二個會員的），有算數的結果才列：`<遊戲>.<識別碼>` 的 `state`、`reason`、`rows` |
+| `other_entrances` | 主要入口以外的入口，寫法同上；不影響完成度 |
 | `sampled` | `main` 計畫的主要遊戲、`substitutes` 換過的替補、`total_games` 大廳的遊戲數 |
 
-`inputs` 是計算時各檔案的雜湊。`status.py --list` 列出每一次測試的資料夾、遊戲商、有沒有確認、完成度。
+`inputs` 是計算時各檔案的雜湊。`status.py --list` 列出每一次測試的資料夾、遊戲商、有沒有確認、完成度；檔案讀不出來的，`error` 說是什麼問題。
 
 報告 `summary-<遊戲商>.md` 由 `summary.py` 從上面的檔案產生。

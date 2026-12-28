@@ -3,6 +3,7 @@
 """states.py — 一個項目的狀態怎麼決定、怎麼彙總。只有規則，不讀檔；由 status.py 使用。
 
   - target_state()：一項在一個對象（一款遊戲、一個入口或整間遊戲商）上的狀態。
+  - reopened()：裁決之後情況有沒有變，要不要重新確認。
   - roll_up()：一項在各款遊戲的狀態，合成這一項的狀態。
   - combine()：全檢表的一項同時由自己與幾個 case 判定時，合成一個狀態。
 """
@@ -14,12 +15,15 @@ STATES = (*RESULTS, *OPEN, "excluded")
 STATE_LABELS = {"answered": "已回答", "not_tested": "沒測", "unaudited": "待複查", "pending_human": "待人工確認", "excluded": "指定不測"}
 REASON_LABELS = {
     "new_rows_after_ruling": "裁決後又有新的紀錄",
+    "ruled_rows_changed": "裁決依據的紀錄後來變了",
+    "newer_ruling_on_a_part": "裁決整項之後，又對其中一部分做了不同的裁決",
     "ruled": "測試人員裁決",
     "rows_rejected": "紀錄被拒絕",
     "no_valid_row": "還沒有紀錄",
     "fail_then_pass": "先未通過後通過",
     "fail_not_reproduced": "未通過只出現一次，還沒重現",
     "answers_differ": "前後答案不同",
+    "lost_evidence_differs": "有一筆截圖被改過或不見了，它的結果跟其他的不同",
     "auditor_disagrees": "複查不同意",
     "first_no_feature": "第一次判定無此功能",
     "cannot_test_unconfirmed": "無法測試，待確認",
@@ -33,15 +37,28 @@ WORST_FIRST = ("fail", "cannot_test", "no_feature", "pass", "answered")
 FIRST_MATCH = ("fail", "pending_human", "unaudited", "not_tested", "pass")
 
 
-def _verdict_of(counted):
-    """算數的結果列合起來是什麼，回傳（結果, 還不能算結果的原因）。"""
-    verdicts = [row["verdict"] for row in counted]
+def as_ruled(row):
+    """一筆結果列現在的值。裁決時跟著記下來，之後不同就要重新確認。"""
+    return {key: row[key] for key in ("seq", "valid", "verdict", "answer")}
+
+
+def reopened(ruling, rows):
+    """裁決要重新確認的原因；不用就是 None。rows 是現在的結果列：多了，或是當時那幾筆現在的值不同，都要重新確認。"""
+    then = {row["seq"]: row for row in ruling["based_on"]}
+    if any(row["seq"] not in then for row in rows):
+        return "new_rows_after_ruling"
+    return "ruled_rows_changed" if any(as_ruled(row) != then[row["seq"]] for row in rows) else None
+
+
+def _verdict_of(rows):
+    """幾筆結果列合起來是什麼，回傳（結果, 還不能算結果的原因）。"""
+    verdicts = [row["verdict"] for row in rows]
     if "fail" in verdicts and "pass" in verdicts[verdicts.index("fail"):]:
         return None, "fail_then_pass"
     if verdicts.count("fail") == 1:
         return None, "fail_not_reproduced"
     verdict = next(v for v in WORST_FIRST if v in verdicts)
-    if verdict == "answered" and len({row["answer"] for row in counted}) > 1:
+    if verdict == "answered" and len({row["answer"] for row in rows}) > 1:
         return None, "answers_differ"
     return verdict, None
 
@@ -51,11 +68,12 @@ def target_state(rows, rulings, audits, remembered):
 
     rows 與 rulings 是這個對象的結果列與有效的裁決，依編號排好；audits 是複查紀錄；
     remembered 是測試人員以前決定過「這間遊戲商沒有這個功能」。依序判斷，先符合的決定：
-      1. 有裁決：照最新的裁決。裁決之後又有新的結果列，就要重新確認。
+      1. 有裁決：照最新的裁決。裁決之後情況變了（reopened），就要重新確認。
       2. 沒有算數的結果列：沒測。
       3. 先未通過、後通過：待人工確認。未通過只有一次：還沒重現，算沒測。答案前後不同：待人工確認。
-      4. 其他取最差的結果，而且決定結果的那幾筆都要複查過：不同意就待人工確認，還沒複查就待複查。
-      5. 第一次判定無此功能：待人工確認。
+      4. 有結果、但截圖後來被改過或不見的那幾筆不算數；把它們算進去結果會不同時，待人工確認。
+      5. 其他取最差的結果，而且決定結果的那幾筆都要複查過：不同意就待人工確認，還沒複查就待複查。
+      6. 第一次判定無此功能：待人工確認。
     """
     numbers = [row["seq"] for row in rows]
 
@@ -64,15 +82,16 @@ def target_state(rows, rulings, audits, remembered):
 
     if rulings:
         newest = max(rulings, key=lambda ruling: ruling["seq"])
-        if any(number > newest["seq"] for number in numbers):
-            return state("pending_human", "new_rows_after_ruling")
-        return state(newest["verdict"], "ruled", newest["answer"])
+        why = reopened(newest, rows)
+        return state("pending_human", why) if why else state(newest["verdict"], "ruled", newest["answer"])
     counted = [row for row in rows if row["valid"] and row["evaluated"]]
     if not counted:
         return state("not_tested", "rows_rejected" if rows else "no_valid_row")
     verdict, reason = _verdict_of(counted)
     if reason:
         return state("not_tested" if reason == "fail_not_reproduced" else "pending_human", reason)
+    if _verdict_of([row for row in rows if row["evaluated"]]) != (verdict, None):
+        return state("pending_human", "lost_evidence_differs")
     to_review = {row["row_sha256"] for row in counted if row["verdict"] == verdict and row["needs_audit"]}
     if any(audit["row_sha256"] in to_review and audit["state"] == "disagree" for audit in audits):
         return state("pending_human", "auditor_disagrees")

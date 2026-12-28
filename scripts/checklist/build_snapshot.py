@@ -25,15 +25,12 @@ import sys
 
 import common
 import sheet_capture
+from common import Refused
 from shapes import has_shape, is_text
 from sheet_parse import VERDICT_LABELS, canonicalise, near_misses, parse_cases, parse_checklist
 
 LISTS_SEEN = "lists-seen.json"
 NOT_IN_HASH = ("built_at", "diff", "vs_template", "sha256")  # 每次可能不同、但不影響清單內容的鍵
-
-
-class Refused(Exception):
-    """不能產生清單。參數是給使用者看的說明，一個參數一條。"""
 
 
 # ---- 清單存檔的共用函式：其他程式用這些，不自己拆存檔的內容 ----

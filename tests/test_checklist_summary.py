@@ -67,7 +67,7 @@ class Summary(unittest.TestCase):
             "這一版還不能測（下注、報表、改設定）：2 項",
             "複查的對照樣本是空白圖",
         )
-        for n in ("事後補登", "被拒絕的列", "其他入口", "計畫在確認後被改過", "通過但有遊戲沒有結果"):
+        for n in ("事後補登", "被拒絕的列", "不影響結果", "計畫在確認後被改過", "通過但有遊戲沒有結果"):
             self.assertNotIn(n, text)
 
     def test_complete_report_still_says_what_was_not_covered(self):
@@ -150,6 +150,33 @@ class Summary(unittest.TestCase):
         ):
             with self.subTest(name):
                 text = self.make(extra=extra, **plan)[1]
+                self.has(text.split("待人工確認\n")[1].split("測試人員的裁決")[0], *needles)
+
+    def test_what_reopens_a_ruling_is_shown_with_the_ruling(self):
+        def lost(s):
+            os.remove(os.path.join(s, jsonl(s, "checks.jsonl")[0]["evidence"][0]["path"]))
+
+        def ruled(s):
+            add_row(self, s, "case/1", verdict="fail", observed={"looked_at": "入口", "seen": "破圖"})
+            self.cli(s, "ruling", "--item", "case/1", "--provider", "甲", "--verdict", "pass", "--quote", "這張算通過")
+
+        def by_part(s):
+            for g in ("G1", "G2"):
+                add_row(self, s, "case/2", target=self.G(g))
+            for args in (("--verdict", "pass", "--quote", "整項算通過"), ("--game", "G2", "--verdict", "fail", "--quote", "這款其實沒過")):
+                self.cli(s, "ruling", "--item", "case/2", "--provider", "甲", *args)
+
+        def passed_later(s):
+            add_row(self, s, "case/1", verdict="fail", observed={"looked_at": "入口", "seen": "破圖"})
+            add_row(self, s, "case/1", observed={"looked_at": "入口", "seen": "圖正常"})
+
+        for name, extra, after, needles in (
+            ("ruled_rows_changed", ruled, lost, ("case/1", "這張算通過", "破圖", "這筆不算數")),
+            ("newer_ruling_on_a_part", by_part, None, ("case/2", "整項算通過", "G2", "未通過", "這款其實沒過")),
+            ("lost_evidence_differs", passed_later, lost, ("case/1", "破圖", "這筆不算數", "圖正常")),
+        ):
+            with self.subTest(name):
+                text = self.make(extra=extra, after=after)[1]
                 self.has(text.split("待人工確認\n")[1].split("測試人員的裁決")[0], *needles)
 
     def test_signals_seen_in_both_states_are_not_listed(self):
@@ -255,7 +282,7 @@ class Summary(unittest.TestCase):
             "case 1 看甲的遊戲商入口",
             "被拒絕的列：",
             "廠商名稱",
-            "紀錄損壞 1 行（第 4 行）",
+            "紀錄損壞 1 行（checks.jsonl 第 4 行）",
         )
 
     def test_same_failure_in_every_game_is_marked(self):
@@ -286,7 +313,16 @@ class Summary(unittest.TestCase):
         text = self.make(
             entries=edit("case/1", scope="entrance"), extra=self.times(2, "case/1", target={"game": None, "entrance": "8002/1"}, verdict="fail")
         )[1]
-        self.has(text.split("其他入口")[1], "8002/1", "case 1 看甲的遊戲商入口", "未通過")
+        self.has(text.split("不影響結果")[1], "8002/1", "case 1 看甲的遊戲商入口", "未通過", "正常", "evidence/")
+
+    def test_failure_on_a_replaced_game_is_still_reported(self):
+        def extra(s):
+            self.times(2, "遊戲動畫#1", target=self.G("G1"), verdict="fail", observed={"looked_at": "動畫", "seen": "畫面卡住"})(s)
+            self.times(3, "遊戲入口圖#1", target=self.G("G1"), verdict="fail")(s)
+            self.cli(s, "substitute", "--provider", "甲", "--from", "G1", "--to", "G6")
+
+        text = self.make(entries=edit("遊戲入口圖#1", is_launch=True), extra=extra)[1]
+        self.has(text.split("不影響結果")[1].split("這次沒有涵蓋")[0], "G1", "遊戲動畫", "未通過", "畫面卡住")
 
     def test_quotes_and_exclusions_are_listed(self):
         def extra(s):

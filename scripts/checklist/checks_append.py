@@ -8,38 +8,48 @@
                                                         (--verdict <結果> | --answer <答案>) --quote <原話> [--remember]
   python3 scripts/checklist/checks_append.py skip       --session <資料夾> --item <識別碼> [--provider <遊戲商>] --quote <原話>
   python3 scripts/checklist/checks_append.py substitute --session <資料夾> --provider <遊戲商> --from <遊戲> --to <替補遊戲>
-  python3 scripts/checklist/checks_append.py void-line  --session <資料夾> --line <行號> --quote <原話>
+  python3 scripts/checklist/checks_append.py void-line  --session <資料夾> [--log <紀錄檔>] --line <行號> --quote <原話>
 
 每次寫入前都核對計畫的確認紀錄（plan_approve.approved）；確認後改過任何東西就不能寫。
 
 各動作：
-  - row：一次觀測的結果，每測完一項就寫，不累積。時間與編號由程式給。證據檔要在 evidence/ 裡、是這次測試產生的；
+  - row：一次觀測的結果，每測完一項就寫，不累積。時間與編號由程式給。證據檔要是 evidence/ 裡、這次測試產生的截圖；
     同一張截圖不能當成同一項的第二次觀測。由 case 判定的項目沒有自己的結果列。
   - ruling：測試人員的裁決。沒有任何觀測的不能裁決。不指定遊戲或入口時，裁決的是整項。事前確認裁決的是答案。
+    當時依據的結果列一起記下來，之後有變化就要重新確認。
     --remember 只用在「無此功能」：以後同站同遊戲商不用再問，記在共用資料夾的 decisions.json。
   - skip：測試人員中途決定這次不測某一項。
-  - substitute：一款遊戲三次都打不開，換下一款替補；替補要照計畫的順序用。
-  - void-line：checks.jsonl 有一行因為當機寫到一半、讀不出來。測試人員同意後作廢，才不會一直擋著完成。
+  - substitute：一款遊戲三次都打不開（算數的未通過），換下一款替補；替補要照計畫的順序用。
+  - void-line：紀錄檔有一行因為當機寫到一半、讀不出來。測試人員同意後作廢，才不會一直擋著完成。
 
 最後一行輸出 {"ok": true, …}；row 與 ruling 附編號 seq。
 退出碼：0 已寫入；2 不能寫（沒有寫入任何東西）。
 """
 import os
+import re
 import sys
 
 import build_snapshot
+import checks_validate
 import common
 import kinds
 import plan_approve
+from checks_validate import CHANGES, CHECKS, LOGS
+from common import Refused
 from plan_validate import SOURCES, names_with_role
 from shapes import has_shape, is_count, is_list_of, is_text, is_text_or_none, is_texts, one_of
+from states import as_ruled
 
-CHECKS = "checks.jsonl"
-CHANGES = "plan-changes.jsonl"
 DECISIONS = "decisions.json"
 LAUNCH_FAILURES = 3  # 打不開幾次才能換替補
+NO_TARGET = {"game": None, "entrance": None}  # 整間遊戲商測一次的對象；裁決整項時也是
+# 截圖檔固定的開頭，依副檔名
+IMAGE_STARTS = {".png": b"\x89PNG\r\n\x1a\n", ".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff", ".webp": b"RIFF"}
 
 OPTIONAL_OBSERVED = {
+    "looked_at": is_text_or_none,
+    "seen": is_text_or_none,
+    "answer": is_text_or_none,
     "searched": is_list_of({"place": is_text, "evidence": is_count}),
     "a": lambda value: has_shape(value, {"where": is_text, "text": is_text}),
     "b": lambda value: has_shape(value, {"where": is_text, "text": is_text}),
@@ -65,10 +75,6 @@ ROW_SHAPE = {
 }
 
 
-class Refused(Exception):
-    """不能寫入。參數是給使用者看的說明，一個參數一條。"""
-
-
 def require(condition, message):
     if not condition:
         raise Refused(message)
@@ -82,8 +88,17 @@ def decision_key(site_label, provider, item_hash):
 
 
 def read_decisions():
+    """記住的決定；還沒有這個檔案時是空的。檔案壞了就丟 Refused，說出是哪一個檔案。"""
     path = os.path.join(common.home_dir(), DECISIONS)
-    return common.read_json(path) if os.path.exists(path) else {"schema": 1, "no_feature": {}}
+    if not os.path.exists(path):
+        return {"schema": 1, "no_feature": {}}
+    try:
+        decisions = common.read_json(path)
+    except ValueError:
+        decisions = None
+    if not has_shape(decisions, {"no_feature": lambda value: isinstance(value, dict)}):
+        raise Refused(f"{path} 壞了，讀不出以前記住的決定；把這個檔案改名後再執行一次，記住的決定會重新問測試人員")
+    return decisions
 
 
 def remember_no_feature(key, quote):
@@ -125,6 +140,16 @@ class Session:
     def answered_by_cases(self, entry):
         return self.index[entry["id"]]["section"] == "item" and not entry["own_test"]
 
+    def checked_rows(self, provider):
+        """這間遊戲商的結果列，算過算不算數、結果是什麼（checks_validate 的格式）。"""
+        return [row for row in checks_validate.validate(self.folder)["rows"] if row["key"][1] == provider]
+
+    def append(self, kind, entry, content):
+        """在 checks.jsonl 加一筆結果或裁決，附上編號、時間、這一項現在的內容與判斷方式。"""
+        basis = {"scope": entry["scope"], "basis_sha256": checks_validate.basis_of(self.index[entry["id"]], entry)}
+        common.append_jsonl(self.path(CHECKS), {"type": kind, "seq": self.next_seq, "ts": common.now_ts(), **basis, **content})
+        return {"seq": self.next_seq}
+
 
 def check_target(entry, provider, target):
     """對象要符合這一項的範圍，而且在計畫裡。"""
@@ -141,31 +166,45 @@ def check_target(entry, provider, target):
 # ---- 結果列 ----
 
 
-def same_observation(row, new):
+def about_same(row, new):
+    """兩筆是不是同一項、同一個對象的觀測。"""
     return (row["item_id"], row["provider"], row["target"]) == (new["item_id"], new["provider"], new["target"])
 
 
+def is_image(path):
+    """副檔名是截圖的格式，內容的開頭也是那一種。"""
+    start = IMAGE_STARTS.get(os.path.splitext(path)[1].lower())
+    if not start:
+        return False
+    with open(path, "rb") as f:
+        return f.read(len(start)) == start
+
+
 def about_evidence(session, row):
-    """每個證據檔的位置、時間、雜湊。不在這次資料夾、不是這次產生、或已經用過的都擋下。"""
+    """每個證據檔的位置、時間、雜湊。不在這次資料夾、不是這次產生的截圖、或已經用過的都擋下。"""
     created = common.epoch_of(common.read_session(session.folder, "session.json")["created_at"])
-    used = {used["path"] for earlier in session.rows if same_observation(earlier, row) for used in earlier["evidence"]}
+    used = [file for earlier in session.rows if about_same(earlier, row) for file in earlier["evidence"]]
+    used_names = {os.path.normcase(file["path"]) for file in used}
+    used_shots = {(file["sha256"], file["mtime_epoch"]) for file in used}  # 換檔名、換寫法的同一張截圖
     found = []
     for name in row["evidence"]:
-        inside = name.startswith("evidence/") and ".." not in name.split("/") and not set(name) & set("\\:")
-        require(inside, f"證據檔要在這次資料夾的 evidence/ 裡，寫成 evidence/<檔名>：{name}")
+        # 檔名最後的點與空格 Windows 會去掉，同一個檔案就有兩種寫法
+        require(re.fullmatch(r"evidence/[^/\\:]*[^/\\:. ]", name), f"證據檔要在這次資料夾的 evidence/ 裡，寫成 evidence/<檔名>：{name}")
         path = session.path(name)
         require(os.path.isfile(path), f"沒有這個證據檔：{name}")
-        changed_at = os.path.getmtime(path)
+        require(is_image(path), f"證據檔要是截圖（png、jpg、webp）：{name}")
+        changed_at, sha256 = os.path.getmtime(path), common.sha256_file(path)
         require(changed_at >= created, f"證據檔比這次測試的建立時間還早：{name}")
-        require(name not in used, f"這個證據檔已經用在同一項的另一次觀測，要重新操作、重新截圖：{name}")
-        found.append({"path": name, "mtime": common.ts_of(changed_at), "mtime_epoch": changed_at, "sha256": common.sha256_file(path)})
+        reused = os.path.normcase(name) in used_names or (sha256, changed_at) in used_shots
+        require(not reused, f"這張截圖已經用在同一項的另一次觀測，要重新操作、重新截圖，存成新的檔名：{name}")
+        found.append({"path": name, "mtime": common.ts_of(changed_at), "mtime_epoch": changed_at, "sha256": sha256})
     return found
 
 
 def do_row(session, a):
     row = common.read_json(a.file)
     require(has_shape(row, ROW_SHAPE), f"{a.file} 缺少欄位，或欄位的型態不對（欄位見 docs/checklist-run.md）")
-    row = {key: row[key] for key in ROW_SHAPE}
+    row = {**{key: row[key] for key in ROW_SHAPE}, "target": {key: row["target"][key] for key in NO_TARGET}}  # 其他的鍵不管
     entry = session.tested_entry(row["item_id"])
     if session.answered_by_cases(entry):
         raise Refused(f"{row['item_id']} 由 case 判定，請把結果記在 {'、'.join(entry['derive_from'])}")
@@ -178,8 +217,7 @@ def do_row(session, a):
     files = len(row["evidence"])
     require(all(0 <= place["evidence"] < files for place in row["observed"].get("searched", [])), "searched 的 evidence 要是證據檔的順序，從 0 起")
     row["evidence"] = about_evidence(session, row)
-    common.append_jsonl(session.path(CHECKS), {"type": "row", "seq": session.next_seq, "ts": common.now_ts(), "scope": entry["scope"], **row})
-    return {"seq": session.next_seq}
+    return session.append("row", entry, row)
 
 
 # ---- 裁決 ----
@@ -197,13 +235,13 @@ def ruled_value(session, a):
     return "answered", a.answer
 
 
-def rows_behind(session, entry, a):
-    """裁決依據的結果列。不指定對象時是整項：全檢表項目也算它的 case。"""
-    if a.game is not None or a.entrance is not None:
-        target = {"game": a.game, "entrance": a.entrance}
-        return target, [row["seq"] for row in session.rows if (row["item_id"], row["provider"], row["target"]) == (a.item, a.provider, target)]
+def rows_behind(session, entry, a, target):
+    """裁決依據的結果列。裁決整項時，全檢表項目也算它的 case。"""
+    rows = session.checked_rows(a.provider)
+    if target != NO_TARGET:
+        return [row for row in rows if row["key"] == [a.item, a.provider, target["game"], target["entrance"]]]
     items = {a.item, *(entry["derive_from"] if session.index[a.item]["section"] == "item" else [])}
-    return {"game": None, "entrance": None}, [row["seq"] for row in session.rows if row["item_id"] in items and row["provider"] == a.provider]
+    return [row for row in rows if row["key"][0] in items]
 
 
 def do_ruling(session, a):
@@ -212,17 +250,18 @@ def do_ruling(session, a):
     provider = session.provider_for(a.item, a.provider)
     verdict, answer = ruled_value(session, a)
     require(not a.remember or verdict == "no_feature", "--remember 只能用在 no_feature")
-    target, based_on = rows_behind(session, entry, a)
-    if target != {"game": None, "entrance": None}:
+    target = {"game": a.game, "entrance": a.entrance}
+    if target != NO_TARGET:
         check_target(entry, provider, target)
-    require(based_on, f"{a.item} 還沒有任何觀測，不能裁決；這次不測的話用 skip")
-    common.append_jsonl(session.path(CHECKS), {
-        "type": "ruling", "seq": session.next_seq, "ts": common.now_ts(), "item_id": a.item, "provider": a.provider, "target": target,
-        "scope": entry["scope"], "verdict": verdict, "answer": answer, "quote": a.quote, "based_on_seq": based_on})
-    if a.remember:
+    rows = rows_behind(session, entry, a, target)
+    observed = any(row["evidence"] and "entry_changed" not in row["problems"] for row in rows)
+    require(observed, f"{a.item} 還沒有任何附截圖的觀測（清單或計畫改過以前的不算），不能裁決；這次不測的話用 skip")
+    if a.remember:  # 先記；寫不進去就連裁決都不寫。只記了決定、沒寫裁決時，再執行一次就好
         site = common.read_session(session.folder, "config.json")["site"]["label"]
         remember_no_feature(decision_key(site, a.provider, session.index[a.item]["hash"]), a.quote)
-    return {"seq": session.next_seq}
+    return session.append("ruling", entry, {
+        "item_id": a.item, "provider": a.provider, "target": target, "verdict": verdict, "answer": answer, "quote": a.quote,
+        "based_on": [as_ruled(row) for row in rows]})
 
 
 # ---- 少測、替補、作廢 ----
@@ -238,18 +277,19 @@ def do_skip(session, a):
 
 
 def launch_failures(session, provider, game):
-    """「開啟遊戲」的項目在這款遊戲未通過幾次。"""
+    """「開啟遊戲」的項目在這款遊戲未通過幾次；不算數的結果不計。"""
     launch = {entry["id"] for entry in session.entries.values() if entry["is_launch"]}
-    return sum(row["item_id"] in launch and row["provider"] == provider and row["target"]["game"] == game and row["verdict"] == "fail"
-               for row in session.rows)
+    return sum(row["valid"] and row["verdict"] == "fail" and row["key"][0] in launch and row["key"][2] == game for row in session.checked_rows(provider))
 
 
 def do_substitute(session, a):
     provider = session.providers.get(a.provider)
     require(provider, f"計畫沒有遊戲商「{a.provider}」")
-    used = [change["to"] for change in common.read_jsonl(session.path(CHANGES))[0]
-            if change["type"] == "substitute" and change["provider"] == a.provider]
+    replaced = {change["from"]: change["to"] for change in common.read_jsonl(session.path(CHANGES))[0]
+                if change["type"] == "substitute" and change["provider"] == a.provider}
+    used = list(replaced.values())
     require(a.from_game in names_with_role(provider, "main") + used, f"「{a.from_game}」不是這次要測的主要遊戲")
+    require(a.from_game not in replaced, f"「{a.from_game}」已經換成「{replaced.get(a.from_game)}」；替補也打不開的話，--from 寫替補的名稱")
     times = launch_failures(session, a.provider, a.from_game)
     require(times >= LAUNCH_FAILURES, f"「{a.from_game}」開啟遊戲未通過 {times} 次，要 {LAUNCH_FAILURES} 次才能換替補")
     left = [game for game in names_with_role(provider, "backup") if game not in used]
@@ -262,12 +302,12 @@ def do_substitute(session, a):
 
 def do_void_line(session, a):
     require(a.quote.strip(), "--quote：要照抄測試人員的原話")
-    line = next((line for line in common.jsonl_lines(session.path(CHECKS)) if line[0] == a.line), None)
-    require(line, f"{CHECKS} 沒有第 {a.line} 行")
+    line = next((line for line in common.jsonl_lines(session.path(a.log)) if line[0] == a.line), None)
+    require(line, f"{a.log} 沒有第 {a.line} 行")
     _, raw, record = line
-    require(record is None, f"第 {a.line} 行讀得出來，不能作廢")
+    require(record is None, f"{a.log} 第 {a.line} 行讀得出來，不能作廢")
     common.append_jsonl(session.path(CHECKS), {
-        "type": "void_line", "ts": common.now_ts(), "line": a.line, "line_sha256": common.sha256_bytes(raw), "quote": a.quote})
+        "type": "void_line", "ts": common.now_ts(), "log": a.log, "line": a.line, "line_sha256": common.sha256_bytes(raw), "quote": a.quote})
     return {}
 
 
@@ -302,6 +342,7 @@ def build_parser():
     p.add_argument("--from", dest="from_game", required=True, help="打不開的遊戲")
     p.add_argument("--to", dest="to_game", required=True, help="替補遊戲")
     p = action("void-line", do_void_line, "作廢讀不出來的一行")
+    p.add_argument("--log", choices=LOGS, default=CHECKS, help=f"哪一個紀錄檔（預設 {CHECKS}）")
     p.add_argument("--line", type=int, required=True, help="行號，從 1 起")
     p.add_argument("--quote", required=True, help="測試人員的原話")
     return ap

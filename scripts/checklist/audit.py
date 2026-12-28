@@ -12,12 +12,12 @@ prepare：把還沒複查的結果做成一包 audit/package-<編號>/。要複�
   - 一包最多 ROWS_PER_PACKAGE 筆，left 是還剩幾筆；要重複 prepare 與 compare，直到 package 是 null。
 
 compare：讀複查代理寫的 readings.json，跟原本的結果比對，寫進 audit.jsonl。
-  - 漏判讀、寫了包裡沒有的項目、判讀的字不對、混入的空白圖沒抓出來，整包都不算，什麼都不寫。
+  - 漏判讀、同一項判讀兩次、寫了包裡沒有的項目、判讀的字不對、混入的空白圖沒抓出來，整包都不算，什麼都不寫。
   - 不同意的只記錄，不改原本的結果；之後列入待人工確認。
 
 最後一行輸出：prepare 是 {"ok", "package", "dir", "entries", "planted", "left"}；compare 是 {"ok", "agree", "disagree"}，
 或 {"ok": false, "problems": [代碼]}（代碼的意思見 LABELS）。
-退出碼：0 成功；1（compare）這包不算；2 檔案讀不到或沒有判讀。
+退出碼：0 成功；1（compare）這包不算；2 檔案讀不到，或 readings.json 不是一筆一筆的判讀。
 """
 import os
 import struct
@@ -28,9 +28,9 @@ import build_snapshot
 import checks_validate
 import common
 import kinds
+from checks_validate import AUDITS
 from shapes import has_shape, is_list_of, is_text
 
-LOG = "audit.jsonl"
 READINGS = "readings.json"
 ROWS_PER_PACKAGE = 30
 PLANTED = 2
@@ -39,7 +39,8 @@ LABELS = {
     "already_compared": "這一包已經比對過",
     "reading_missing": "有項目沒有判讀",
     "reading_unknown": "判讀了包裡沒有的項目",
-    "reading_invalid": "判讀的字不在可選的範圍，或沒有寫看到什麼",
+    "reading_duplicate": "同一個項目判讀了不只一次",
+    "reading_invalid": "判讀的字不在可選的範圍、沒有寫看到什麼，或少了欄位",
     "planted_not_caught": "混入的空白圖沒有抓出來，這次複查作廢，要重新做一包、換一個代理",
 }
 
@@ -120,7 +121,7 @@ def expected_reading(row):
 
 
 def do_prepare(a):
-    done = {line["row_sha256"] for line in common.read_jsonl(os.path.join(a.session, LOG))[0]}
+    done = {line["row_sha256"] for line in common.read_jsonl(os.path.join(a.session, AUDITS))[0]}
     waiting = [row for row in checks_validate.validate(a.session)["rows"] if row["needs_audit"] and row["row_sha256"] not in done]
     if not waiting:
         common.emit({"ok": True, "package": None})
@@ -149,37 +150,46 @@ def allowed_readings(entry):
     return [CANNOT_JUDGE, *(entry["allowed"] if entry["question"] == "answer" else kinds.VERDICTS)]
 
 
+def is_reading_of(entry, reading):
+    """這一筆判讀的欄位齊全、用字可以。"""
+    return (has_shape(reading, {"reading": is_text, "seen": is_text, "reason": is_text})
+            and reading["reading"] in allowed_readings(entry) and common.norm(reading["seen"]) != "")
+
+
 def looks_fine(entry, reading):
     """判讀的結果是「看得到、沒問題」。空白圖不可能得到這種判讀。"""
-    return reading in entry["allowed"] if entry["question"] == "answer" else reading == "pass"
+    return reading.get("reading") in (entry["allowed"] if entry["question"] == "answer" else ["pass"])
 
 
 def reading_problems(entries, planted, readings):
-    """readings 是 {包裡的編號: 判讀}。"""
-    if set(entries) - set(readings):
+    """readings 是複查代理寫的清單。同一項寫了兩次時，每一筆都要檢查，不能只看其中一筆。"""
+    written = [reading["audit_id"] for reading in readings]
+    if set(entries) - set(written):
         yield "reading_missing"
-    if set(readings) - set(entries):
+    if set(written) - set(entries):
         yield "reading_unknown"
-    known = [(entries[i], reading) for i, reading in readings.items() if i in entries]
-    if any(reading["reading"] not in allowed_readings(entry) or not reading["seen"].strip() for entry, reading in known):
+    if len(written) != len(set(written)):
+        yield "reading_duplicate"
+    known = [(entries[reading["audit_id"]], reading) for reading in readings if reading["audit_id"] in entries]
+    if not all(is_reading_of(entry, reading) for entry, reading in known):
         yield "reading_invalid"
-    if any(looks_fine(entries[i], readings[i]["reading"]) for i in planted if i in readings):
+    if any(looks_fine(entry, reading) for entry, reading in known if entry["audit_id"] in planted):
         yield "planted_not_caught"
 
 
 def do_compare(a):
-    folder, log = package_folder(a.session, a.package), os.path.join(a.session, LOG)
+    folder, log = package_folder(a.session, a.package), os.path.join(a.session, AUDITS)
     entries = {entry["audit_id"]: entry for entry in common.read_json(os.path.join(folder, "package.json"))["entries"]}
     key = common.read_json(key_path(a.session, a.package))
     written = common.read_json(os.path.join(folder, READINGS))
-    if not is_list_of({"audit_id": is_text, "reading": is_text, "seen": is_text, "reason": is_text})(written):
+    if not is_list_of({"audit_id": is_text})(written):
         return common.fail([f"{READINGS} 要是清單，每一筆都有 audit_id、reading、seen、reason 四個文字欄位"])
-    readings = {reading["audit_id"]: reading for reading in written}
-    problems = list(reading_problems(entries, key["planted"], readings))
+    problems = list(reading_problems(entries, key["planted"], written))
     if any(line["package"] == a.package for line in common.read_jsonl(log)[0]):
         problems.append("already_compared")
     if problems:
         return common.fail(problems, common.EXIT_FAIL, LABELS)
+    readings = {reading["audit_id"]: reading for reading in written}
     states = []
     for audit_id, row in key["real"].items():
         reading = readings[audit_id]

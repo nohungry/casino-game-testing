@@ -37,6 +37,7 @@ import shutil
 import sys
 
 import common
+from common import Refused
 
 READER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sheet_reader.js")
 READER_FUNCTION = re.compile(r"^// BEGIN reader\n(.*)\n// END reader$", re.MULTILINE | re.DOTALL)
@@ -47,10 +48,6 @@ PAYLOAD_KEYS = {
     "sheet": ("kind", "book_id", "gid", "complete", "rows", "nums"),
     "index": ("kind", "book_id", "complete", "title", "tabs"),
 }
-
-
-class Refused(Exception):
-    """沒有通過核對，不存檔。參數是給使用者看的說明，一個參數一條。"""
 
 
 def reader_hash(path=READER):

@@ -74,6 +74,16 @@ class Append(unittest.TestCase):
         ("searched_not_objects", "case/1", dict(verdict="no_feature", observed={"searched": ["遊戲選單"]})),
         ("searched_points_to_no_file", "case/1", dict(verdict="no_feature", observed={"searched": [{"place": "遊戲選單", "evidence": 1}]})),
         ("compared_text_not_an_object", "廠商名稱#1", dict(observed={"a": "甲", "b": "甲"})),
+        ("looked_at_is_a_number", "case/1", dict(observed={"looked_at": 5, "seen": "正常"})),
+        ("seen_is_a_list", "case/1", dict(observed={"looked_at": "畫面", "seen": ["正常"]})),
+        ("answer_is_a_number", "是否有大廳#1", dict(observed={"answer": 1})),
+        ("evidence_with_a_single_dot", "case/1", lambda s: dict(evidence=[evidence(s).replace("/", "/./")])),
+        ("evidence_with_two_slashes", "case/1", lambda s: dict(evidence=[evidence(s).replace("/", "//")])),
+        ("evidence_name_ends_with_a_dot", "case/1", lambda s: dict(evidence=[evidence(s) + "."])),
+        ("evidence_name_ends_with_a_space", "case/1", lambda s: dict(evidence=[evidence(s) + " "])),
+        ("evidence_is_the_folder", "case/1", dict(evidence=["evidence/"])),
+        ("evidence_is_a_text_file", "case/1", lambda s: dict(evidence=[evidence(s, "結論.txt", content=b"pass")])),
+        ("evidence_only_has_the_name_of_an_image", "case/1", lambda s: dict(evidence=[evidence(s, "a.png", content=b"pass")])),
     ]
 
     def test_red_samples_write_nothing(self):
@@ -117,7 +127,8 @@ class Append(unittest.TestCase):
         add_row(self, self.s, "case/1", verdict="fail")
         self.assertEqual(self.ruling("case/1", "--verdict", "pass", quote="這個算通過"), 0)
         r = jsonl(self.s, "checks.jsonl")[1]
-        self.assertEqual((r["type"], r["seq"], r["based_on_seq"], r["quote"], r["answer"]), ("ruling", 2, [1], "這個算通過", None))
+        self.assertEqual((r["type"], r["seq"], r["quote"], r["answer"]), ("ruling", 2, "這個算通過", None))
+        self.assertEqual(r["based_on"], [{"seq": 1, "valid": True, "verdict": "fail", "answer": None}])
 
     def test_ruling_without_a_target_covers_the_item_and_its_cases(self):
         for x, t in (("遊戲入口圖#1", "G1"), ("遊戲入口圖#1", "G2"), ("case/2", "G1")):
@@ -125,7 +136,18 @@ class Append(unittest.TestCase):
         self.assertEqual(self.ruling(self.IMG, "--verdict", "cannot_test"), 0)
         self.assertEqual(self.ruling(self.IMG, "--game", "G2", "--verdict", "pass"), 0)
         a, b = jsonl(self.s, "checks.jsonl")[-2:]
-        self.assertEqual((a["target"], a["based_on_seq"], b["target"], b["based_on_seq"]), (self.G(None), [1, 2, 3], self.G("G2"), [2]))
+        self.assertEqual((a["target"], b["target"]), (self.G(None), self.G("G2")))
+        self.assertEqual([[x["seq"] for x in r["based_on"]] for r in (a, b)], [[1, 2, 3], [2]])
+
+    def test_ruling_needs_an_observation_with_evidence_of_the_current_plan(self):
+        rule = lambda: self.ruling("case/1", "--verdict", "pass")
+        self.assertEqual(add_row(self, self.s, "case/1", evidence=[]).returncode, 0)  # written, but never counts
+        self.assertEqual(rule(), 2)
+        add_row(self, self.s, "case/1")
+        self.assertEqual(rule(), 0)
+        mk_plan(self.s, entries=edit("case/1", expect="別的預期"))
+        approve(self, self.s, self.home, replace=True)
+        self.assertEqual(rule(), 2)  # nobody has looked at what the plan asks for now
 
     def test_precheck_is_ruled_with_an_answer(self):
         add_row(self, self.s, "是否有大廳#1")
@@ -166,10 +188,45 @@ class Append(unittest.TestCase):
         self.assertEqual(len(keys), 1)
         self.assertTrue(keys[0].startswith("示範站|甲|"))
 
+    def test_remember_writes_nothing_when_the_decisions_cannot_be_read(self):
+        add_row(self, self.s, "遊戲動畫#1")
+        for name, text in (("broken", "{"), ("other_content", '{"schema": 1}')):
+            with self.subTest(name):
+                write_text(os.path.join(self.home, "decisions.json"), text)
+                args = ("--item", "電子/測試內容/遊戲動畫#1", "--provider", "甲", "--game", "G1", "--verdict", "no_feature", "--quote", "沒有", "--remember")
+                r = run("checks_append.py", "ruling", "--session", self.s, *args, env={"CHECKLIST_HOME": self.home})
+                self.assertEqual(r.returncode, 2)
+                self.assertIn("decisions.json", last_json(r)["problems"][0])
+                self.assertEqual(len(jsonl(self.s, "checks.jsonl")), 1)
+
     def test_the_same_observation_cannot_be_written_twice(self):
         p = evidence(self.s)
         self.assertEqual([add_row(self, self.s, "case/1", verdict="fail", evidence=[p]).returncode for _ in range(2)], [0, 2])
         self.assertEqual(len(jsonl(self.s, "checks.jsonl")), 1)
+
+    def test_the_same_screenshot_under_another_name_is_not_a_second_observation(self):
+        p = evidence(self.s)
+        self.assertEqual(add_row(self, self.s, "case/1", verdict="fail", evidence=[p]).returncode, 0)
+        original = os.path.join(self.s, p)
+        copied = evidence(self.s, content=read_bytes(original))
+        os.utime(os.path.join(self.s, copied), (os.path.getmtime(original),) * 2)
+        for name, over in (
+            ("capital_letters", dict(evidence=["evidence/" + os.path.basename(p).upper()])),
+            ("another_key_in_the_target", dict(evidence=[p], target={"game": None, "entrance": None, "x": 1})),
+            ("copy_with_the_same_time", dict(evidence=[copied])),
+        ):
+            with self.subTest(name):
+                self.assertEqual(add_row(self, self.s, "case/1", verdict="fail", **over).returncode, 2)
+        self.assertEqual(len(jsonl(self.s, "checks.jsonl")), 1)
+
+    def test_a_new_screenshot_that_looks_the_same_is_a_second_observation(self):
+        same = PNG + b"broken image"
+        for age in (5, 0):
+            self.assertEqual(add_row(self, self.s, "case/1", verdict="fail", evidence=[evidence(self.s, age=age, content=same)]).returncode, 0)
+
+    def test_target_keeps_only_its_two_fields(self):
+        self.assertEqual(add_row(self, self.s, "case/1", target={"entrance": None, "game": None, "x": 1}).returncode, 0)
+        self.assertEqual(jsonl(self.s, "checks.jsonl")[0]["target"], self.G(None))
 
     def test_ruling_on_what_the_current_plan_no_longer_has(self):
         anim = "電子/測試內容/遊戲動畫#1"
@@ -217,6 +274,34 @@ class Append(unittest.TestCase):
         for _ in range(3):
             add_row(self, self.s, "遊戲入口圖#1", target=self.G("G1"), verdict="fail")
         self.assertEqual(self.cli("substitute", "--provider", "甲", "--from", "G1", "--to", "G6"), 2)  # not a launch item in the default plan
+
+    def test_a_replaced_game_is_not_replaced_again_but_its_backup_can_be(self):
+        s, _ = self.fresh(entries=edit("遊戲入口圖#1", is_launch=True))
+        sub = lambda frm, to: self.cli("substitute", "--provider", "甲", "--from", frm, "--to", to, s=s)
+        for g in ("G1", "G6"):
+            for _ in range(3):
+                add_row(self, s, "遊戲入口圖#1", target=self.G(g), verdict="fail")
+        self.assertEqual([sub("G1", "G6"), sub("G1", "G7"), sub("G6", "G7")], [0, 2, 0])
+        self.assertEqual([(x["from"], x["to"]) for x in jsonl(s, "plan-changes.jsonl")], [("G1", "G6"), ("G6", "G7")])
+
+    def test_failed_launches_that_do_not_count_do_not_allow_a_substitute(self):
+        s, _ = self.fresh(entries=edit("遊戲入口圖#1", is_launch=True))
+        sub = lambda: self.cli("substitute", "--provider", "甲", "--from", "G1", "--to", "G6", s=s)
+        fail = lambda **kw: self.assertEqual(add_row(self, s, "遊戲入口圖#1", target=self.G("G1"), verdict="fail", **kw).returncode, 0)
+        for _ in range(3):
+            fail(evidence=[])
+        self.assertEqual(sub(), 2)
+        for _ in range(3):
+            fail()
+        self.assertEqual(sub(), 0)
+
+    def test_a_damaged_line_of_the_other_logs_can_be_voided(self):
+        for log in ("audit.jsonl", "plan-changes.jsonl"):
+            append_bytes(os.path.join(self.s, log), b'{"type":')
+        void = lambda log, line: self.cli("void-line", "--log", log, "--line", line, "--quote", "當機留下的，作廢")
+        self.assertEqual([void("audit.jsonl", "1"), void("plan-changes.jsonl", "1")], [0, 0])
+        self.assertEqual([void("audit.jsonl", "2"), void("plan.json", "1")], [2, 2])
+        self.assertEqual([(x["log"], x["line"]) for x in jsonl(self.s, "checks.jsonl")], [("audit.jsonl", 1), ("plan-changes.jsonl", 1)])
 
 
 if __name__ == "__main__":

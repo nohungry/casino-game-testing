@@ -25,6 +25,10 @@ ZERO_WIDTH = re.compile("[\u200b-\u200d\ufeff]")
 NOT_FOR_FILE_NAMES = re.compile(r'[/\\:*?"<>|\x00-\x1f\x7f-\x9f]')
 
 
+class Refused(Exception):
+    """不能做：程式停下來，什麼都不寫。參數是給使用者看的說明，一個參數一條。"""
+
+
 def setup_io():
     """標準輸入、輸出、錯誤都改用 UTF-8（Windows 預設不是）。"""
     sys.stdin.reconfigure(encoding="utf-8")

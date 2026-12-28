@@ -27,11 +27,22 @@ def A(sha, state="agree"):
     return {"row_sha256": sha, "state": state}
 
 
-def U(seq, verdict, answer=None):
-    return {"seq": seq, "verdict": verdict, "answer": answer, "quote": "…"}
+def U(seq, verdict, answer=None, rows=None):
+    """裁決。rows 是裁決當時的結果列；沒給就是編號比它小的那幾筆、當時跟現在相同（由 state_of 填）。"""
+    return {"seq": seq, "verdict": verdict, "answer": answer, "quote": "…", "based_on": rows and [as_ruled(r) for r in rows]}
+
+
+def as_ruled(row):
+    return {key: row[key] for key in ("seq", "valid", "verdict", "answer")}
+
+
+def state_of(rows, rulings, audits, remembered):
+    earlier = lambda ruling: [as_ruled(r) for r in rows if r["seq"] < ruling["seq"]]
+    return status.target_state(rows, [{**u, "based_on": u["based_on"] or earlier(u)} for u in rulings], audits, remembered)
 
 
 F = lambda seq: R(seq, "fail", audit=False)
+LOST = lambda seq, verdict, answer=None: R(seq, verdict, valid=False, answer=answer)  # 截圖後來被改過或不見了
 
 
 class TargetState(unittest.TestCase):
@@ -87,28 +98,47 @@ class TargetState(unittest.TestCase):
         ("ruled_no_feature_needs_nothing_else", [R(1, "no_feature")], [U(2, "no_feature")], [], False, "no_feature", "ruled"),
         ("row_after_ruling_reopens", [F(1), F(3)], [U(2, "pass")], [], False, "pending_human", "new_rows_after_ruling"),
         ("newest_ruling_wins", [R(1, "pass")], [U(2, "fail"), U(3, "pass")], [], False, "pass", "ruled"),
+        ("failure_with_lost_evidence_then_pass", [LOST(1, "fail"), R(2, "pass")], [], [A("h2")], False, "pending_human", "lost_evidence_differs"),
+        ("cannot_test_with_lost_evidence_then_pass", [LOST(1, "cannot_test"), R(2, "pass")], [], [A("h2")], False, "pending_human", "lost_evidence_differs"),
+        (
+            "other_answer_with_lost_evidence",
+            [LOST(1, "answered", "否"), R(2, "answered", answer="是")],
+            [],
+            [A("h2")],
+            False,
+            "pending_human",
+            "lost_evidence_differs",
+        ),
+        ("same_result_with_lost_evidence", [LOST(1, "pass"), R(2, "pass")], [], [A("h2")], False, "pass", None),
+        ("better_result_with_lost_evidence", [LOST(1, "pass"), F(2), F(3)], [], [], False, "fail", None),
+        ("one_failure_left_after_the_other_was_lost", [LOST(1, "fail"), F(2)], [], [], False, "not_tested", "fail_not_reproduced"),
+        ("only_a_failure_with_lost_evidence", [LOST(1, "fail")], [], [], False, "not_tested", "rows_rejected"),
+        ("ruled_row_lost_its_evidence", [LOST(1, "fail")], [U(2, "pass", rows=[F(1)])], [], False, "pending_human", "ruled_rows_changed"),
+        ("ruled_row_is_judged_differently_now", [R(1, "fail")], [U(2, "pass", rows=[R(1, "pass")])], [], False, "pending_human", "ruled_rows_changed"),
+        ("ruled_after_the_evidence_was_lost", [LOST(1, "fail")], [U(2, "pass", rows=[LOST(1, "fail")])], [], False, "pass", "ruled"),
+        ("row_the_ruling_did_not_know", [R(1, "pass"), F(2)], [U(3, "pass", rows=[R(1, "pass")])], [], False, "pending_human", "new_rows_after_ruling"),
     ]
 
     def test_cases(self):
         for name, rows, rulings, audits, remembered, state, reason in self.CASES:
             with self.subTest(name):
-                got = status.target_state(rows, rulings, audits, remembered)
+                got = state_of(rows, rulings, audits, remembered)
                 self.assertEqual((got["state"], got["rows"]), (state, [r["seq"] for r in rows]))
                 if reason:
                     self.assertEqual(got["reason"], reason)
 
     def test_answers(self):
-        self.assertEqual(status.target_state([R(1, "answered", answer="是")], [], [A("h1")], False)["answer"], "是")
-        self.assertEqual(status.target_state([R(1, "answered", answer="否")], [U(2, "answered", "是")], [], False)["answer"], "是")
+        self.assertEqual(state_of([R(1, "answered", answer="是")], [], [A("h1")], False)["answer"], "是")
+        self.assertEqual(state_of([R(1, "answered", answer="否")], [U(2, "answered", "是")], [], False)["answer"], "是")
 
     def test_every_state_and_reason_has_a_chinese_text(self):
-        used = {status.target_state(r, u, a, m)["reason"] for _, r, u, a, m, _, _ in self.CASES} - {None}
+        used = {state_of(r, u, a, m)["reason"] for _, r, u, a, m, _, _ in self.CASES} - {None}
         self.assertEqual(used - set(status.REASON_LABELS), set())
         self.assertEqual(set(status.STATE_LABELS) | {"pass", "fail", "no_feature", "cannot_test"}, set(status.STATES))
 
     def test_every_state_is_reachable(self):
         self.assertEqual(
-            {status.target_state(r, u, a, m)["state"] for _, r, u, a, m, _, _ in self.CASES} | {"excluded"}, set(status.STATES)
+            {state_of(r, u, a, m)["state"] for _, r, u, a, m, _, _ in self.CASES} | {"excluded"}, set(status.STATES)
         )
 
 
@@ -227,6 +257,62 @@ class Build(unittest.TestCase):
             ("incomplete", "not_tested", "rows_rejected", 1),
         )
 
+    def delete_evidence(self, s, *numbers):
+        """刪掉這幾筆結果列的截圖。"""
+        for r in jsonl(s, "checks.jsonl"):
+            if r["seq"] in numbers:
+                os.remove(os.path.join(s, r["evidence"][0]["path"]))
+
+    def test_deleting_the_screenshots_of_a_failure_does_not_make_it_pass(self):
+        for verdict in ("fail", "fail", "pass"):
+            add_row(self, self.s, "case/1", verdict=verdict)
+        review_all(self, self.s)
+        case = lambda: (lambda x: (x["state"], x["reason"]))(self.st()["cases"]["case/1"])
+        self.assertEqual(case(), ("pending_human", "fail_then_pass"))
+        self.delete_evidence(self.s, 1, 2)
+        self.assertEqual(case(), ("pending_human", "lost_evidence_differs"))
+        self.rule("case/1", "--verdict", "pass")  # the tester knows about the missing screenshots
+        self.assertEqual(case(), ("pass", "ruled"))
+
+    def test_ruling_is_asked_again_when_its_evidence_changes(self):
+        self.games("遊戲入口圖#1", MAIN, verdict="fail")
+        add_row(self, self.s, "case/1", verdict="fail")
+        self.rule("case/1", "--verdict", "pass")
+        self.rule(self.ITEM, "--verdict", "pass")
+        both = lambda: (lambda p: (p["cases"]["case/1"]["reason"], p["checklist"][self.ITEM]["reason"]))(self.st())
+        self.assertEqual(both(), ("ruled", "ruled"))
+        self.delete_evidence(self.s, 5, 6)
+        self.assertEqual(both(), ("ruled_rows_changed", "ruled_rows_changed"))
+
+    def test_a_replaced_case_has_to_be_tested_again(self):
+        s, home = self.full()
+        self.assertEqual(self.st(s, home)["completion"], "complete")
+        recapture_cases(self, s, cases_rows([("遊戲入口", "遊戲商入口", "電腦版", "檢查大廳的退出按鈕", "可以回到首頁"), CASES[1]]))
+        mk_plan(s)
+        approve(self, s, home, replace=True)
+        p = self.st(s, home)
+        self.assertEqual((p["completion"], p["cases"]["case/1"]["state"], p["cases"]["case/1"]["reason"]), ("incomplete", "not_tested", "rows_rejected"))
+        self.assertEqual((p["cases"]["case/2"]["state"], p["checklist"][self.FIRST]["state"]), ("pass", "not_tested"))
+        add_row(self, s, "case/1")
+        self.assertEqual(self.st(s, home)["cases"]["case/1"]["state"], "unaudited")
+        review_all(self, s)
+        self.assertEqual(self.st(s, home)["completion"], "complete")
+
+    def test_later_ruling_on_a_part_reopens_the_item(self):
+        item = lambda: (lambda x: (x["state"], x["reason"]))(self.st(s, home)["checklist"][self.ITEM])
+        asked = ("pending_human", "newer_ruling_on_a_part")
+        s, home = self.full()
+        rule = lambda name, *args: self.rule(name, *args, s=s, home=home)
+        rule(self.ITEM, "--verdict", "pass")
+        rule(self.ITEM, "--game", "G1", "--verdict", "pass")
+        self.assertEqual(item(), ("pass", "ruled"))  # says the same
+        rule(self.ITEM, "--game", "G2", "--verdict", "fail")
+        self.assertEqual(item(), asked)
+        rule(self.ITEM, "--verdict", "fail")
+        self.assertEqual(item(), ("fail", "ruled"))
+        rule("case/2", "--verdict", "pass")
+        self.assertEqual(item(), asked)
+
     def test_ruled_cannot_test_settles_the_case_and_the_item_it_answers(self):
         states = lambda: (lambda p: (p["cases"]["case/1"]["state"], p["cases"]["case/1"]["reason"], p["checklist"][self.FIRST]["state"]))(self.st())
         add_row(self, self.s, "case/1", **self.CT)
@@ -261,6 +347,21 @@ class Build(unittest.TestCase):
             (sorted(p["cases"]["case/2"]["targets"]), p["cases"]["case/2"]["state"], p["sampled"]["substitutes"]),
             (list(used), "pass", [{"from": "G1", "to": "G6"}]),
         )
+
+    def test_rows_on_games_that_do_not_count_are_listed(self):
+        s, home = self.fresh(entries=edit("遊戲入口圖#1", is_launch=True))
+        for _ in range(2):
+            self.games("遊戲動畫#1", ("G1", "G7"), s, verdict="fail")
+        for _ in range(3):
+            self.games("遊戲入口圖#1", ("G1",), s, verdict="fail")
+        self.cli("substitute", "--provider", "甲", "--from", "G1", "--to", "G6", s=s)
+        self.games("遊戲動畫#1", ("G2", "G3", "G4", "G5", "G6"), s)
+        self.games("遊戲動畫#1", ("G8",), s, evidence=[])  # does not count: nothing to list
+        review_all(self, s)
+        p = self.st(s, home)
+        self.assertEqual((p["checklist"][self.ANIM]["state"], sorted(p["checklist"][self.ANIM]["targets"])), ("pass", ["G2", "G3", "G4", "G5", "G6"]))
+        self.assertEqual({game: {i: x["state"] for i, x in items.items()} for game, items in p["other_games"].items()},
+                         {"G1": {self.ANIM: "fail"}, "G7": {self.ANIM: "fail"}})
 
     def test_other_entrances_are_listed_and_never_count(self):
         s, home = self.fresh(entries=edit("case/1", scope="entrance"))
@@ -387,6 +488,17 @@ class Build(unittest.TestCase):
         self.cli("void-line", "--line", str(len(read_text(os.path.join(s, "checks.jsonl")).splitlines())), "--quote", "當機留下的", s=s, home=home)
         self.assertEqual(self.st(s, home)["completion"], "complete")
 
+    def test_damaged_lines_of_the_other_logs_keep_it_incomplete(self):
+        s, home = self.full()
+        end_of = {log: len(jsonl(s, log)) + 1 for log in ("audit.jsonl", "plan-changes.jsonl")}
+        for log in end_of:
+            append_text(os.path.join(s, log), '{"type":')
+        p = self.st(s, home)
+        self.assertEqual((p["completion"], p["reasons"]["bad_lines"]), ("incomplete", 2))
+        for log, line in end_of.items():
+            self.cli("void-line", "--log", log, "--line", str(line), "--quote", "當機留下的", s=s, home=home)
+        self.assertEqual(self.st(s, home)["completion"], "complete")
+
     def test_an_untested_case_or_precheck_alone_keeps_it_incomplete(self):
         for name, kw in (("case", dict(entries=edit("遊戲入口圖#1", derive_from=[]), skip=("case/2",))), ("precheck", dict(skip=("是否有大廳#1",)))):
             with self.subTest(name):
@@ -439,6 +551,24 @@ class Build(unittest.TestCase):
             [(x["session"], x["approved"], x["providers"], x["completion"]) for x in j["sessions"]],
             [(new, False, [], {}), (self.s, True, ["甲（電子）"], {"甲": "incomplete"})],
         )
+        self.assertEqual([x["error"] for x in j["sessions"]], [None, None])
+
+    def sessions(self):
+        root = os.path.dirname(self.s)
+        return last_json(run("status.py", "--list", "--root", root, env={"CHECKLIST_HOME": self.home}))["sessions"]
+
+    def test_list_shows_a_finished_session_as_approved_after_the_env_changes(self):
+        f = load(self.s, "session.json")["env_path"]
+        write_text(f, read_text(f).replace("member01", "member99"))
+        self.assertIs(self.sessions()[0]["approved"], True)
+
+    def test_list_says_which_session_cannot_be_read(self):
+        write_text(os.path.join(self.s, "plan.json"), "{")
+        found, = self.sessions()
+        self.assertEqual((found["approved"], found["completion"]), (False, {}))
+        self.assertIn("JSONDecodeError", found["error"])
+        write_text(os.path.join(self.s, "session.json"), "{")
+        self.assertIn("session.json", self.sessions()[0]["error"])
 
 
 if __name__ == "__main__":
