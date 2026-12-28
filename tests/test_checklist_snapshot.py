@@ -127,6 +127,35 @@ class Checklist(unittest.TestCase):
         self.assertEqual(self.problems(only_results), ["第 10 列：項目名稱空白"])
         self.assertEqual(self.problems(same_label), ["統計區有 2 個「通過」"])
 
+    def test_item_put_above_the_first_section_is_named(self):
+        """在「事前確認」上面插入一列，是新增題目時最容易放錯的位置。"""
+        lost = "在「事前確認」上面，不屬於任何區段；是項目就移到區段標題下面"
+        base = checklist_rows(ITEMS)
+        for name, at, row, where in (
+            ("just_above_the_title", 4, ["是否有新大廳", "說明", "", ""], 5),
+            ("with_a_result", 4, ["是否有新大廳", "", "是", "是"], 5),
+            ("between_two_header_rows", 2, ["是否有新大廳", "說明", "", ""], 3),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.problems([*base[:at], row, *base[at:]]), [f"第 {where} 列：{lost}"])
+
+    def test_title_and_other_header_rows_are_not_items(self):
+        base = checklist_rows(ITEMS)
+        plain = snap(self.build(base)[0])["checklists"]["真人"]
+        for name, rows in (("title_above_the_header", [["檢核表", "", "", ""], *base]), ("another_header_row", [*base[:4], ["", "測試人員", "小明", "小明"], *base[4:]])):
+            with self.subTest(name):
+                c = snap(self.build(rows)[0])["checklists"]["真人"]
+                self.assertEqual([i["hash"] for i in c["prechecks"] + c["items"]], [i["hash"] for i in plain["prechecks"] + plain["items"]])
+
+    def test_content_below_the_statistics_is_named(self):
+        base = checklist_rows(ITEMS)  # 17 列
+        new = ["新項目", "說明", "", ""]
+        words = "是測試項目就移到統計區上面，不是就刪掉或移到別的分頁"
+        for name, rows, first, count in (("one_item", [*base, new], 18, 1), ("after_a_blank_row", [*base, [""] * 4, new, new], 19, 2),
+                                         ("only_a_result", [*base, ["", "", "通過", ""]], 18, 1)):
+            with self.subTest(name):
+                self.assertEqual(self.problems(rows), [f"統計區下面還有 {count} 列內容，從第 {first} 列開始；{words}"])
+
     def test_capture_of_another_tab_is_refused(self):
         self.refused(*self.build(checklist_rows(ITEMS), gid="99"))
 
@@ -233,6 +262,11 @@ class Canonicalise(unittest.TestCase):
             ("Zed Nine", "Zed-Nine", 1),
             ("樣板{遊戲商}商", "樣板商", 0),
             ("a . b", ".", 1),
+            ("樣板・商、樣板/商、樣板–商、樣板～商、樣板|商", "樣板商", 5),
+            ("樣\u00ad板商、樣\u200e板商、樣\u202a板商、樣\u2060板商、樣\u061c板商", "樣板商", 5),
+            ("Zed–Nine、Zed/Nine、Zed, Nine", "ZedNine", 3),
+            ("QX、Q", "Q-X", 1),
+            ("樣板的商", "樣板商", 0),
         ):
             with self.subTest(text):
                 self.assertEqual(len(build_snapshot.near_misses(text, name)), n)
@@ -270,6 +304,19 @@ class Cases(unittest.TestCase):
         plain = self.ok()
         c = self.ok(cases_rows([tuple(x.replace("樣板商", "樣\u200b板商") for x in case) for case in CASES]))
         self.assertEqual((c["items"], c["sources"]["甲"]["replaced"]), (plain["items"], {"樣板商": 3}))
+
+    def test_name_written_with_another_symbol_is_listed(self):
+        for symbol in "・/–":
+            with self.subTest(symbol):
+                c = self.ok(cases_rows([*CASES, ("入口", "", "", f"看樣板{symbol}商的大廳", "看得到")]))
+                self.assertEqual([(m["id"], m["field"], m["text"]) for m in c["sources"]["甲"]["near_misses"]], [("case/4", "action", f"樣板{symbol}商")])
+
+    def test_every_invisible_character_inside_the_name(self):
+        plain = self.ok()
+        for code in (0x00AD, 0x061C, 0x200E, 0x202A, 0x202E, 0x2060, 0x2066):
+            with self.subTest(hex(code)):
+                c = self.ok(cases_rows([tuple(x.replace("樣板商", f"樣{chr(code)}板商") for x in case) for case in CASES]))
+                self.assertEqual((c["items"], c["sources"]["甲"]["replaced"]), (plain["items"], {"樣板商": 3}))
 
     def test_name_broken_over_two_lines_is_listed(self):
         src = self.ok(cases_rows([CASES[0], ("入口", "", "", "看圖片", "有樣板\n商入口")]))["sources"]["甲"]
@@ -359,7 +406,50 @@ class Cases(unittest.TestCase):
             {"rows": [rows[0], rows[1], rows[3]], "nums": [1, 2, 48], "hidden_rows": [47], "hidden_known": True}, []
         )
         self.assertIs(parsed, None)
-        self.assertIn("47", " ".join(problems))
+        self.assertEqual(problems, ["第 48 列：項次是 3，應該是 2（隱藏的列：第 47 列）"])
+
+    def test_first_wrong_number_is_named(self):
+        base = cases_rows(CASES)
+        for name, numbers, where in (("skipped", ["1", "2", "4"], "第 4 列：項次是 4，應該是 3"), ("repeated", ["1", "2", "2"], "第 4 列：項次是 2，應該是 3"),
+                                     ("moved", ["1", "3", "2"], "第 3 列：項次是 3，應該是 2"), ("starts_at_two", ["2", "3", "4"], "第 2 列：項次是 2，應該是 1")):
+            with self.subTest(name):
+                self.assertEqual(self.problems([base[0], *([number, *row[1:]] for number, row in zip(numbers, base[1:]))]), [where])
+        self.assertEqual(self.problems(base[:1]), ["沒有任何一項 case"])
+
+    def problems(self, rows):
+        import build_snapshot
+
+        parsed, problems = build_snapshot.parse_cases({"rows": rows, "nums": list(range(1, len(rows) + 1)), "hidden_rows": []}, [])
+        self.assertIs(parsed, None)
+        return problems
+
+    def test_text_in_any_column_without_a_number_is_named(self):
+        """只有次項目、備註或結果有字的列，不能當成沒有這一列。"""
+        base = cases_rows(CASES)  # 4 列
+        words = "是一項 case 就補上項次；是標題就只留標題，其他格清空"
+        for name, row, where in (
+            ("only_the_second_group", ["", "", "緊急維護", "", "", "", "", ""], "「次項目」"),
+            ("two_groups", ["", "維護", "緊急維護", "", "", "", "", ""], "「主測試項目」「次項目」"),
+            ("only_the_note", ["", "", "", "", "", "", "", "待補"], "「備註」"),
+            ("only_the_result", ["", "", "", "", "", "", "PASS", ""], "「示範站」"),
+            ("title_with_a_result", ["", "維護", "", "", "", "", "PASS", ""], "「主測試項目」「示範站」"),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.problems([*base, row]), [f"第 5 列：項次空白，但{where}有字；{words}"])
+        cleared = [*base[:3], ["", "", "", "", "", "", "PASS", "只剩結果"]]  # 最後一項的文字被清掉，項次仍然連續
+        self.assertEqual(self.problems(cleared), [f"第 4 列：項次空白，但「示範站」「備註」有字；{words}"])
+
+    def test_columns_left_of_the_expected_result_must_be_known(self):
+        """改了名的欄位不能被當成某個站的結果欄，裡面的字會不見。"""
+        base = cases_rows(CASES)
+        renamed, blank, unused = ([list(r) for r in base] for _ in range(3))
+        renamed[0][3], blank[0][3], unused[0][3] = "細項", "", ""
+        for r in unused[1:]:
+            r[3] = ""
+        known = "「預期結果」左邊只能是：項次、主測試項目、次項目、子項目、測試內容、備註、對應全檢表"
+        self.assertEqual(self.problems(renamed), [f"第一列表頭 D1「細項」不是認得的欄位；{known}"])
+        self.assertEqual(self.problems(blank), [f"第一列表頭 D1 空白，但這一欄有字；{known}"])
+        self.assertEqual(self.ok(unused)["items"][0]["path"], ["遊戲入口", "遊戲商入口", ""])
 
     def test_group_title_rows_count_for_the_rows_below(self):
         for name, title in (
@@ -440,7 +530,8 @@ class Cases(unittest.TestCase):
                 self.assertIn("第 5 列", text)
                 self.assertIn(why, text)
         twice = [r + [r[5]] for r in base]
-        self.assertIn("第一列表頭有 2 個「預期結果」", self.refused(twice))
+        self.assertIn("第一列表頭 F1、I1 都是「預期結果」；是合併的儲存格就取消合併，不是就改掉其中一個", self.refused(twice))
+        self.assertEqual(len(self.ok([r + [r[7]] for r in base])["items"]), 3)  # 備註合併成兩欄：內容用不到，不必擋
         self.refused(
             base[:1], book=({"name": "測試案例", "gid": "15"},)
         )  # a tab with only its header row (from the workbook, so that the template name is not what refuses it)
@@ -484,6 +575,21 @@ class Diff(unittest.TestCase):
                 s, _, r = case_session(self, home=home)
                 self.assertEqual((r.returncode, os.path.exists(os.path.join(s, "lists", "test-list.json"))), (2, False))
                 self.assertIn("lists-seen.json", last_json(r)["problems"][0])
+
+    def test_unreadable_file_of_confirmed_lists_is_named(self):
+        home = temp_dir(self)
+        os.mkdir(os.path.join(home, "lists-seen.json"))  # 讀它會丟 OSError，跟檔案被鎖住時一樣
+        s, _, r = case_session(self, home=home)
+        self.assertEqual((r.returncode, os.path.exists(os.path.join(s, "lists", "test-list.json"))), (2, False))
+        problem, = last_json(r)["problems"]
+        self.assertIn("lists-seen.json", problem)
+        self.assertIn("關掉後再執行一次", problem)
+        self.assertNotIn("book_tabs.py", problem)
+
+    def test_folder_without_the_tab_list(self):
+        s, _ = mk_session(self)
+        problem, = last_json(run("build_snapshot.py", "--session", s))["problems"]
+        self.assertIn("book_tabs.py", problem)
 
     def test_list_that_cannot_be_written(self):
         s, _, _ = case_session(self)

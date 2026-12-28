@@ -21,7 +21,8 @@ EXIT_OK, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
 TYPES = ("電子", "真人", "小遊戲", "捕魚", "體育", "彩票")
 PLACEHOLDER = "{遊戲商}"  # 項目與測法的文字裡，用它代表這次測的遊戲商
 
-ZERO_WIDTH = re.compile("[\u200b-\u200d\ufeff]")
+# 看不見的字元：零寬空格與連接字元、斷字符號、文字方向的控制字元
+ZERO_WIDTH = re.compile("[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]")
 NOT_FOR_FILE_NAMES = re.compile(r'[/\\:*?"<>|\x00-\x1f\x7f-\x9f]')
 
 
@@ -81,7 +82,7 @@ def sha256_file(path):
 
 
 def norm(s):
-    """比對用的文字：去掉看不見的零寬字元與頭尾空白，中間連續的空白（含換行）變成一個空格；None 是空字串。"""
+    """比對用的文字：去掉看不見的字元與頭尾空白，中間連續的空白（含換行）變成一個空格；None 是空字串。"""
     return " ".join(ZERO_WIDTH.sub("", s or "").split())
 
 

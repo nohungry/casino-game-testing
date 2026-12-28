@@ -94,12 +94,14 @@ def _is_list_seen(value):
 
 
 def lists_seen():
-    """上次確認過的各份清單；還沒有這個檔案時是空的。檔案壞了就丟 Refused，說出是哪一個檔案。"""
+    """上次確認過的各份清單；還沒有這個檔案時是空的。檔案讀不到或壞了就丟 Refused，說出是哪一個檔案。"""
     path = os.path.join(common.home_dir(), LISTS_SEEN)
     if not os.path.exists(path):
         return {"schema": 1, "lists": {}}
     try:
         seen = common.read_json(path)
+    except OSError as e:
+        raise Refused(f"讀不到 {path}（{e.strerror}）；被別的程式開著的話，關掉後再執行一次")
     except ValueError:
         seen = None
     lists = seen.get("lists") if isinstance(seen, dict) else None
@@ -232,11 +234,19 @@ def one_case_list(lists):
     return lists[first]
 
 
+def _read_inputs(session):
+    """（tabs.json 的內容, 裡面要讀的分頁依名稱排好, 設定檔的 case 公版）。"""
+    try:
+        tabs = common.read_session(session, "lists", "tabs.json")
+        template_cases = common.read_session(session, "config.json")["template_cases"] or {}
+        return tabs, {entry["key"]: entry for entry in tabs["to_capture"] + tabs["to_compare"]}, template_cases
+    except (OSError, ValueError, LookupError, TypeError, AttributeError) as e:
+        raise Refused(f"--session：{session} 裡的檔案不完整，要先執行 book_tabs.py（{type(e).__name__}）")
+
+
 def build(session):
     """lists/test-list.json 的內容。"""
-    tabs = common.read_json(os.path.join(session, "lists", "tabs.json"))
-    template_cases = common.read_json(os.path.join(session, "config.json"))["template_cases"] or {}
-    entries = {entry["key"]: entry for entry in tabs["to_capture"] + tabs["to_compare"]}
+    tabs, entries, template_cases = _read_inputs(session)
 
     checklists = {}
     for type_name in tabs["types"]:
@@ -276,8 +286,6 @@ def main(argv=None):
         snapshot = build(a.session)
     except Refused as e:
         return common.fail(list(e.args))
-    except (OSError, ValueError, LookupError, TypeError, AttributeError) as e:
-        return common.fail([f"--session：{a.session} 裡的檔案不完整，要先執行 book_tabs.py（{type(e).__name__}）"])
     path = os.path.join(a.session, "lists", "test-list.json")
     try:
         common.write_json_atomic(path, snapshot)

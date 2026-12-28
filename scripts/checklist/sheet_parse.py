@@ -26,7 +26,7 @@ CASE_COLUMNS = {"項次": "no", "主測試項目": "main", "次項目": "sub", "
 NEEDED_CASE_COLUMNS = ("項次", "測試內容", "預期結果")
 CASE_TEXT_COLUMNS = ("no", "main", "sub", "detail", "action", "expected")
 DIGITS = re.compile("[0-9]+")
-NAME_SEPARATORS = r"[\s\-_.()]"  # 遊戲商名稱的另一種寫法，常常只差這些
+BETWEEN_LETTERS = r"(?:[^\w\0]|_)*"  # 遊戲商名稱的另一種寫法，常常只差中間的空格或符號；\0 見 near_misses()
 
 
 class Unreadable(Exception):
@@ -53,11 +53,15 @@ class Sheet:
         return norm(self.raw(i, col))
 
     def lines(self, i, col):
-        """這一格的文字，保留換行；去掉看不見的零寬字元與頭尾空白。"""
+        """這一格的文字，保留換行；去掉看不見的字元與頭尾空白。"""
         return common.ZERO_WIDTH.sub("", self.raw(i, col)).strip()
 
+    def filled(self, i):
+        """這一列有字的欄號。"""
+        return [col for col, cell in enumerate(self.rows[i], 1) if norm(cell)]
+
     def is_blank(self, i):
-        return not any(norm(cell) for cell in self.rows[i])
+        return not self.filled(i)
 
     def find(self, col, text, start=0):
         """從第 start 列起，第一個該欄是 text 的列；沒有是 None。"""
@@ -72,7 +76,10 @@ class Sheet:
 
 
 def _find_sections(sheet):
-    """事前確認、測試內容兩個區段標題，以及四列表頭，各在第幾列。"""
+    """事前確認、測試內容兩個區段標題，以及四列表頭，各在第幾列。
+
+    表頭上面可以有分頁的標題，中間可以有別的表頭（標籤在 B 欄）；但 A 欄有字的列是放錯位置的項目，不能不管。
+    """
     problems = []
     prechecks = sheet.find(1, PRECHECKS)
     tests = sheet.find(1, TESTS, prechecks or 0)
@@ -85,6 +92,10 @@ def _find_sections(sheet):
         if found is None or (prechecks is not None and found > prechecks):
             problems.append(f"「{PRECHECKS}」上面的 B 欄找不到「{label}」")
         header[key] = found
+    if not problems:
+        header_rows = set(header.values())
+        problems = [f"第 {sheet.nums[i]} 列：在「{PRECHECKS}」上面，不屬於任何區段；是項目就移到區段標題下面"
+                    for i in range(min(header_rows), prechecks) if i not in header_rows and sheet.text(i, 1)]
     if problems:
         raise Unreadable(*problems)
     return prechecks, tests, header
@@ -95,6 +106,11 @@ def _find_stats(sheet):
     end = len(sheet.rows)
     while end and sheet.is_blank(end - 1):
         end -= 1
+    labels = [i for i in range(end) if not sheet.text(i, 1) and sheet.text(i, 2) in STAT_LABELS]
+    below = [i for i in range(labels[-1] + 1, end) if not sheet.is_blank(i)] if labels else []
+    if any(sheet.text(i, 1) or not sheet.text(i, 2) for i in below):  # 都只有 B 欄有字的話，是下面會說明的不認得的標籤
+        raise Unreadable(f"統計區下面還有 {len(below)} 列內容，從第 {sheet.nums[below[0]]} 列開始；"
+                         "是測試項目就移到統計區上面，不是就刪掉或移到別的分頁")
     start = end
     while start and not sheet.text(start - 1, 1) and sheet.text(start - 1, 2):
         start -= 1
@@ -206,11 +222,11 @@ def canonicalise(text, names):
 
 
 def near_misses(canonical_text, name):
-    """名稱的其他寫法（中間多了或少了空格、換行、符號，全形字，後面直接接別的字）還留在文字裡的有哪些。只列出，不換。"""
+    """名稱的其他寫法（中間多了或少了空格、換行、任何符號，全形字，後面直接接別的字）還留在文字裡的有哪些。只列出，不換。"""
     marked = canonical_text.replace(common.PLACEHOLDER, "\0")  # 換過的地方用不會出現的字元隔開，兩邊的字不會接成名稱
     text, name = (unicodedata.normalize("NFKC", common.ZERO_WIDTH.sub("", t)) for t in (marked, name))
-    letters = re.sub(NAME_SEPARATORS, "", name) or name
-    pattern = f"{NAME_SEPARATORS}*".join(re.escape(char) for char in letters)
+    letters = re.sub(BETWEEN_LETTERS, "", name) or name
+    pattern = BETWEEN_LETTERS.join(re.escape(char) for char in letters)
     if len(letters) < 4 and _is_ascii_word(letters[0]):  # 名稱很短時，前面緊接英數字的多半是別的字
         pattern = "(?<![A-Za-z0-9])" + pattern
     return re.findall(pattern, text, flags=re.IGNORECASE)
@@ -220,39 +236,51 @@ def near_misses(canonical_text, name):
 
 
 def _case_header(sheet):
-    """第一列表頭：每一種欄位在第幾欄，以及其他欄（各站的結果欄）。"""
+    """第一列表頭：每一種欄位在第幾欄，以及其他欄（各站的結果欄）。
+
+    結果欄都在「預期結果」右邊。左邊不認得的欄位要停下：當成結果欄的話，裡面寫的字就不見了。
+    """
     if not sheet.rows:
         raise Unreadable("分頁是空的")
     labels = [sheet.text(0, col) for col in range(1, sheet.width + 1)]
-    problems = [f"第一列表頭沒有「{label}」" for label in NEEDED_CASE_COLUMNS if label not in labels]
-    problems += [f"第一列表頭有 {times} 個「{label}」" for label, times in repeated(labels) if label in CASE_COLUMNS]
+    cells = {label: [common.a1(sheet.nums[0], col) for col, text in enumerate(labels, 1) if text == label] for label in CASE_COLUMNS}
+    problems = [f"第一列表頭沒有「{label}」" for label in NEEDED_CASE_COLUMNS if not cells[label]]
+    problems += [f"第一列表頭 {'、'.join(found)} 都是「{label}」；是合併的儲存格就取消合併，不是就改掉其中一個"
+                 for label, found in cells.items() if len(found) > 1 and label != "備註"]  # 備註的內容用不到，重複也沒關係
+    known = "「預期結果」左邊只能是：" + "、".join(label for label in CASE_COLUMNS if label != "預期結果")
+    for col, label in enumerate(labels[:labels.index("預期結果")] if cells["預期結果"] else [], 1):
+        what = f"「{label}」不是認得的欄位" if label else " 空白，但這一欄有字"
+        if label not in CASE_COLUMNS and (label or any(sheet.text(i, col) for i in range(1, len(sheet.rows)))):
+            problems.append(f"第一列表頭 {common.a1(sheet.nums[0], col)}{what}；{known}")
     if problems:
         raise Unreadable(*problems)
     columns = {key: labels.index(label) + 1 if label in labels else None for label, key in CASE_COLUMNS.items()}
     return columns, [{"col": col, "label": label} for col, label in enumerate(labels, 1) if label and label not in CASE_COLUMNS]
 
 
-def _group_title(cells, columns):
+def _group_title(sheet, i, columns):
     """整列只是一個群組標題（只寫在一格，或橫跨相連的幾格）時，回傳標題；不是就回傳 None。
 
     讀取腳本會把合併的儲存格每一格都填同樣的字，csv 則只有第一格有字；兩種都要認得。
     同樣的字分在不相連的幾格，不是合併的標題，是沒有編號的 case。
     """
-    title = cells["no"] or cells["main"]
+    title = sheet.text(i, columns["no"]) or sheet.text(i, columns["main"])
     if not title or DIGITS.fullmatch(title):
         return None
-    in_order = [cells[key] for key in sorted((key for key in cells if columns[key]), key=columns.get)]
-    filled = [n for n, text in enumerate(in_order) if text]
+    filled = sheet.filled(i)
     connected = filled[-1] - filled[0] + 1 == len(filled)
-    return title if connected and all(in_order[n] == title for n in filled) else None
+    return title if connected and all(sheet.text(i, col) == title for col in filled) else None
 
 
 def _numbered_rows(sheet, columns):
-    """每一項 case 的（第幾列, 項次, 主測試項目, 次項目）。空白的主測試項目與次項目沿用上面那一列。"""
+    """每一項 case 的（第幾列, 項次, 主測試項目, 次項目）。空白的主測試項目與次項目沿用上面那一列。
+
+    除了空白列與群組標題，每一列都要有項次：不管是哪一欄有字，都不能當成沒有這一列。
+    """
     found, problems, main, sub = [], [], "", ""
     for i in range(1, len(sheet.rows)):
         cells = {key: sheet.text(i, columns[key]) for key in CASE_TEXT_COLUMNS}
-        title = _group_title(cells, columns)
+        title = _group_title(sheet, i, columns)
         if title:
             main, sub = title, ""
             continue
@@ -264,11 +292,14 @@ def _numbered_rows(sheet, columns):
                 problems.append(f"第 {sheet.nums[i]} 列：測試內容空白")
         elif cells["no"]:
             problems.append(f"第 {sheet.nums[i]} 列：項次不是數字：{cells['no']}")
-        elif cells["detail"] or cells["action"] or cells["expected"]:
-            problems.append(f"第 {sheet.nums[i]} 列：項次空白，但有子項目、測試內容或預期結果")
-    numbers = [number for _, number, _, _ in found]
-    if not numbers or numbers != list(range(1, len(numbers) + 1)):
-        problems.append("項次要從 1 開始連續、不重複" + sheet.hidden_note())
+        elif not sheet.is_blank(i):
+            where = "".join(f"「{sheet.text(0, col) or common.a1(sheet.nums[i], col)}」" for col in sheet.filled(i))
+            problems.append(f"第 {sheet.nums[i]} 列：項次空白，但{where}有字；是一項 case 就補上項次；是標題就只留標題，其他格清空")
+    wrong = next(((i, number, nth) for nth, (i, number, _, _) in enumerate(found, 1) if number != nth), None)
+    if wrong:
+        problems.append(f"第 {sheet.nums[wrong[0]]} 列：項次是 {wrong[1]}，應該是 {wrong[2]}{sheet.hidden_note()}")
+    elif not found and not problems:
+        problems.append("沒有任何一項 case" + sheet.hidden_note())
     if problems:
         raise Unreadable(*problems)
     return found
