@@ -149,7 +149,7 @@ AI 可以做什麼，以 `CLAUDE.md`「按清單測試的額外授權」為準�
 
 `python3 scripts/checklist/plan_approve.py check --session "<S>" --front-host <主機名> --admin-host <主機名>`。被擋下就停止，照它說的處理。
 
-接著執行 `python3 scripts/checklist/summary.py --session "<S>"`，從 `<S>/status.json` 看還有哪些沒測。中斷後接著跑也是從這裡看，不要用「有沒有紀錄」判斷。
+接著執行 `python3 scripts/checklist/summary.py --session "<S>"`，從 `<S>/status.json` 看還有哪些沒測；每一項的 `unfinished` 是還沒有結果的遊戲或入口，未通過的項目也要把其他遊戲測完。中斷後接著跑也是從這裡看，不要用「有沒有紀錄」判斷。
 
 ### 2. 順序
 

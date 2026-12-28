@@ -401,7 +401,7 @@
 
 | 代碼 | 說明 |
 |---|---|
-| `complete` | 每一項都有結果 |
+| `complete` | 每一項都有結果，要測的每一款遊戲也都有 |
 | `complete_with_exclusions` | 除了指定不測的，每一項都有結果 |
 | `incomplete` | 其餘；計畫在確認後被改過、紀錄有讀不出來的行，也是這一種 |
 
@@ -410,9 +410,9 @@
 | 欄位 | 說明 |
 |---|---|
 | `type`、`completion` | 遊戲商類型、完成度 |
-| `reasons` | `not_tested`、`unaudited`、`pending_human` 各幾項；`rejected_rows` 被拒絕的紀錄、`late_writes` 事後補登、`bad_lines` 讀不出來的行；`approval` 確認紀錄不符的代碼 |
+| `reasons` | `not_tested`、`unaudited`、`pending_human` 各幾項；`failed_unfinished` 未通過、但還有遊戲沒有結果的項數；`rejected_rows` 被拒絕的紀錄、`late_writes` 事後補登、`bad_lines` 讀不出來的行；`approval` 確認紀錄不符的代碼 |
 | `counts` | 全檢表 `checklist`、test case `cases`、事前確認 `prechecks` 各狀態的項數 |
-| `checklist`、`cases`、`prechecks` | 每一項的 `state`、`reason`、`targets`（各對象的狀態與結果列編號）；事前確認另有 `answer`，全檢表另有 `parts`（`own` 自己的狀態、`cases` 各 case 的狀態） |
+| `checklist`、`cases`、`prechecks` | 每一項的 `state`、`reason`、`targets`（各對象的狀態與結果列編號）、`unfinished`（還沒有結果的遊戲或入口；對整項決定過的是空的）；事前確認另有 `answer`，全檢表另有 `parts`（`own` 自己的狀態、`cases` 各 case 的狀態） |
 | `other_games` | 不影響結果的遊戲（被換掉的、替補、第二個會員的），有算數的結果才列：`<遊戲>.<識別碼>` 的 `state`、`reason`、`rows` |
 | `other_entrances` | 主要入口以外的入口，寫法同上；不影響完成度 |
 | `sampled` | `main` 計畫的主要遊戲、`substitutes` 換過的替補、`total_games` 大廳的遊戲數 |

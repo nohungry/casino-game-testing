@@ -83,6 +83,14 @@ class Screen(unittest.TestCase):
 
         self.has(self.screen(entries=both), "遊戲動畫：測試人員指定不測「動畫這次不用」", "是否有大廳 → 遊戲入口圖")
 
+    def test_items_left_to_a_case_are_listed_with_the_case(self):
+        """對應錯了，那個項目等於沒測，所以要讓測試人員看到。"""
+        text = self.screen(dict(providers=[("甲", "電子"), ("丙", "捕魚")]))
+        part = text.split("由 test case 判定、不另外測的全檢表項目（請核對）：\n")[1].split("新項目與補測")[0]
+        self.assertEqual(part, "  - 電子 廠商入口圖：case 1 看甲的遊戲商入口\n")
+        alone = edit("廠商入口圖#1", own_test=True, derive_from=[], method={"source": "supplement", "text": "看入口圖"})
+        self.assertNotIn("由 test case 判定", self.screen(entries=alone))
+
     def test_names_follow_the_provider_of_each_entry(self):
         self.has(
             self.screen(dict(providers=[("甲", "電子"), ("乙", "捕魚")])),

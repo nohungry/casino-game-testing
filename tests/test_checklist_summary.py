@@ -91,7 +91,7 @@ class Summary(unittest.TestCase):
 
     def test_waiting_for_review_and_skipped_with_its_case_are_named(self):
         text = self.make(extra=lambda s: self.cli(s, "skip", "--item", "case/1", "--quote", "入口這次不用測"), after=self.times(1, "是否有大廳#1"))[1]
-        self.assertIn("是否有大廳", text.split("待複查\n")[1].split("測試人員的裁決")[0])
+        self.assertIn("是否有大廳", text.split("## 待複查\n")[1].split("測試人員的裁決")[0])
         line = next(l for l in text.split("請核對原話")[1].splitlines() if "廠商入口圖" in l)
         self.has(line, "case 1", "入口這次不用測")
 
@@ -115,7 +115,7 @@ class Summary(unittest.TestCase):
         ):
             with self.subTest(name):
                 text = self.make(extra=extra, review=review)[1]
-                self.has(text.split("待人工確認\n")[1].split("測試人員的裁決")[0], *needles)
+                self.has(text.split("## 待人工確認\n")[1].split("測試人員的裁決")[0], *needles)
 
     def test_the_other_reasons_for_asking_the_tester(self):
         nf = dict(verdict="no_feature", observed={"searched": [{"place": "遊戲選單", "evidence": 0}]})
@@ -150,7 +150,7 @@ class Summary(unittest.TestCase):
         ):
             with self.subTest(name):
                 text = self.make(extra=extra, **plan)[1]
-                self.has(text.split("待人工確認\n")[1].split("測試人員的裁決")[0], *needles)
+                self.has(text.split("## 待人工確認\n")[1].split("測試人員的裁決")[0], *needles)
 
     def test_what_reopens_a_ruling_is_shown_with_the_ruling(self):
         def lost(s):
@@ -177,7 +177,7 @@ class Summary(unittest.TestCase):
         ):
             with self.subTest(name):
                 text = self.make(extra=extra, after=after)[1]
-                self.has(text.split("待人工確認\n")[1].split("測試人員的裁決")[0], *needles)
+                self.has(text.split("## 待人工確認\n")[1].split("測試人員的裁決")[0], *needles)
 
     def test_signals_seen_in_both_states_are_not_listed(self):
         def extra(s):
@@ -198,8 +198,8 @@ class Summary(unittest.TestCase):
 
         text = self.make(extra=extra)[1]
         self.has(text, "全檢表 5 項：未通過 1　沒測 4\n", "test case 3 項：沒測 3\n", "事前確認 0／1\n")
-        fail = text.split("未通過\n")[1].split("沒測\n")[0]
-        gap = next(l for l in text.split("沒測\n")[1].splitlines() if "case 2" in l)
+        fail = text.split("## 未通過\n")[1].split("## 沒測\n")[0]
+        gap = next(l for l in text.split("## 沒測\n")[1].splitlines() if "case 2" in l)
         self.has(fail, "G2", "破圖二", "evidence/")
         self.assertNotIn("G1", fail)
         self.has(gap, "G4", "G5")
@@ -210,7 +210,7 @@ class Summary(unittest.TestCase):
             for game, seen in (("G2", "破圖"), ("G4", "是別款的圖")):
                 self.times(2, "遊戲入口圖#1", target=self.G(game), verdict="fail", observed={"looked_at": "入口", "seen": seen})(s)
 
-        fail = self.make(extra=extra)[1].split("未通過\n")[1].split("沒測\n")[0].splitlines()
+        fail = self.make(extra=extra)[1].split("## 未通過\n")[1].split("## 沒測\n")[0].splitlines()
         self.assertTrue(any("G2：" in l and "破圖" in l and "evidence/" in l for l in fail))
         self.assertTrue(any("G4：" in l and "是別款的圖" in l and "evidence/" in l for l in fail))
 
@@ -257,6 +257,40 @@ class Summary(unittest.TestCase):
             self.cli(s, "ruling", "--item", "case/2", "--provider", "甲", "--game", "G5", "--verdict", "no_feature", "--quote", "這款沒有")
 
         self.has(self.make(extra=extra)[1], "通過但有遊戲沒有結果：case 2 看 甲 底下每款遊戲（G5：無此功能）")
+
+    def test_every_game_left_behind_a_failure_is_listed(self):
+        nf = dict(verdict="no_feature", observed={"searched": [{"place": "遊戲選單", "evidence": 0}]})
+
+        def extra(s):
+            self.times(2, "遊戲動畫#1", target=self.G("G1"), verdict="fail")(s)
+            add_row(self, s, "遊戲動畫#1", target=self.G("G2"), **nf)
+            add_row(self, s, "遊戲動畫#1", target=self.G("G3"), **self.CT)
+
+        text = self.make(extra=extra, after=self.times(1, "遊戲動畫#1", target=self.G("G4")))[1]
+        part = lambda heading: text.split(f"## {heading}")[1].split("## ")[0]
+        self.assertIn("未通過但還沒測完 1", text.split("全檢表")[0])
+        self.assertIn("- 遊戲動畫：還沒有紀錄（G5），這一項算在未通過\n", part("沒測"))
+        self.assertIn("- 遊戲動畫（G4），這一項算在未通過\n", part("待複查"))
+        line = next(line for line in part("待人工確認").splitlines() if "遊戲動畫" in line)
+        self.has(line, self.ANIM, "G2", "遊戲選單", "，這一項算在未通過")
+        self.assertIn("未通過但有遊戲沒有結果：遊戲動畫（G3：無法測試）", part("這次沒有涵蓋"))
+
+    def test_own_part_left_behind_a_failed_case_is_listed(self):
+        def extra(s):
+            for g in ("G1", "G2", "G3", "G4", "G5"):
+                self.times(2, "case/2", target=self.G(g), verdict="fail")(s)
+
+        text = self.make(extra=extra)[1]
+        self.assertIn("- 遊戲入口圖：還沒有紀錄（G1、G2、G3、G4、G5），這一項算在未通過\n", text.split("## 沒測")[1].split("## ")[0])
+
+    def test_games_not_looked_at_before_a_ruling_on_the_item_are_listed(self):
+        def extra(s):
+            add_row(self, s, "遊戲動畫#1", target=self.G("G1"))
+            self.cli(s, "ruling", "--item", self.ANIM, "--provider", "甲", "--verdict", "no_feature", "--quote", "都沒有動畫")
+
+        text = self.make(extra=extra)[1]
+        self.assertIn("無此功能但有遊戲沒有結果：遊戲動畫（G2：沒測、G3：沒測、G4：沒測、G5：沒測）", text)
+        self.assertNotIn("未通過但還沒測完", text)
 
     def test_voided_line_is_listed_with_its_quote(self):
         def cut(s):
@@ -305,7 +339,7 @@ class Summary(unittest.TestCase):
             add_row(self, s, "case/1", observed={"looked_at": "入口", "seen": "舊版的圖"})
             self.cli(s, "ruling", "--item", "case/1", "--provider", "甲", "--verdict", "fail", "--quote", "這是舊圖，算未通過")
 
-        lines = self.make(extra=extra)[1].split("未通過\n")[1].split("沒測\n")[0].splitlines()
+        lines = self.make(extra=extra)[1].split("## 未通過\n")[1].split("## 沒測\n")[0].splitlines()
         self.assertTrue(any("case 1" in l and "舊版的圖" in l for l in lines))
         self.assertTrue(any("廠商入口圖" in l and "見 case 1" in l for l in lines))
 

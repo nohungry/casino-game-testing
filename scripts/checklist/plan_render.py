@@ -158,6 +158,13 @@ def governs_lines(plan, texts):
     return ["事前確認答「是」時不能填無此功能：", *lines] if lines else []
 
 
+def left_to_cases_lines(plan, texts):
+    """由 case 判定、不另外測的全檢表項目。對應錯了，那個項目等於沒測，所以每一項都列出來。"""
+    lines = [f"  - {texts.label_with_type(entry['id'])}：{join(texts.label(case) for case in entry['derive_from'])}"
+             for entry in plan["entries"] if entry["will_test"] and entry["derive_from"] and not entry["own_test"]]
+    return ["由 test case 判定、不另外測的全檢表項目（請核對）：", *lines] if lines else []
+
+
 def look_closer_lines(plan, snapshot, texts):
     """新的、改過的、由 AI 草擬測法的項目：測試人員最需要看的部分。"""
     changed = {item for diff in snapshot["diff"].values() for key in ("added", "changed") for item in diff.get(key, [])}
@@ -188,6 +195,7 @@ def render(session):
         *attention_lines(snapshot, texts),
         *skipped_lines(plan, texts),
         *governs_lines(plan, texts),
+        *left_to_cases_lines(plan, texts),
         *look_closer_lines(plan, snapshot, texts),
     ]
 

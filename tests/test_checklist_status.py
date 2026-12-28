@@ -453,6 +453,37 @@ class Build(unittest.TestCase):
         x = self.st()["cases"]["case/2"]
         self.assertEqual((x["state"], x["reason"]), ("pending_human", "all_cannot_test"))
 
+    def test_failure_in_one_game_does_not_hide_the_games_left(self):
+        def anim():
+            p = self.st(s, home)
+            return p["completion"], p["reasons"]["failed_unfinished"], p["checklist"][self.ANIM]["state"], p["checklist"][self.ANIM]["unfinished"]
+
+        s, home = self.full(skip=("遊戲動畫#1",))
+        for _ in range(2):
+            self.games("遊戲動畫#1", MAIN[:1], s, verdict="fail")
+        review_all(self, s)
+        self.assertEqual(anim(), ("incomplete", 1, "fail", list(MAIN[1:])))
+        self.games("遊戲動畫#1", MAIN[1:], s)
+        self.assertEqual(anim(), ("incomplete", 1, "fail", list(MAIN[1:])))  # not reviewed yet
+        review_all(self, s)
+        self.assertEqual(anim(), ("complete", 0, "fail", []))
+
+    def test_failed_case_does_not_hide_the_own_part_of_the_item(self):
+        s, home = self.full(skip=("遊戲入口圖#1", "case/2"))
+        for _ in range(2):
+            self.games("case/2", MAIN, s, verdict="fail")
+        review_all(self, s)
+        p = self.st(s, home)
+        self.assertEqual((p["completion"], p["checklist"][self.ITEM]["state"], p["checklist"][self.ITEM]["unfinished"]), ("incomplete", "fail", list(MAIN)))
+        self.assertEqual((p["cases"]["case/2"]["state"], p["cases"]["case/2"]["unfinished"]), ("fail", []))
+
+    def test_ruling_on_the_whole_item_covers_the_games_left(self):
+        s, home = self.full(skip=("遊戲動畫#1",))
+        self.games("遊戲動畫#1", MAIN[:1], s)
+        self.rule(self.ANIM, "--verdict", "fail", s=s, home=home)
+        p = self.st(s, home)
+        self.assertEqual((p["completion"], p["checklist"][self.ANIM]["unfinished"]), ("complete", []))
+
     def test_item_answered_only_by_a_skipped_case_is_excluded_with_it(self):
         self.cli("skip", "--item", "case/1", "--quote", "這次不用測")
         x = self.st()["checklist"][self.FIRST]

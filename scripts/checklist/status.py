@@ -14,7 +14,7 @@
   - 事前確認答「是」的功能，相關項目不能整間填無此功能。
 
 完成度：
-  - complete：每一項都有結果。
+  - complete：每一項都有結果，要測的每一款遊戲也都有。
   - complete_with_exclusions：除了測試人員指定不測的，每一項都有結果。
   - incomplete：其餘。計畫在確認後被改過、紀錄有讀不出來的行，也是這一種。
 
@@ -165,7 +165,7 @@ class ProviderStatus:
         if decided:
             state, reason, answer = decided
         with_answer = {"answer": answer} if self.data.index[item_id]["section"] == "precheck" else {}
-        return {"state": state, "reason": reason, **with_answer, "targets": targets}
+        return {"state": state, "reason": reason, **with_answer, "targets": targets, "unfinished": unfinished(targets, decided)}
 
     def checklist_item(self, item_id):
         """全檢表的一項：自己的結果加上 derive_from 的 case。"""
@@ -181,7 +181,7 @@ class ProviderStatus:
         else:
             parts = [(own, own_reason)] if own else []
             state, reason = self.merge_parts(item_id, parts + [(self.states[case]["state"], self.states[case]["reason"]) for case in cases])
-        return {"state": state, "reason": reason, "targets": targets,
+        return {"state": state, "reason": reason, "targets": targets, "unfinished": unfinished(targets, decided),
                 "parts": {"own": own, "cases": {case: self.states[case]["state"] for case in cases}}}
 
     def merge_parts(self, item_id, parts):
@@ -209,6 +209,7 @@ class ProviderStatus:
         checks = self.data.checks
         reasons = {
             **{state: found.count(state) for state in OPEN},
+            "failed_unfinished": sum(self.states[i]["state"] == "fail" and bool(self.states[i]["unfinished"]) for i in self.items),
             "rejected_rows": sum(not row["valid"] for row in self.rows),
             "late_writes": sum("late_write" in row["flags"] for row in self.rows),
             "bad_lines": len(checks["bad_lines"]),
@@ -232,7 +233,7 @@ class ProviderStatus:
 
     @staticmethod
     def completion(found, reasons):
-        if reasons["bad_lines"] or reasons["approval"] or any(state in OPEN for state in found):
+        if reasons["bad_lines"] or reasons["approval"] or reasons["failed_unfinished"] or any(state in OPEN for state in found):
             return "incomplete"
         return "complete_with_exclusions" if "excluded" in found else "complete"
 
@@ -240,6 +241,11 @@ class ProviderStatus:
 def brief(found):
     """寫進 status.json 的一個對象的狀態；答案寫在項目那一層。"""
     return {key: found[key] for key in ("state", "reason", "rows")}
+
+
+def unfinished(targets, decided):
+    """還沒有結果的遊戲或入口。一款未通過，整項就是未通過，但其他遊戲還是要測完；測試人員對整項決定過的就不用。"""
+    return [] if decided else [name for name, found in targets.items() if found["state"] in OPEN]
 
 
 def count_states(states):

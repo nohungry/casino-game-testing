@@ -101,6 +101,15 @@ class Report:
     def in_state(self, state):
         return [(item_id, item) for item_id, item in self.items.items() if item["state"] == state]
 
+    def still_open(self, state):
+        """要列在沒測、待複查或待人工確認的項目：這一項就是這種狀態，或算在別的狀態、但還有遊戲（或入口）是這種。"""
+        return [(item_id, item) for item_id, item in self.items.items()
+                if item["state"] == state or any(item["targets"][name]["state"] == state for name in item["unfinished"])]
+
+    def counted_as(self, item, state):
+        """算在別的狀態時註明是哪一種，項數才對得起來。"""
+        return "" if item["state"] == state else f"，這一項算在{self.state_labels[item['state']]}"
+
     @staticmethod
     def targets_in(item, *states):
         """一項裡是這幾種狀態的遊戲或入口；整間測一次的沒有名稱，不列。"""
@@ -144,6 +153,8 @@ class Report:
         lines = [bullet(self.approval_problem())] if reasons["approval"] else []
         if self.found["completion"] == "incomplete":
             counts = [f"沒測 {reasons['not_tested']}", f"待複查 {reasons['unaudited']}", f"待人工確認 {reasons['pending_human']}"]
+            if reasons["failed_unfinished"]:
+                counts.append(f"未通過但還沒測完 {reasons['failed_unfinished']}")
             if bad_lines:
                 counts.append(f"紀錄損壞 {len(bad_lines)} 行{in_brackets(bad_lines)}")
             lines.append(bullet(f"完成度：未完成（{join(counts)}）"))
@@ -200,16 +211,18 @@ class Report:
 
     def not_tested(self):
         lines = []
-        for item_id, item in self.in_state("not_tested"):
+        for item_id, item in self.still_open("not_tested"):
             by_reason = {}
-            for name in self.targets_in(item, "not_tested"):
-                by_reason.setdefault(item["targets"][name]["reason"], []).append(name)
+            for name, target in item["targets"].items():
+                if target["state"] == "not_tested":
+                    by_reason.setdefault(target["reason"], []).extend([] if name == "-" else [name])
             found = [reason_text(code) + in_brackets(names) for code, names in (by_reason or {item["reason"]: []}).items()]
-            lines.append(bullet(f"{self.label(item_id)}：{'；'.join(found)}"))
+            lines.append(bullet(f"{self.label(item_id)}：{'；'.join(found)}{self.counted_as(item, 'not_tested')}"))
         return lines
 
     def waiting_for_review(self):
-        return [bullet(self.label(item_id) + in_brackets(self.targets_in(item, "unaudited"))) for item_id, item in self.in_state("unaudited")]
+        return [bullet(self.label(item_id) + in_brackets(self.targets_in(item, "unaudited")) + self.counted_as(item, "unaudited"))
+                for item_id, item in self.still_open("unaudited")]
 
     def decisions(self):
         """測試人員說過的每一句話，以及它造成什麼結果；給測試人員核對有沒有抄錯。"""
@@ -249,18 +262,20 @@ class Report:
     def to_decide(self):
         """要測試人員決定的事。同一件事只問一次：只因為 case 而待確認的項目，指向那個 case。"""
         lines, first_no_feature = [], []
-        for item_id, item in self.in_state("pending_human"):
-            cases = self.only_through_cases(item_id, item)
+        for item_id, item in self.still_open("pending_human"):
+            whole = item["state"] == "pending_human"  # 不是的話，只有其中幾款遊戲要確認
+            cases = self.only_through_cases(item_id, item) if whole else []
             if cases:
                 lines.append(bullet(f"{self.label(item_id)}　{item_id}：見 {self.labels(cases)}"))
-            elif item["reason"] in self.WHOLE_ITEM and (item["reason"] not in self.REOPENED or self.newest_ruling(item_id)):
+            elif whole and item["reason"] in self.WHOLE_ITEM and (item["reason"] not in self.REOPENED or self.newest_ruling(item_id)):
                 lines += [bullet(f"{self.label(item_id)}　{item_id}：{reason_text(item['reason'])}"),
                           *(bullet(text, 1) for text in self.WHOLE_ITEM[item["reason"]](self, item_id, item))]
             else:
                 for name, target in item["targets"].items():
                     if target["state"] == "pending_human":
                         found = first_no_feature if target["reason"] == "first_no_feature" else lines
-                        found += self.target_to_decide(item_id, name, target)
+                        first, *details = self.target_to_decide(item_id, name, target)
+                        found += [first + self.counted_as(item, "pending_human"), *details]
         if first_no_feature:
             lines += [bullet("第一次判定無此功能（請一次確認）："), *("  " + line for line in first_no_feature)]
         return lines
@@ -366,11 +381,15 @@ class Report:
         return line + (f"　替補：{join(replaced)}" if replaced else "")
 
     def games_without_result(self):
+        """已經有結果的項目裡，沒有測到結果的遊戲。還沒測完的不在這裡，列在沒測、待複查、待人工確認。"""
         found = []
-        for item_id, item in self.in_state("pass"):
-            games = [f"{name}：{self.state_labels[item['targets'][name]['state']]}" for name in self.targets_in(item, *NO_RESULT)]
+        for item_id, item in self.items.items():
+            if item["state"] not in kinds.VERDICTS:
+                continue
+            others = [state for state in NO_RESULT if state != item["state"]]
+            games = [f"{name}：{self.state_labels[item['targets'][name]['state']]}" for name in self.targets_in(item, *others) if name not in item["unfinished"]]
             if games:
-                found.append(f"通過但有遊戲沒有結果：{self.label(item_id)}{in_brackets(games)}")
+                found.append(f"{self.state_labels[item['state']]}但有遊戲沒有結果：{self.label(item_id)}{in_brackets(games)}")
         return found
 
     def one_sided_signals(self):
