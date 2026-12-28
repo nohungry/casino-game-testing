@@ -40,6 +40,7 @@ SKIP_REASONS = {
     "tester_excluded": "測試人員指定不測",
 }
 MONEY_TERMS = ("金額", "額度", "派彩", "扣款", "餘額", "注單", "輸贏")  # 文字裡有這些字的項目，不能只靠看畫面判定
+BET_TERMS = ("下注", "投注")  # 有這些字、又不下注就測的項目，列在確認畫面請測試人員核對
 LATE_WRITE_MINUTES = 30  # 寫入時間比證據晚超過這麼久，列為事後補登
 
 # 一筆結果列不算數的原因；evidence_changed 由 checks_validate.py 判斷
@@ -65,8 +66,8 @@ class NotCounted(Exception):
 
 
 def is_said(value):
-    """有寫字；不是文字、空白、只有看不見的字元都不算。"""
-    return isinstance(value, str) and norm(value) != ""
+    """有寫字：至少一個文字或數字。不是文字、空白、只有標點的都不算。"""
+    return isinstance(value, str) and any(char.isalnum() for char in value)
 
 
 def allowed_answers(precheck_item):

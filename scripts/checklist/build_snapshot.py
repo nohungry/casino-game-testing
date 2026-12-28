@@ -24,6 +24,7 @@
 import os
 import sys
 
+import book_tabs
 import common
 import sheet_capture
 from common import Refused
@@ -240,9 +241,13 @@ def _read_inputs(session):
     try:
         tabs = common.read_session(session, "lists", "tabs.json")
         template_cases = common.read_session(session, "config.json")["template_cases"] or {}
-        return tabs, {entry["key"]: entry for entry in tabs["to_capture"] + tabs["to_compare"]}, template_cases
+        entries = {entry["key"]: entry for entry in tabs["to_capture"] + tabs["to_compare"]}
+        now = book_tabs.build(session, tabs["providers"])
     except (OSError, ValueError, LookupError, TypeError, AttributeError) as e:
         raise Refused(f"--session：{session} 裡的檔案不完整，要先執行 book_tabs.py（{type(e).__name__}）")
+    if common.canon_sorted(now) != common.canon_sorted(tabs):
+        raise Refused("表單或公版的分頁清單重新讀過，跟 tabs.json 不同；先再執行一次 book_tabs.py")
+    return tabs, entries, template_cases
 
 
 def read_lists(session):

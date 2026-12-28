@@ -125,7 +125,7 @@
 
 | 欄位 | 說明 |
 |---|---|
-| `items[]` | 各項 case：`id` 識別碼、`no` 項次、`path` 主測試項目／次項目／子項目、`action` 測試內容、`expected` 預期結果、`links` 「對應全檢表」欄寫的項目、`hash` 內容的雜湊 |
+| `items[]` | 各項 case：`id` 識別碼、`no` 項次、`path` 主測試項目／次項目／子項目（上面有群組標題時，最前面多一個標題）、`action` 測試內容、`expected` 預期結果、`links` 「對應全檢表」欄寫的項目、`hash` 內容的雜湊 |
 | `list_sha256` | 整份 case 的雜湊 |
 | `sources.<遊戲商>` | 這間遊戲商的 case 從哪裡讀的，以及下表的欄位 |
 
@@ -221,7 +221,7 @@
 | `kind` | 檢查種類（第 3 節） |
 | `method` | `text` 是做法。`source` 是 `case` 照 test case，或 `supplement` 補測，由 AI 自己寫。全檢表項目只由 case 判定的寫 `case`，自己測的寫 `supplement`；事前確認寫 `supplement` |
 | `own_test`、`derive_from` | 全檢表項目：自己測，或由哪些 case 判定；`own_test` 是 `false` 時只看那些 case，適用的每一間遊戲商都要有。那些 case 這次都要測；有一個不測，這一項要改成自己測，或也寫不會測 |
-| `expect`、`fail_when` | 預期、什麼情況算未通過 |
+| `expect`、`fail_when` | 預期、什麼情況算未通過；兩個不能一樣 |
 | `search_places` | 要找過哪些地方，才能說沒有這個功能 |
 | `needs` | 需要的能力：`look` 看畫面、`bet` 下注、`reports` 讀報表、`second_account` 第二個帳號、`settings` 改設定、`activity` 活動 |
 | `will_test`、`skip_reason`、`skip_quote` | 會不會測；不會測的原因（第 3 節）；測試人員指定不測時的原話。會測的項目，原因與原話是 `null` |

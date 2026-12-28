@@ -68,6 +68,7 @@ TEXTS = {
     "skip_reason_untrue": "不會測的原因跟計畫寫的不符",
     "method_missing": "沒有寫怎麼測",
     "fail_when_missing": "沒有寫預期，或沒有寫什麼情況算未通過",
+    "fail_when_same": "未通過的情況跟預期寫的一樣，永遠分不出有沒有通過",
     "search_places_missing": "沒有寫要找過哪些地方才能說沒有這個功能，或其中有空白的",
     "kind_not_available": "這種檢查這一版還不能做",
     "capability_off": "需要的能力這一版還沒有",
@@ -309,11 +310,13 @@ class EntryChecks:
     def tested(self, entry):
         """會測的項目：寫得完整，而且這一版做得到。"""
         codes = []
-        if not common.norm(entry["method"]["text"]):
+        if not kinds.is_said(entry["method"]["text"]):
             codes.append("method_missing")
-        if not common.norm(entry["expect"]) or not common.norm(entry["fail_when"]):
+        if not kinds.is_said(entry["expect"]) or not kinds.is_said(entry["fail_when"]):
             codes.append("fail_when_missing")
-        if entry["kind"] != "precheck" and not (entry["search_places"] and all(map(common.norm, entry["search_places"]))):
+        elif common.norm(entry["expect"]) == common.norm(entry["fail_when"]):
+            codes.append("fail_when_same")
+        if entry["kind"] != "precheck" and not (entry["search_places"] and all(map(kinds.is_said, entry["search_places"]))):
             codes.append("search_places_missing")
         if self.not_tested & set(entry["derive_from"]):
             codes.append("derive_not_tested")

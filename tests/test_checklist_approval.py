@@ -81,6 +81,25 @@ class Screen(unittest.TestCase):
         mk_plan(s)
         self.has(run("plan_render.py", "--session", s).stdout, "電子：由 csv 讀入，看不出隱藏的列")
 
+    def test_blank_cells_of_a_csv_are_listed(self):
+        """csv 裡合併的儲存格只有第一格有字：說明或子項目空白的，可能是合併掉的。"""
+        import build_snapshot
+
+        s, home = std_session(self, items=[*ITEMS, ("新項目", "")], case_rows=cases_rows([*CASES, ("入口", "搜尋", "", "看搜尋", "找得到")]))
+        words = "csv 裡合併的儲存格只有第一格有字，請核對"
+        self.assertNotIn(words, "\n".join(self.lines_of(s)))
+        tabs = {entry["key"]: entry for entry in load(s, "lists", "tabs.json")["to_capture"]}
+        for key, rows in (("checklist-電子", checklist_rows([*ITEMS, ("新項目", "")])), ("cases-甲", cases_rows([*CASES, ("入口", "搜尋", "", "看搜尋", "找得到")]))):
+            put_csv(self, os.path.join(s, "lists", "raw"), key, rows, tabs[key]["book_id"], tabs[key]["gid"])
+        self.assertEqual(call("build_snapshot.py", "--session", s).returncode, 0)
+        self.has("\n".join(self.lines_of(s)), f"電子：說明空白的項目：新項目；{words}", f"test case-甲：子項目空白的項次：4；{words}")
+
+    def lines_of(self, session):
+        import plan_render
+
+        mk_plan(session)
+        return plan_render.render(session)
+
     def test_exclusions_show_the_quote_and_prechecks_show_what_they_govern(self):
         def both(es):
             return edit("是否有大廳#1", governs=["電子/測試內容/遊戲入口圖#1"])(
@@ -104,6 +123,21 @@ class Screen(unittest.TestCase):
         text = self.screen(entries=edit("case/2", scope="entrance"))
         self.assertIn("  - case 2 看 甲 底下每款遊戲（每個入口）\n", text.split(head)[1])
         self.assertNotIn(head, self.screen(entries=edit("case/1", scope="game")))
+
+    def test_how_every_case_is_tested_is_listed(self):
+        """要下注的 case 被寫成看一眼就好時，要讓測試人員看得出來。"""
+        head, bets = "其他 test case 怎麼測（請核對）：\n", "提到下注，但這一版只看畫面的項目（請核對）：\n"
+        text = self.screen()
+        listed = text.split(head)[1].splitlines()[:2]
+        self.assertEqual([line.split("：")[0] for line in listed], ["  - case 1 看甲的遊戲商入口（整間一次）", "  - case 2 看 甲 底下每款遊戲（每款遊戲）"])
+        self.assertNotIn(bets, text)
+        looks = edit("case/3", will_test=True, skip_reason=None, kind="visual", needs=["look"], scope="game", motion=True,
+                     method={"source": "case", "text": "看下注按鈕"}, expect="有按鈕", fail_when="沒有按鈕")
+        text = self.screen(dict(case_rows=cases_rows([*CASES[:2], (*CASES[2][:4], "轉輪轉動後停止")])), entries=looks)
+        self.assertIn("  - case 3 每款遊戲下一注（每款遊戲、看動畫）：看下注按鈕；未通過：沒有按鈕\n", text.split(head)[1])
+        self.assertEqual(text.split(bets)[1].splitlines()[0], "  - case 3 每款遊戲下一注")
+        changed = edit("case/2", method={"source": "supplement", "text": "看圖片"})
+        self.assertEqual(self.screen(entries=changed).count("case 2 看 甲 底下每款遊戲"), 1)  # 列在新項目與補測，不再列一次
 
     def test_names_follow_the_provider_of_each_entry(self):
         self.has(

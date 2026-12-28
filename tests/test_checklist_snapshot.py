@@ -156,6 +156,36 @@ class Checklist(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(self.problems(rows), [f"統計區下面還有 {count} 列內容，從第 {first} 列開始；{words}"])
 
+    def test_column_without_a_header_beside_the_items_is_named(self):
+        """插入一欄寫測法、沒有補表頭：裡面的字不會進清單，要停下來指出。"""
+        base = checklist_rows(ITEMS)  # 第 6 列是事前確認的題目，第 8 列起是測試項目，第 13 列起是統計區
+        words = "有字，但這一欄的表頭沒有遊戲商也沒有平台；是說明就移到 B 欄，是測試結果就補上表頭，都不是就刪掉這一欄"
+        added = lambda at: [[*row[:at], "", *row[at:]] for row in base]
+        for name, row, at in (("beside_an_item", 10, 2), ("beside_a_question", 6, 2), ("to_the_right_of_the_results", 10, 4)):
+            with self.subTest(name):
+                rows = added(at)
+                rows[row - 1][at] = "看後台設定"
+                self.assertEqual(self.problems(rows), [f"{'ABCDE'[at]}{row} {words}"])
+        for name, row, cells in (("only_in_the_statistics", 13, ["", "已測試", "0", "", ""]), ("a_title_over_the_whole_table", 8, ["共用項目"] * 5)):
+            with self.subTest(name):
+                rows = added(2)
+                rows[row - 1] = cells
+                self.assertEqual(self.build(rows)[1].returncode, 0)
+
+    def test_statistics_may_be_merged_or_have_blank_rows(self):
+        base = checklist_rows(ITEMS)
+        above, labels = base[:-5], base[-5:]
+        for name, rows in (
+            ("label_merged_over_two_columns", [*above, *([row[1], *row[1:]] for row in labels)]),
+            ("merged_and_read_from_a_csv", [*above, *([row[1], "", *row[2:]] for row in labels)]),
+            ("a_blank_row_between", [*above, labels[0], [""] * 4, *labels[1:]]),
+        ):
+            with self.subTest(name):
+                s, r = self.build(rows)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                c = snap(s)["checklists"]["真人"]
+                self.assertEqual((len(c["items"]), set(c["stats"]["rows"])), (5, {"已測試", "通過", "未通過", "無法測試", "無此功能"}))
+
     def test_capture_of_another_tab_is_refused(self):
         self.refused(*self.build(checklist_rows(ITEMS), gid="99"))
 
@@ -416,12 +446,81 @@ class Cases(unittest.TestCase):
                 self.assertEqual(self.problems([base[0], *([number, *row[1:]] for number, row in zip(numbers, base[1:]))]), [where])
         self.assertEqual(self.problems(base[:1]), ["沒有任何一項 case"])
 
-    def problems(self, rows):
+    def problems(self, rows, source="browser"):
         import build_snapshot
 
-        parsed, problems = build_snapshot.parse_cases({"rows": rows, "nums": list(range(1, len(rows) + 1)), "hidden_rows": []}, [])
+        capture = {"rows": rows, "nums": list(range(1, len(rows) + 1)), "hidden_rows": [], "source": source}
+        parsed, problems = build_snapshot.parse_cases(capture, [])
         self.assertIs(parsed, None)
         return problems
+
+    def test_number_column_without_a_header(self):
+        """項次的表頭是空的，下面都是編號：認得。"""
+        base = cases_rows(CASES)
+        blank = [["", *base[0][1:]], *base[1:]]
+        c = self.ok(blank)
+        self.assertEqual((c["items"], c["sources"]["甲"]["columns"]["no"]), (self.ok(base)["items"], 1))
+        words = [blank[0], *(["入口", *row[1:]] for row in base[1:])]
+        two = [["", *row] if n == 0 else [row[0], *row] for n, row in enumerate(blank)]
+        beside = [["", *base[0]], *([row[0], *row] for row in base[1:])]
+        for name, rows, first in (("cells_are_not_numbers", words, "第一列表頭沒有「項次」"), ("two_such_columns", two, "第一列表頭沒有「項次」"),
+                                  ("beside_the_real_one", beside, "第一列表頭 A1 空白，但 A2 有字")):
+            with self.subTest(name):
+                self.assertTrue(self.problems(rows)[0].startswith(first), self.problems(rows))
+
+    def test_numbers_written_in_other_ways(self):
+        rows = cases_rows(CASES)
+        rows[1][0], rows[2][0], rows[3][0] = "１", "2.", "3.0"
+        self.assertEqual(self.ok(rows)["items"], self.ok()["items"])
+        for wrong in ("3.5", "第3項", "-3"):
+            with self.subTest(wrong):
+                self.assertEqual(self.problems([*rows[:3], [wrong, *rows[3][1:]]]), [f"第 4 列：項次不是數字：{wrong}"])
+
+    def test_title_of_a_group_stays_in_front_of_its_cases(self):
+        """標題常常是整組的條件（例如維護中）：下面的 case 有自己的主測試項目時也要留著。"""
+        base = cases_rows([*CASES[:2], ("遊戲入口", "遊戲列表", "名稱", "看名稱", "正確")])
+        plain = self.ok(base)["items"]
+        for name, title in (("in_its_own_column", ["", "維護中", *[""] * 6]), ("merged_across_the_table", ["維護中"] * 8), ("from_a_csv", ["維護中", *[""] * 7])):
+            with self.subTest(name):
+                items = self.ok([*base[:2], title, *base[2:]])["items"]
+                self.assertEqual([item["path"] for item in items], [plain[0]["path"], ["維護中", *plain[1]["path"]], ["維護中", *plain[2]["path"]]])
+                self.assertEqual([item["hash"] == before["hash"] for item, before in zip(items, plain)], [True, False, False])
+
+    def test_title_without_cases_is_named(self):
+        """寫在一格裡的 case 看起來跟標題一樣，不能當成沒有這一列。"""
+        base, rest = cases_rows(CASES), [""] * 6
+        alone = "下面沒有 case；是一項 case 就補上項次與其他欄，不是就刪掉這一列"
+        number = "開頭是數字；是一項 case 就把項次與內容分開填，是標題就去掉前面的數字"
+        for name, rows, want in (
+            ("at_the_end", [*base, ["", "看大廳有沒有搜尋", *rest]], f"第 5 列：只有「看大廳有沒有搜尋」，{alone}"),
+            ("above_another_title", [base[0], ["", "看搜尋", *rest], ["", "甲組", *rest], *base[1:]], f"第 2 列：只有「看搜尋」，{alone}"),
+            ("with_its_number", [*base, ["4. 看遊戲名稱", "", *rest]], f"第 5 列：「4. 看遊戲名稱」{number}"),
+            ("with_a_full_width_number", [*base[:3], ["", "３看遊戲名稱", *rest], base[3]], f"第 4 列：「３看遊戲名稱」{number}"),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.problems(rows), [want])
+
+    def test_blank_cells_that_take_the_meaning_away(self):
+        base = cases_rows(CASES)
+        merged = "；csv 裡合併的儲存格只有第一格有字，是合併的就取消合併，每一格都填上"
+        for column, words in ((4, "測試內容空白"), (5, "預期結果空白")):
+            rows = [list(row) for row in base]
+            rows[2][column] = " "
+            for source, note in (("browser", ""), ("csv", merged)):
+                with self.subTest(words, source=source):
+                    self.assertEqual(self.problems(rows, source), [f"第 3 列：{words}{note}"])
+        same = [base[0], base[1], ["2", "", "", "", "看圖", "好", "", ""]]
+        self.assertEqual(self.problems(same, "csv"), [f"第 3 列：主測試項目、次項目、子項目都空白{merged}"])
+        same[2][3] = "圖片"
+        self.assertEqual(self.ok(same)["items"][1]["path"], ["遊戲入口", "遊戲商入口", "圖片"])
+
+    def test_column_without_a_header_right_of_the_expected_result(self):
+        """預期結果合併成兩欄的 csv，或多加一欄忘了寫表頭：後面那一欄的字會不見。"""
+        rows = [[*row[:6], "", *row[6:]] for row in cases_rows(CASES)]
+        self.assertEqual(self.ok(rows)["items"], self.ok()["items"])
+        self.assertEqual(len(self.ok([rows[0], ["維護中"] * 9, *rows[1:]])["items"]), 3)  # 橫跨整列的標題
+        rows[2][6] = "後台：狀態為關閉"
+        self.assertEqual(self.problems(rows), ["第一列表頭 G1 空白，但 G3 有字；補上表頭，是合併的儲存格就取消合併"])
 
     def test_text_in_any_column_without_a_number_is_named(self):
         """只有次項目、備註或結果有字的列，不能當成沒有這一列。"""
@@ -448,7 +547,7 @@ class Cases(unittest.TestCase):
             r[3] = ""
         known = "「預期結果」左邊只能是：項次、主測試項目、次項目、子項目、測試內容、備註、對應全檢表"
         self.assertEqual(self.problems(renamed), [f"第一列表頭 D1「細項」不是認得的欄位；{known}"])
-        self.assertEqual(self.problems(blank), [f"第一列表頭 D1 空白，但這一欄有字；{known}"])
+        self.assertEqual(self.problems(blank), [f"第一列表頭 D1 空白，但 D2 有字；{known}"])
         self.assertEqual(self.ok(unused)["items"][0]["path"], ["遊戲入口", "遊戲商入口", ""])
 
     def test_group_title_rows_count_for_the_rows_below(self):
@@ -523,7 +622,6 @@ class Cases(unittest.TestCase):
             ("same_text_in_two_separate_cells", ["", "緊急維護", "", "", "緊急維護", "", "", ""], "項次空白"),
             ("only_the_detail_column", ["", "維護", "", "維護中不能進入遊戲", "", "", "", ""], "項次空白"),
             ("number_with_a_letter", ["4a", "維護", "", "", "開啟維護", "進不去", "", ""], "項次不是數字：4a"),
-            ("full_width_number", ["４", "維護", "", "", "開啟維護", "進不去", "", ""], "項次不是數字：４"),
         ):
             with self.subTest(name):
                 text = self.refused(base + [row])

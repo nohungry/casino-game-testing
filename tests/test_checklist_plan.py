@@ -2,6 +2,7 @@
 """plan_validate.py：計畫必須逐項齊全，不會測的要有真的原因。
 
 資料全部是編造的；要驗證的那一次用命令列執行，準備樣本的在同一個行程裡執行，純函式直接呼叫。
+不合格的樣本很多，只有第一個用命令列執行，其他的在同一個行程裡執行。
 """
 
 import os, sys
@@ -11,10 +12,10 @@ from checklist_samples import *  # noqa: E402,F403
 
 
 class Plan(unittest.TestCase):
-    def codes(self, session_kw=None, **over):
+    def codes(self, session_kw=None, execute=run, **over):
         s, _ = std_session(self, **(session_kw or {}))
         mk_plan(s, **over)
-        r = run("plan_validate.py", "--session", s)
+        r = execute("plan_validate.py", "--session", s)
         return r.returncode, [p["code"] for p in last_json(r)["problems"]]
 
     def test_standard_plans_are_valid(self):
@@ -97,6 +98,11 @@ class Plan(unittest.TestCase):
         ("method_missing", dict(entries=edit("廠商名稱#1", method={"source": "supplement", "text": "\u200b \n"}))),
         ("search_places_missing", dict(entries=edit("廠商名稱#1", search_places=["遊戲選單", " "]))),
         ("fail_when_missing", dict(entries=edit("廠商名稱#1", fail_when="\u200b"))),
+        ("fail_when_missing", dict(entries=edit("廠商名稱#1", fail_when="。"))),
+        ("fail_when_missing", dict(entries=edit("廠商名稱#1", expect="…"))),
+        ("fail_when_same", dict(entries=edit("廠商名稱#1", expect="兩邊相同", fail_when=" 兩邊相同\n"))),
+        ("method_missing", dict(entries=edit("廠商名稱#1", method={"source": "supplement", "text": "-"}))),
+        ("search_places_missing", dict(entries=edit("廠商名稱#1", search_places=["遊戲選單", "-"]))),
         ("source_wrong", dict(entries=edit("廠商名稱#1", method={"source": "case", "text": "看名稱"}))),
         ("source_wrong", dict(entries=edit("是否有大廳#1", method={"source": "case", "text": "看大廳"}))),
         ("source_wrong", dict(entries=edit("遊戲入口圖#1", method={"source": "case", "text": "只看第一款，其他當成一樣"}))),  # 自己測又有 case：畫面不會列出這個測法
@@ -111,7 +117,7 @@ class Plan(unittest.TestCase):
     def test_red_samples(self):
         for n, (code, over) in enumerate(self.RED):
             with self.subTest(code, n=n):
-                rc, codes = self.codes(**over)
+                rc, codes = self.codes(execute=call if n else run, **over)
                 self.assertEqual(rc, 1)
                 self.assertIn(code, codes)
 
@@ -161,11 +167,18 @@ class Plan(unittest.TestCase):
             entry = next(e for e in load(s, "lists", "tabs.json")["to_capture"] if e["key"] == "cases-甲")
             put_capture(self, os.path.join(s, "lists", "raw"), "cases-甲", cases_rows([*CASES, CASES[0]]), book_id=entry["book_id"], gid=entry["gid"])
 
+        def a_case_tab_was_added(s):
+            """只重新讀了表單的分頁清單，沒有重做 book_tabs.py。"""
+            tabs = [{"name": "Buglist", "gid": "14"}, {"name": "測試案例-甲", "gid": "15"}]
+            put_index(self, os.path.join(s, "lists", "raw"), "index-book", "BOOKPROV0001", "表單", tabs)
+            self.assertIn("book_tabs.py", last_json(call("build_snapshot.py", "--session", s))["problems"][0])
+
         def a_tab_is_gone(s):
             os.remove(os.path.join(s, "lists", "raw", "checklist-電子.json"))
 
         for name, change in (("added_provider_of_another_type", providers_are("甲:電子", "乙:捕魚")), ("renamed_provider", providers_are("乙:電子")),
-                             ("added_provider_of_the_same_type", providers_are("甲:電子", "乙:電子")), ("tab_read_again", more_cases), ("tab_gone", a_tab_is_gone)):
+                             ("added_provider_of_the_same_type", providers_are("甲:電子", "乙:電子")), ("tab_read_again", more_cases), ("tab_gone", a_tab_is_gone),
+                             ("tab_added_to_the_workbook", a_case_tab_was_added)):
             with self.subTest(name):
                 s, _ = std_session(self)
                 change(s)

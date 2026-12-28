@@ -123,14 +123,25 @@ def case_lines(snapshot, providers, template_name):
     return lines
 
 
-def source_lines(name, source):
-    """一份清單讀取時沒有讀到、或看不出來的地方。name 是清單的名稱，source 是清單存檔裡它的來源。"""
+def source_lines(name, source, blank=None):
+    """一份清單讀取時沒有讀到、或看不出來的地方。name 是清單的名稱，source 是清單存檔裡它的來源，blank 見 blank_cells()。"""
     lines = []
     if source["hidden_rows"]:
         lines.append(f"隱藏的列（不算項目）：{name} 第 {join(source['hidden_rows'])} 列")
     if source["source"] == "csv":
         lines.append(f"{name}：由 csv 讀入，看不出隱藏的列，也無法核對是不是這個分頁，請核對項數")
+        if blank:
+            lines.append(f"{name}：{blank}；csv 裡合併的儲存格只有第一格有字，請核對")
     return lines
+
+
+def blank_cells(snapshot):
+    """{清單的名稱: 哪些項目的說明或子項目空白}。只有 csv 要核對：瀏覽器讀的，合併的每一格都有字。"""
+    without_text = {name: [item["name"] for item in c["prechecks"] + c["items"] if not item["desc"]] for name, c in snapshot["checklists"].items()}
+    found = {name: f"說明空白的項目：{join(names)}" for name, names in without_text.items() if names}
+    cases = snapshot["cases"] or {"items": [], "sources": {}}
+    numbers = [case["no"] for case in cases["items"] if not case["path"][-1]]
+    return {**found, **({f"test case-{name}": f"子項目空白的項次：{join(numbers)}" for name in cases["sources"]} if numbers else {})}
 
 
 def attention_lines(snapshot, texts):
@@ -140,8 +151,9 @@ def attention_lines(snapshot, texts):
     sources = dict(snapshot["checklists"])
     if snapshot["cases"]:
         sources.update({f"test case-{name}": source for name, source in snapshot["cases"]["sources"].items()})
+    blank = blank_cells(snapshot)
     for name, source in sources.items():
-        lines += source_lines(name, source)
+        lines += source_lines(name, source, blank.get(name))
     removed = [texts.label_with_type(item["id"], item["label"]) for diff in snapshot["diff"].values() for item in diff.get("removed", [])]
     if removed:
         lines.append(f"這次清單少了：{join(removed)}")
@@ -179,17 +191,34 @@ def not_every_game_lines(plan, texts):
     return ["不是每款遊戲都測的 test case（請核對）：", *lines] if lines else []
 
 
-def look_closer_lines(plan, snapshot, texts):
-    """新的、改過的、由 AI 草擬測法的項目：測試人員最需要看的部分。"""
+def bets_only_looked_at_lines(plan, texts):
+    """文字提到下注、但不下注就測的項目：可能只看了按鈕，沒有測到下注。"""
+    lines = [f"  - {texts.label_with_type(entry['id'])}" for entry in plan["entries"]
+             if entry["will_test"] and "bet" not in entry["needs"]
+             and any(term in texts.index[entry["id"]]["name"] + texts.index[entry["id"]]["text"] for term in kinds.BET_TERMS)]
+    return ["提到下注，但這一版只看畫面的項目（請核對）：", *lines] if lines else []
+
+
+def method_line(entry, texts):
+    """一項怎麼測、什麼情況算未通過。"""
+    method, fail_when = (texts.fill(text, entry["id"]) for text in (entry["method"]["text"], entry["fail_when"]))
+    how = plan_validate.SCOPES[entry["scope"]] + ("、看動畫" if entry["motion"] else "")
+    return f"  - {texts.label_with_type(entry['id'])}（{how}）：{method}；未通過：{fail_when}"
+
+
+def method_lines(plan, snapshot, texts):
+    """測法都是 AI 寫的。最需要看的是新的、改過的、由 AI 草擬做法的項目；其他 test case 列在後面，才看得出有沒有寫成別的測法。"""
     changed = {item for diff in snapshot["diff"].values() for key in ("added", "changed") for item in diff.get(key, [])}
-    lines = []
+    look_closer, other_cases = [], []
     for entry in plan["entries"]:
-        wanted = entry["id"] in changed or entry["method"]["source"] == "supplement"
-        if entry["will_test"] and entry["kind"] != "precheck" and wanted:
-            method, fail_when = (texts.fill(text, entry["id"]) for text in (entry["method"]["text"], entry["fail_when"]))
-            how = plan_validate.SCOPES[entry["scope"]] + ("、看動畫" if entry["motion"] else "")
-            lines.append(f"  - {texts.label_with_type(entry['id'])}（{how}）：{method}；未通過：{fail_when}")
-    return ["新項目與補測（請特別看）：", *lines] if lines else []
+        if not entry["will_test"] or entry["kind"] == "precheck":
+            continue
+        if entry["id"] in changed or entry["method"]["source"] == "supplement":
+            look_closer.append(method_line(entry, texts))
+        elif entry["id"].startswith("case/"):
+            other_cases.append(method_line(entry, texts))
+    return [*(["新項目與補測（請特別看）：", *look_closer] if look_closer else []),
+            *(["其他 test case 怎麼測（請核對）：", *other_cases] if other_cases else [])]
 
 
 def render(session):
@@ -212,7 +241,8 @@ def render(session):
         *governs_lines(plan, texts),
         *left_to_cases_lines(plan, texts),
         *not_every_game_lines(plan, texts),
-        *look_closer_lines(plan, snapshot, texts),
+        *bets_only_looked_at_lines(plan, texts),
+        *method_lines(plan, snapshot, texts),
     ]
 
 
