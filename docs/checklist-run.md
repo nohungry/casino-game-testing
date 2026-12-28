@@ -193,3 +193,98 @@
 ## 6. 沿用的測法（plan-cache.json）
 
 `items.<項目內容的雜湊>`：`scope`、`kind`、`method`、`own_test`、`expect`、`fail_when`、`search_places`、`needs`、`motion`、`is_launch`，以及 `derive_from_hashes`、`governs_hashes`（指到的項目的雜湊）、`stored_at`。會不會測、不測的原因與原話不記。
+
+## 7. 結果與裁決（checks.jsonl）
+
+一行一筆，只能由 `checks_append.py` 寫入，寫過的不改不刪。`type` 決定是哪一種。
+
+### 結果列（`type` 是 `row`）
+
+| 欄位 | 說明 |
+|---|---|
+| `seq`、`ts` | 編號、寫入時間；由程式給 |
+| `item_id`、`provider`、`platform` | 哪一項、哪間遊戲商、固定是 `PC` |
+| `target` | 對象：`game` 哪款遊戲、`entrance` 哪個入口；整間測一次的兩個都是 `null` |
+| `kind`、`scope` | 寫入當時計畫的檢查種類與範圍 |
+| `verdict` | `pass` 通過、`fail` 未通過、`no_feature` 無此功能、`cannot_test` 無法測試；事前確認是 `answered` |
+| `observed` | 實際看到的，必要內容見第 3 節 |
+| `evidence[]` | 證據檔：`path`、`mtime` 與 `mtime_epoch` 檔案時間、`sha256` |
+| `method` | `case` 或 `supplement` |
+| `reason_code` | 無法測試的原因；其他是 `null` |
+| `note` | 補充說明 |
+
+寫入時給程式的檔案不用寫 `type`、`seq`、`ts`、`scope`，`evidence` 只寫路徑（`evidence/<檔名>`）。
+
+### 裁決（`type` 是 `ruling`）
+
+| 欄位 | 說明 |
+|---|---|
+| `seq`、`ts`、`item_id`、`provider`、`scope` | 同結果列 |
+| `target` | 只裁決一款遊戲或一個入口；兩個都是 `null` 時裁決整項 |
+| `verdict`、`answer` | 測試人員決定的結果；事前確認是 `answered` 加上答案 |
+| `quote` | 測試人員的原話 |
+| `based_on_seq` | 裁決當時依據的結果列；之後有新的結果列，就要重新確認 |
+
+### 作廢的行（`type` 是 `void_line`）
+
+`line` 讀不出來的行號、`line_sha256` 那一行的雜湊、`quote` 測試人員的原話。
+
+### decisions.json
+
+`no_feature.<站點>|<遊戲商>|<項目雜湊>`：`quote`、`at`。之後同站同遊戲商測到同一項沒有這個功能時，不用再問。
+
+## 8. 計畫變更（plan-changes.jsonl）
+
+| `type` | 欄位 |
+|---|---|
+| `skip` 這次不測 | `item_id`、`provider`（`null` 是全部遊戲商）、`quote` |
+| `substitute` 換替補 | `provider`、`from` 打不開的遊戲、`to` 替補 |
+
+## 9. 驗證結果（checks-validated.json）
+
+每次從 `checks.jsonl` 重算。
+
+| 欄位 | 說明 |
+|---|---|
+| `rows[]` | 每一筆結果：`key`（項目、遊戲商、遊戲、入口）、`valid` 算不算數、`verdict` 結果、`answer` 答案、`problems` 不算數的原因、`flags` 註記、`needs_audit` 要不要複查、`row_sha256` 內容的雜湊 |
+| `bad_lines`、`voided_lines` | 讀不出來的行號；已經作廢的行 |
+| `rulings`、`stale_rulings` | 有效的裁決；計畫改過、不再適用的裁決 |
+| `counts` | 筆數：`rows`、`valid`、`rejected`、`late`、`bad_lines` |
+
+`problems` 的代碼：
+
+| 代碼 | 說明 |
+|---|---|
+| `kind_not_available` | 這一版還不能做這種檢查 |
+| `evidence_missing` | 沒有證據檔 |
+| `search_incomplete` | 該找的地方沒有找完 |
+| `reason_missing` | 沒有寫無法測試的原因 |
+| `observed_missing` | 沒有寫看了什麼、看到什麼 |
+| `motion_needs_three` | 動畫要三張不同時間的截圖 |
+| `empty_side` | 比對的其中一邊沒有文字 |
+| `answer_not_allowed` | 答案不在可選的答案裡 |
+| `evidence_changed` | 證據檔在登記後被改過或不見了 |
+| `entry_changed` | 計畫重新確認後這一項改了 |
+
+`flags`：`ai_verdict_differs` 程式算的結果跟 AI 填的不同，用程式的；`late_write` 寫入時間比證據晚 30 分鐘以上。
+
+## 10. 複查
+
+### audit/package-&lt;編號&gt;/package.json
+
+`entries[]`：`audit_id` 包裡的編號、`provider`、`target`、`item`（`name`、`text`、`fail_when`、`search_places`）、`question`（`verdict` 判斷結果、`answer` 選答案）、`allowed` 可選的答案、`files` 截圖複本。一包最多 30 筆，混入的空白圖另計。
+
+`audit/.key-<編號>.json` 記著哪些是混入的、真的項目原本的結果；複查代理不能看。
+
+### readings.json
+
+複查代理寫的判讀：`audit_id`、`reading`、`seen` 看到什麼、`reason` 理由。`reading` 是四種結果或可選的答案，看不出來是 `cannot_judge`。
+
+### audit.jsonl
+
+| 欄位 | 說明 |
+|---|---|
+| `seq`、`row_sha256` | 複查的是哪一筆結果 |
+| `state` | `agree` 同意、`disagree` 不同意 |
+| `reading`、`seen`、`reason` | 複查代理的判讀 |
+| `package`、`planted`、`ts` | 第幾包、混入幾個樣本、時間 |

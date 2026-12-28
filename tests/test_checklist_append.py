@@ -1,0 +1,223 @@
+# -*- coding: utf-8 -*-
+"""checks_append.py：結果、裁決、少測、替補的寫入規定。
+
+資料全部是編造的；程式一律用命令列執行，只有純函式直接呼叫。
+"""
+
+import os, sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from checklist_samples import *  # noqa: E402,F403
+
+
+class Append(unittest.TestCase):
+    IMG, PRE = "電子/測試內容/遊戲入口圖#1", "電子/事前確認/是否有大廳#1"
+
+    def setUp(self):
+        self.s, self.home = self.fresh()
+
+    def fresh(self, approved=True, session_kw=None, **plan):
+        s, home = std_session(self, **(session_kw or {}))
+        mk_plan(s, **plan)
+        if approved:
+            approve(self, s, home)
+        return s, home
+
+    def cli(self, verb, *args, s=None):
+        return run("checks_append.py", verb, "--session", s or self.s, *args, env={"CHECKLIST_HOME": self.home}).returncode
+
+    def ruling(self, item, *args, provider="甲", quote="照測試人員說的", s=None):
+        return self.cli("ruling", "--item", item, "--provider", provider, "--quote", quote, *args, s=s)
+
+    G = staticmethod(lambda g: {"game": g, "entrance": None})
+
+    def test_row_gets_sequence_time_and_evidence_details(self):
+        self.assertEqual([add_row(self, self.s, x).returncode for x in ("case/1", "廠商名稱#1")], [0, 0])
+        a, b = jsonl(self.s, "checks.jsonl")
+        self.assertEqual((a["seq"], b["seq"], a["type"], a["scope"]), (1, 2, "row", "provider"))
+        self.assertRegex(a["ts"], r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$")
+        self.assertEqual(len(a["evidence"][0]["sha256"]), 64)
+
+    def test_time_and_sequence_come_from_the_program(self):
+        add_row(self, self.s, "case/1", ts="2020-01-01 00:00:00", seq=99)
+        a = jsonl(self.s, "checks.jsonl")[0]
+        self.assertNotEqual(a["ts"], "2020-01-01 00:00:00")
+        self.assertEqual(a["seq"], 1)
+
+    def outside(s):
+        p = os.path.join(os.path.dirname(s), "outside.png")
+        write_bytes(p, b"x")
+        return p
+
+    RED = [
+        ("not_approved", "case/1", {}),
+        ("item_will_not_be_tested", "金額顯示#1", {}),
+        ("item_answered_by_its_case", "廠商入口圖#1", {}),
+        ("unknown_provider", "case/1", dict(provider="丙")),
+        ("mobile", "case/1", dict(platform="MOBILE")),
+        ("kind_differs", "case/1", dict(kind="text_match")),
+        ("verdict_word", "case/1", dict(verdict="ok")),
+        ("precheck_with_a_result", "是否有大廳#1", dict(verdict="pass")),
+        ("game_scope_without_game", "遊戲入口圖#1", dict(target=G(None))),
+        ("game_not_planned", "遊戲入口圖#1", dict(target=G("G99"))),
+        ("provider_scope_with_game", "case/1", dict(target=G("G1"))),
+        ("evidence_missing", "case/1", dict(evidence=["evidence/nope.png"])),
+        ("evidence_outside", "case/1", lambda s: dict(evidence=["../" + os.path.basename(Append.outside(s))])),
+        ("evidence_with_dots", "case/1", lambda s: dict(evidence=["evidence/../" + evidence(s)])),
+        ("evidence_absolute", "case/1", lambda s: dict(evidence=[os.path.join(s, evidence(s))])),
+        ("evidence_older_than_session", "case/1", lambda s: dict(evidence=[evidence(s, age=7200)])),
+        ("evidence_from_the_drive_root", "case/1", lambda s: dict(evidence=[os.path.splitdrive(Append.outside(s))[1].replace("\\", "/")])),
+        ("evidence_not_in_its_folder", "case/1", dict(evidence=["plan.json"])),
+        ("observed_not_an_object", "case/1", dict(observed="正常")),
+        ("target_without_entrance", "case/1", dict(target={"game": None})),
+        ("evidence_not_a_list", "case/1", lambda s: dict(evidence=evidence(s))),
+        ("searched_not_objects", "case/1", dict(verdict="no_feature", observed={"searched": ["遊戲選單"]})),
+        ("searched_points_to_no_file", "case/1", dict(verdict="no_feature", observed={"searched": [{"place": "遊戲選單", "evidence": 1}]})),
+        ("compared_text_not_an_object", "廠商名稱#1", dict(observed={"a": "甲", "b": "甲"})),
+    ]
+
+    def test_red_samples_write_nothing(self):
+        for name, suffix, over in self.RED:
+            with self.subTest(name):
+                s, _ = self.fresh(approved=name != "not_approved")
+                self.assertEqual(add_row(self, s, suffix, **(over(s) if callable(over) else over)).returncode, 2)
+                self.assertEqual(jsonl(s, "checks.jsonl"), [])
+
+    def test_item_of_another_type_is_refused(self):
+        s, _ = self.fresh(session_kw=dict(providers=[("甲", "電子"), ("乙", "捕魚")]))
+        self.assertEqual(add_row(self, s, "電子/測試內容/廠商名稱#1", provider="乙").returncode, 2)
+        self.assertEqual(add_row(self, s, "case/1", provider="乙").returncode, 2)
+        self.assertEqual(add_row(self, s, "捕魚/測試內容/廠商名稱#1").returncode, 0)
+
+    def test_entrance_scope(self):
+        s, _ = self.fresh(entries=edit("case/1", scope="entrance"))
+        for target, rc in (
+            ({"game": None, "entrance": "9001/1"}, 0),
+            ({"game": None, "entrance": "8002/1"}, 0),
+            ({"game": None, "entrance": "7777/1"}, 2),
+            ({"game": "G1", "entrance": "9001/1"}, 2),
+            ({"game": None, "entrance": None}, 2),
+        ):
+            with self.subTest(target):
+                self.assertEqual(add_row(self, s, "case/1", target=target).returncode, rc)
+
+    def test_half_written_tail_does_not_swallow_the_next_row(self):
+        add_row(self, self.s, "case/1")
+        f = os.path.join(self.s, "checks.jsonl")
+        append_bytes(f, '{"type":"row","seq":2,"item_id":"電'.encode("utf-8")[:-1])
+        self.assertEqual(add_row(self, self.s, "廠商名稱#1").returncode, 0)  # cut inside a character
+        lines = read_bytes(f).splitlines()
+        self.assertEqual((len(lines), json.loads(lines[2])["seq"]), (3, 2))
+        self.assertEqual(
+            [self.cli("void-line", "--line", n, "--quote", q) for n, q in (("1", "作廢"), ("9", "作廢"), ("2", ""), ("2", "當機留下的，作廢"))],
+            [2, 2, 2, 0],
+        )
+
+    def test_ruling_records_quote_and_rows_it_was_based_on(self):
+        add_row(self, self.s, "case/1", verdict="fail")
+        self.assertEqual(self.ruling("case/1", "--verdict", "pass", quote="這個算通過"), 0)
+        r = jsonl(self.s, "checks.jsonl")[1]
+        self.assertEqual((r["type"], r["seq"], r["based_on_seq"], r["quote"], r["answer"]), ("ruling", 2, [1], "這個算通過", None))
+
+    def test_ruling_without_a_target_covers_the_item_and_its_cases(self):
+        for x, t in (("遊戲入口圖#1", "G1"), ("遊戲入口圖#1", "G2"), ("case/2", "G1")):
+            add_row(self, self.s, x, target=self.G(t))
+        self.assertEqual(self.ruling(self.IMG, "--verdict", "cannot_test"), 0)
+        self.assertEqual(self.ruling(self.IMG, "--game", "G2", "--verdict", "pass"), 0)
+        a, b = jsonl(self.s, "checks.jsonl")[-2:]
+        self.assertEqual((a["target"], a["based_on_seq"], b["target"], b["based_on_seq"]), (self.G(None), [1, 2, 3], self.G("G2"), [2]))
+
+    def test_precheck_is_ruled_with_an_answer(self):
+        add_row(self, self.s, "是否有大廳#1")
+        self.assertEqual(self.ruling(self.PRE, "--answer", "否"), 0)
+        r = jsonl(self.s, "checks.jsonl")[1]
+        self.assertEqual((r["verdict"], r["answer"]), ("answered", "否"))
+
+    def test_ruling_red_samples_write_nothing(self):
+        for x in ("case/1", "是否有大廳#1", "遊戲入口圖#1"):
+            add_row(self, self.s, x)
+        for name, item, args, kw in (
+            ("empty_quote", "case/1", ["--verdict", "pass"], dict(quote="")),
+            ("unknown_item", "case/9", ["--verdict", "pass"], {}),
+            ("unknown_provider", "case/1", ["--verdict", "pass"], dict(provider="丙")),
+            ("game_not_planned", self.IMG, ["--game", "G99", "--verdict", "pass"], {}),
+            ("verdict_word", "case/1", ["--verdict", "ok"], {}),
+            ("nothing_observed", "case/2", ["--verdict", "pass"], {}),
+            ("game_not_observed", self.IMG, ["--game", "G2", "--verdict", "pass"], {}),
+            ("item_will_not_be_tested", "電子/測試內容/金額顯示#1", ["--verdict", "no_feature"], {}),
+            ("verdict_on_a_precheck", self.PRE, ["--verdict", "pass"], {}),
+            ("answer_on_an_item", "case/1", ["--answer", "是"], {}),
+            ("answer_not_allowed", self.PRE, ["--answer", "也許"], {}),
+            ("remember_a_pass", "case/1", ["--verdict", "pass", "--remember"], {}),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.ruling(item, *args, **kw), 2)
+                self.assertEqual(len(jsonl(self.s, "checks.jsonl")), 3)
+        self.assertFalse(os.path.exists(os.path.join(self.home, "decisions.json")))
+
+    def test_only_a_remembered_no_feature_goes_to_home(self):
+        add_row(self, self.s, "遊戲動畫#1")
+        args = ("電子/測試內容/遊戲動畫#1", "--game", "G1", "--verdict", "no_feature")
+        f = os.path.join(self.home, "decisions.json")
+        self.assertEqual(self.ruling(*args), 0)
+        self.assertFalse(os.path.exists(f))
+        self.assertEqual(self.ruling(*args, "--remember"), 0)
+        keys = list(load(f)["no_feature"])
+        self.assertEqual(len(keys), 1)
+        self.assertTrue(keys[0].startswith("示範站|甲|"))
+
+    def test_the_same_observation_cannot_be_written_twice(self):
+        p = evidence(self.s)
+        self.assertEqual([add_row(self, self.s, "case/1", verdict="fail", evidence=[p]).returncode for _ in range(2)], [0, 2])
+        self.assertEqual(len(jsonl(self.s, "checks.jsonl")), 1)
+
+    def test_ruling_on_what_the_current_plan_no_longer_has(self):
+        anim = "電子/測試內容/遊戲動畫#1"
+        for x, g in ((anim, "G1"), (self.IMG, "G7"), (self.IMG, "G1")):
+            self.assertEqual(add_row(self, self.s, x, target=self.G(g)).returncode, 0)
+        mk_plan(
+            self.s,
+            entries=edit("遊戲動畫#1", will_test=False, skip_reason="tester_excluded", skip_quote="這次不用"),
+            providers=lambda ps: [{**ps[0], "games": [g for g in ps[0]["games"] if g["name"] != "G7"]}],
+        )
+        approve(self, self.s, self.home, replace=True)
+        for name, item, args, rc in (
+            ("no_longer_tested", anim, ["--game", "G1"], 2),
+            ("game_no_longer_planned", self.IMG, ["--game", "G7"], 2),
+            ("entrance_on_a_game_item", self.IMG, ["--game", "G1", "--entrance", "9001/1"], 2),
+            ("still_planned", self.IMG, ["--game", "G1"], 0),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.ruling(item, *args, "--verdict", "pass"), rc)
+
+    def test_skip_needs_the_testers_words_and_a_known_item(self):
+        item = "電子/測試內容/遊戲動畫#1"
+        self.assertEqual(self.cli("skip", "--item", item, "--provider", "丙", "--quote", "這次不用測"), 2)
+        self.assertEqual(
+            [self.cli("skip", "--item", i, "--quote", q) for i, q in ((item, ""), ("case/9", "這次不用測"), (item, "這次不用測"))], [2, 2, 0]
+        )
+        self.assertEqual([(x["type"], x["provider"]) for x in jsonl(self.s, "plan-changes.jsonl")], [("skip", None)])
+
+    def test_substitute_only_after_three_failed_launches_and_in_order(self):
+        s, _ = self.fresh(entries=edit("遊戲入口圖#1", is_launch=True))
+        sub = lambda to, frm="G1": self.cli("substitute", "--provider", "甲", "--from", frm, "--to", to, s=s)
+        fail = lambda g="G1": add_row(self, s, "遊戲入口圖#1", target=self.G(g), verdict="fail")
+        self.assertEqual(sub("G6"), 2)
+        fail()
+        fail()
+        self.assertEqual(sub("G6"), 2)
+        fail()
+        self.assertEqual(sub("G7"), 2)
+        self.assertEqual(sub("G6"), 0)  # backups are used in their planned order
+        for _ in range(3):
+            fail("G8")
+        self.assertEqual(sub("G7", "G8"), 2)  # G8 is not a main game
+        line = jsonl(s, "plan-changes.jsonl")[0]
+        self.assertEqual((line["type"], line["provider"], line["from"], line["to"]), ("substitute", "甲", "G1", "G6"))
+        for _ in range(3):
+            add_row(self, self.s, "遊戲入口圖#1", target=self.G("G1"), verdict="fail")
+        self.assertEqual(self.cli("substitute", "--provider", "甲", "--from", "G1", "--to", "G6"), 2)  # not a launch item in the default plan
+
+
+if __name__ == "__main__":
+    unittest.main()
