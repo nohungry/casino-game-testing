@@ -25,6 +25,7 @@ import sys
 
 import common
 import sheet_capture
+from shapes import has_shape, is_text
 from sheet_parse import VERDICT_LABELS, canonicalise, near_misses, parse_cases, parse_checklist
 
 LISTS_SEEN = "lists-seen.json"
@@ -88,14 +89,29 @@ def _lists_in(snapshot):
     return lists
 
 
-def _lists_seen():
+def _is_list_seen(value):
+    items = value.get("items") if isinstance(value, dict) else None
+    return isinstance(items, dict) and all(has_shape(item, {"hash": is_text, "label": is_text}) for item in items.values())
+
+
+def lists_seen():
+    """上次確認過的各份清單；還沒有這個檔案時是空的。檔案壞了就丟 Refused，說出是哪一個檔案。"""
     path = os.path.join(common.home_dir(), LISTS_SEEN)
-    return common.read_json(path) if os.path.exists(path) else {"schema": 1, "lists": {}}
+    if not os.path.exists(path):
+        return {"schema": 1, "lists": {}}
+    try:
+        seen = common.read_json(path)
+    except ValueError:
+        seen = None
+    lists = seen.get("lists") if isinstance(seen, dict) else None
+    if not isinstance(lists, dict) or not all(map(_is_list_seen, lists.values())):
+        raise Refused(f"{path} 壞了，讀不出上次確認過的清單；把這個檔案改名後再執行一次，清單會當成第一次使用，不列出跟上次的差異")
+    return seen
 
 
 def remember_lists(snapshot):
     """把這次的清單記成「上次確認過的」。只換這次有的清單，其他的留著。確認計畫時才呼叫。"""
-    seen = _lists_seen()
+    seen = lists_seen()
     for name, items in _lists_in(snapshot).items():
         seen["lists"][name] = {"confirmed_at": common.now_ts(), "items": items}
     common.write_json_atomic(os.path.join(common.home_dir(), LISTS_SEEN), seen)
@@ -111,7 +127,7 @@ def _changes(before, now):
 
 
 def compare_with_last_time(snapshot):
-    seen = _lists_seen()["lists"]
+    seen = lists_seen()["lists"]
     return {name: _changes(seen[name]["items"], items) if name in seen else {"first_use": True} for name, items in _lists_in(snapshot).items()}
 
 
@@ -254,11 +270,15 @@ def main(argv=None):
     a = ap.parse_args(argv)
     try:
         snapshot = build(a.session)
-        common.write_json_atomic(os.path.join(a.session, "lists", "test-list.json"), snapshot)
     except Refused as e:
         return common.fail(list(e.args))
-    except (OSError, ValueError, KeyError, TypeError) as e:
+    except (OSError, ValueError, LookupError, TypeError, AttributeError) as e:
         return common.fail([f"--session：{a.session} 裡的檔案不完整，要先執行 book_tabs.py（{type(e).__name__}）"])
+    path = os.path.join(a.session, "lists", "test-list.json")
+    try:
+        common.write_json_atomic(path, snapshot)
+    except OSError as e:
+        return common.fail([f"寫不進 {path}（{e.strerror}）"])
     common.emit({"ok": True, **counts(snapshot)})
     return common.EXIT_OK
 

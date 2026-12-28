@@ -113,6 +113,20 @@ class Checklist(unittest.TestCase):
             with self.subTest(name):
                 self.refused(*self.build(rows))
 
+    def problems(self, rows):
+        import build_snapshot
+
+        parsed, problems = build_snapshot.parse_checklist({"rows": rows, "nums": list(range(1, len(rows) + 1)), "hidden_rows": []}, "真人")
+        self.assertIs(parsed, None)
+        return problems
+
+    def test_rows_that_would_be_lost_are_named(self):
+        only_results, same_label = checklist_rows(ITEMS), checklist_rows(ITEMS, stats=("已測試", "通過", "未通過", "無法測試", "無此功能", "通過"))
+        only_results[9][0] = only_results[9][1] = ""
+        only_results[9][3] = "通過"
+        self.assertEqual(self.problems(only_results), ["第 10 列：項目名稱空白"])
+        self.assertEqual(self.problems(same_label), ["統計區有 2 個「通過」"])
+
     def test_capture_of_another_tab_is_refused(self):
         self.refused(*self.build(checklist_rows(ITEMS), gid="99"))
 
@@ -181,6 +195,8 @@ class Canonicalise(unittest.TestCase):
         ("甲乙 與 甲", ["甲", "甲乙"], "{遊戲商} 與 {遊戲商}", {"甲": 1, "甲乙": 1}),
         ("看樣板商入口", ["樣板商", "遊戲"], "看{遊戲商}入口", {"樣板商": 1, "遊戲": 0}),
         ("沒有名稱", ["樣板商", ""], "沒有名稱", {"樣板商": 0}),
+        ("QX 與 qx", ["qx", "QX"], "{遊戲商} 與 {遊戲商}", {"qx": 2, "QX": 0}),
+        ("QX 與 qx", ["QX", "qx"], "{遊戲商} 與 {遊戲商}", {"QX": 2, "qx": 0}),
     ]
 
     def test_table(self):
@@ -189,6 +205,14 @@ class Canonicalise(unittest.TestCase):
         for text, names, want, counts in self.TABLE:
             with self.subTest(text, names=names):
                 self.assertEqual(build_snapshot.canonicalise(text, names), (want, counts))
+
+    def test_result_does_not_depend_on_the_hash_seed(self):
+        probe = os.path.join(temp_dir(self), "probe.py")
+        write_text(probe, f"import json, sys\nsys.path.insert(0, {CK!r})\nfrom sheet_parse import canonicalise\n"
+                          "print(json.dumps({'ok': True, 'counts': canonicalise('QX', ['qx', 'QX', 'Qx', 'qX'])[1]}))\n")
+        for seed in "0123":
+            with self.subTest(seed):
+                self.assertEqual(last_json(run(probe, env={"PYTHONHASHSEED": seed}))["counts"], {"qx": 1, "QX": 0, "Qx": 0, "qX": 0})
 
     def test_near_misses(self):
         import build_snapshot
@@ -203,6 +227,12 @@ class Canonicalise(unittest.TestCase):
             ("Q X", "QX", 1),
             ("QX2、QXAB", "QX", 2),
             ("看樣板商 （電子）", "樣板商（電子）", 1),
+            ("樣板\n商、樣\u200b板商", "樣板商", 2),
+            ("樣板\u200b 商", "樣\u200b板商", 1),
+            ("ZedNine、Zed-Nine、zed_nine", "Zed Nine", 3),
+            ("Zed Nine", "Zed-Nine", 1),
+            ("樣板{遊戲商}商", "樣板商", 0),
+            ("a . b", ".", 1),
         ):
             with self.subTest(text):
                 self.assertEqual(len(build_snapshot.near_misses(text, name)), n)
@@ -235,6 +265,15 @@ class Cases(unittest.TestCase):
         src = c["sources"]["甲"]
         self.assertEqual((c["items"][0]["path"], src["replaced"]), (["{遊戲商}入口", "大廳", ""], {"樣板商": 2}))
         self.assertEqual([(m["id"], m["field"]) for m in src["near_misses"]], [("case/1", "expected")])
+
+    def test_invisible_characters_inside_the_name(self):
+        plain = self.ok()
+        c = self.ok(cases_rows([tuple(x.replace("樣板商", "樣\u200b板商") for x in case) for case in CASES]))
+        self.assertEqual((c["items"], c["sources"]["甲"]["replaced"]), (plain["items"], {"樣板商": 3}))
+
+    def test_name_broken_over_two_lines_is_listed(self):
+        src = self.ok(cases_rows([CASES[0], ("入口", "", "", "看圖片", "有樣板\n商入口")]))["sources"]["甲"]
+        self.assertEqual([(m["id"], m["field"]) for m in src["near_misses"]], [("case/2", "expected")])
 
     def test_same_cases_for_another_provider_have_the_same_hashes(self):
         a, b = self.ok(provider="甲"), self.ok(provider="乙")
@@ -390,6 +429,18 @@ class Cases(unittest.TestCase):
         ):
             with self.subTest(name):
                 self.refused(rows)
+        for name, row, why in (
+            ("same_text_in_two_separate_cells", ["", "緊急維護", "", "", "緊急維護", "", "", ""], "項次空白"),
+            ("only_the_detail_column", ["", "維護", "", "維護中不能進入遊戲", "", "", "", ""], "項次空白"),
+            ("number_with_a_letter", ["4a", "維護", "", "", "開啟維護", "進不去", "", ""], "項次不是數字：4a"),
+            ("full_width_number", ["４", "維護", "", "", "開啟維護", "進不去", "", ""], "項次不是數字：４"),
+        ):
+            with self.subTest(name):
+                text = self.refused(base + [row])
+                self.assertIn("第 5 列", text)
+                self.assertIn(why, text)
+        twice = [r + [r[5]] for r in base]
+        self.assertIn("第一列表頭有 2 個「預期結果」", self.refused(twice))
         self.refused(
             base[:1], book=({"name": "測試案例", "gid": "15"},)
         )  # a tab with only its header row (from the workbook, so that the template name is not what refuses it)
@@ -424,6 +475,21 @@ class Diff(unittest.TestCase):
         remember(home, s2)
         d = snap(case_session(self, providers=[("甲", "電子"), ("乙", "捕魚")], home=home)[0])["diff"]
         self.assertEqual({k: x["first_use"] for k, x in d.items()}, {"checklist/電子": False, "checklist/捕魚": False, "cases": False})
+
+    def test_damaged_file_of_confirmed_lists_is_named(self):
+        for name, text in (("not_json", '{"lists": '), ("another_shape", '{"lists": {"cases": []}}'), ("no_lists", "{}")):
+            with self.subTest(name):
+                home = temp_dir(self)
+                write_text(os.path.join(home, "lists-seen.json"), text)
+                s, _, r = case_session(self, home=home)
+                self.assertEqual((r.returncode, os.path.exists(os.path.join(s, "lists", "test-list.json"))), (2, False))
+                self.assertIn("lists-seen.json", last_json(r)["problems"][0])
+
+    def test_list_that_cannot_be_written(self):
+        s, _, _ = case_session(self)
+        with mock.patch("common.write_json_atomic", side_effect=PermissionError(13, "檔案正在使用中", "test-list.json")):
+            problem, = last_json(call("build_snapshot.py", "--session", s))["problems"]
+        self.assertIn("寫不進", problem)
 
     def test_snapshot_hash_ignores_build_time_and_diff(self):
         s1, home, _ = case_session(self)

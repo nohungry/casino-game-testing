@@ -18,11 +18,11 @@ def ev(n, t0=1_700_000_000):
 V = {"kind": "visual", "verdict": "pass", "observed": {"looked_at": "入口", "seen": "圖正常"}, "evidence": ev(1)}
 E = {"kind": "visual", "motion": False, "search_places": ["遊戲選單"], "allowed": ["是", "否"]}
 M, X, P = {**E, "motion": True}, {**E, "kind": "text_match"}, {**E, "kind": "precheck"}
-T = lambda a, b, v="pass": {
+T = lambda a, b, v="pass", where=("前台", "後台"): {
     "kind": "text_match",
     "verdict": v,
     "evidence": ev(1),
-    "observed": {"a": {"where": "前台", "text": a}, "b": {"where": "後台", "text": b}},
+    "observed": {"a": {"where": where[0], "text": a}, "b": {"where": where[1], "text": b}},
 }
 SEARCHED = {"searched": [{"place": "遊戲選單", "evidence": 0}]}
 Q = lambda answer: {"kind": "precheck", "verdict": "answered", "observed": {"answer": answer}, "evidence": ev(1)}
@@ -45,6 +45,9 @@ SAMPLES = {  # kind -> {"green": [(row, entry, verdict)], "red": [(row, entry, p
             ({**V, "verdict": "cannot_test"}, E, "reason_missing"),
             ({**V, "verdict": "no_feature", "observed": {"searched": [{"place": "遊戲選單", "evidence": 1}]}}, E, "search_incomplete"),
             ({**V, "observed": {"looked_at": "", "seen": "圖正常"}}, E, "observed_missing"),
+            ({**V, "observed": {"looked_at": 1, "seen": ["圖正常"]}}, E, "observed_missing"),
+            ({**V, "verdict": "answered"}, E, "verdict_not_allowed"),
+            (V, X, "entry_changed"),
         ],
     },
     "text_match": {
@@ -59,13 +62,21 @@ SAMPLES = {  # kind -> {"green": [(row, entry, verdict)], "red": [(row, entry, p
             (T("甲", ""), X, "empty_side"),
             ({**T("甲", "甲"), "evidence": []}, X, "evidence_missing"),
             ({**T("甲", "甲"), "observed": {}}, X, "observed_missing"),
+            (T("甲", "甲", where=("前台", "")), X, "observed_missing"),
+            (T("甲", "甲", where=(" \u200b", "後台")), X, "observed_missing"),
+            (T("甲", 1), X, "observed_missing"),
+            (T("甲", "甲", where=("前台選單", "前台\u200b選單 ")), X, "same_place"),
             (T("甲", "乙", "pass"), X, "ai_verdict_differs"),
             ({**T("", ""), "verdict": "no_feature", "observed": SEARCHED}, {**X, "search_places": ["遊戲選單", "設定頁"]}, "search_incomplete"),
         ],
     },
     "precheck": {
         "green": [(Q("是"), P, "answered")],
-        "red": [(Q("也許"), P, "answer_not_allowed"), ({**Q("是"), "evidence": []}, P, "evidence_missing")],
+        "red": [
+            (Q("也許"), P, "answer_not_allowed"),
+            (Q(["是"]), P, "answer_not_allowed"),
+            ({**Q("是"), "evidence": []}, P, "evidence_missing"),
+        ],
     },
 }
 
@@ -96,16 +107,15 @@ class Kinds(unittest.TestCase):
 
     def test_every_problem_has_a_chinese_text(self):
         used = {p for d in SAMPLES.values() for _, _, p in d["red"]} - {"ai_verdict_differs"}
-        self.assertEqual(set(kinds.PROBLEM_LABELS), used | {"kind_not_available", "evidence_changed", "entry_changed"})
+        self.assertEqual(set(kinds.PROBLEM_LABELS), used | {"kind_not_available", "evidence_changed"})
 
     def test_allowed_answers(self):
         self.assertEqual(kinds.allowed_answers({"values_seen": ["否", "單一錢包"]}), ["是", "否", "單一錢包"])
 
     def test_document_lists_every_kind(self):
         table = read_text(os.path.join(ROOT, "docs", "checklist-run.md")).split("<!-- kinds:begin -->")[1].split("<!-- kinds:end -->")[0]
-        for k, d in kinds.KINDS.items():
-            self.assertIn(f"`{k}`", table)
-            self.assertIn(d["label"], table)
+        who = {"ai": "AI", "program": "程式"}
+        self.assertEqual(table.strip().splitlines()[2:], [f"| `{k}` | {d['label']} | {who[d['judge']]} | {d['stage']} |" for k, d in kinds.KINDS.items()])
 
 
 if __name__ == "__main__":

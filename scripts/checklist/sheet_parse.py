@@ -8,6 +8,7 @@
 
 分頁的樣子跟規定不同時不猜，回傳全部的問題，由呼叫的程式停下。訊息裡的列號是試算表上的列號。
 """
+import collections
 import re
 import unicodedata
 
@@ -25,10 +26,16 @@ CASE_COLUMNS = {"項次": "no", "主測試項目": "main", "次項目": "sub", "
 NEEDED_CASE_COLUMNS = ("項次", "測試內容", "預期結果")
 CASE_TEXT_COLUMNS = ("no", "main", "sub", "detail", "action", "expected")
 DIGITS = re.compile("[0-9]+")
+NAME_SEPARATORS = r"[\s\-_.()]"  # 遊戲商名稱的另一種寫法，常常只差這些
 
 
 class Unreadable(Exception):
     """分頁的樣子跟規定不同。參數是給使用者看的說明，一個參數一條。"""
+
+
+def repeated(texts):
+    """出現不只一次的文字，以及各出現幾次。"""
+    return [(text, times) for text, times in collections.Counter(texts).items() if times > 1]
 
 
 class Sheet:
@@ -44,6 +51,10 @@ class Sheet:
 
     def text(self, i, col):
         return norm(self.raw(i, col))
+
+    def lines(self, i, col):
+        """這一格的文字，保留換行；去掉看不見的零寬字元與頭尾空白。"""
+        return common.ZERO_WIDTH.sub("", self.raw(i, col)).strip()
 
     def is_blank(self, i):
         return not any(norm(cell) for cell in self.rows[i])
@@ -87,9 +98,11 @@ def _find_stats(sheet):
     start = end
     while start and not sheet.text(start - 1, 1) and sheet.text(start - 1, 2):
         start -= 1
-    rows = {sheet.text(i, 2): sheet.nums[i] for i in range(start, end)}
-    problems = [f"第 {num} 列：統計區沒有「{label}」這個標籤" for label, num in rows.items() if label not in STAT_LABELS]
+    found = [(sheet.text(i, 2), sheet.nums[i]) for i in range(start, end)]
+    rows = dict(found)
+    problems = [f"第 {num} 列：統計區沒有「{label}」這個標籤" for label, num in found if label not in STAT_LABELS]
     problems += [f"最後的統計區缺少「{label}」" for label in VERDICT_LABELS.values() if label not in rows]
+    problems += [f"統計區有 {times} 個「{label}」" for label, times in repeated(label for label, _ in found)]
     if problems:
         raise Unreadable(*problems)
     return start, rows
@@ -116,7 +129,7 @@ def _section_items(sheet, start, end, type_name, section):
     for i in range(start, end):
         name, desc = sheet.text(i, 1), sheet.text(i, 2)
         if not name:
-            if desc:
+            if not sheet.is_blank(i):
                 problems.append(f"第 {sheet.nums[i]} 列：項目名稱空白")
             continue
         times[name] = nth = times.get(name, 0) + 1
@@ -124,7 +137,7 @@ def _section_items(sheet, start, end, type_name, section):
             "id": f"{type_name}/{section}/{name}#{nth}",
             "row": sheet.nums[i],
             "name": name,
-            "desc": sheet.raw(i, 2).strip(),
+            "desc": sheet.lines(i, 2),
             "hash": common.sha256_text(common.canon([type_name, section, name, nth, desc])),
         })
         if section == PRECHECKS:
@@ -177,9 +190,9 @@ def _name_pattern(name):
 def canonicalise(text, names):
     """把文字裡的遊戲商名稱換成 {遊戲商}，不分大小寫，回傳（換好的文字, {名稱: 換了幾處}）。
 
-    全部名稱一次換完，換上去的 {遊戲商} 不會再被比對；同一個位置有兩個名稱符合時取長的。
+    全部名稱一次換完，換上去的 {遊戲商} 不會再被比對；同一個位置有兩個名稱符合時取長的，一樣長時取 names 裡前面的。
     """
-    names = sorted({name for name in names if name}, key=len, reverse=True)
+    names = sorted(dict.fromkeys(name for name in names if name), key=len, reverse=True)
     counts = dict.fromkeys(names, 0)
     if not names:
         return text, counts
@@ -193,11 +206,12 @@ def canonicalise(text, names):
 
 
 def near_misses(canonical_text, name):
-    """名稱的其他寫法（中間有空格或符號、全形字、後面直接接別的字）還留在文字裡的有哪些。只列出，不換。"""
-    name = unicodedata.normalize("NFKC", name)
-    text = unicodedata.normalize("NFKC", canonical_text.replace(common.PLACEHOLDER, "\n"))
-    pattern = r"[ \-_.]*".join(re.escape(char) for char in name)
-    if len(name) < 4 and _is_ascii_word(name[0]):  # 名稱很短時，前面緊接英數字的多半是別的字
+    """名稱的其他寫法（中間多了或少了空格、換行、符號，全形字，後面直接接別的字）還留在文字裡的有哪些。只列出，不換。"""
+    marked = canonical_text.replace(common.PLACEHOLDER, "\0")  # 換過的地方用不會出現的字元隔開，兩邊的字不會接成名稱
+    text, name = (unicodedata.normalize("NFKC", common.ZERO_WIDTH.sub("", t)) for t in (marked, name))
+    letters = re.sub(NAME_SEPARATORS, "", name) or name
+    pattern = f"{NAME_SEPARATORS}*".join(re.escape(char) for char in letters)
+    if len(letters) < 4 and _is_ascii_word(letters[0]):  # 名稱很短時，前面緊接英數字的多半是別的字
         pattern = "(?<![A-Za-z0-9])" + pattern
     return re.findall(pattern, text, flags=re.IGNORECASE)
 
@@ -209,28 +223,28 @@ def _case_header(sheet):
     """第一列表頭：每一種欄位在第幾欄，以及其他欄（各站的結果欄）。"""
     if not sheet.rows:
         raise Unreadable("分頁是空的")
-    columns, site_columns = dict.fromkeys(CASE_COLUMNS.values()), []
-    for col in range(1, sheet.width + 1):
-        label = sheet.text(0, col)
-        key = CASE_COLUMNS.get(label)
-        if key and columns[key] is None:
-            columns[key] = col
-        elif label and not key:
-            site_columns.append({"col": col, "label": label})
-    missing = [f"第一列表頭沒有「{label}」" for label in NEEDED_CASE_COLUMNS if columns[CASE_COLUMNS[label]] is None]
-    if missing:
-        raise Unreadable(*missing)
-    return columns, site_columns
+    labels = [sheet.text(0, col) for col in range(1, sheet.width + 1)]
+    problems = [f"第一列表頭沒有「{label}」" for label in NEEDED_CASE_COLUMNS if label not in labels]
+    problems += [f"第一列表頭有 {times} 個「{label}」" for label, times in repeated(labels) if label in CASE_COLUMNS]
+    if problems:
+        raise Unreadable(*problems)
+    columns = {key: labels.index(label) + 1 if label in labels else None for label, key in CASE_COLUMNS.items()}
+    return columns, [{"col": col, "label": label} for col, label in enumerate(labels, 1) if label and label not in CASE_COLUMNS]
 
 
-def _group_title(cells):
-    """整列只是一個橫跨表格的群組標題時，回傳標題；不是就回傳 None。
+def _group_title(cells, columns):
+    """整列只是一個群組標題（只寫在一格，或橫跨相連的幾格）時，回傳標題；不是就回傳 None。
 
     讀取腳本會把合併的儲存格每一格都填同樣的字，csv 則只有第一格有字；兩種都要認得。
+    同樣的字分在不相連的幾格，不是合併的標題，是沒有編號的 case。
     """
-    filled = {text for text in cells.values() if text}
     title = cells["no"] or cells["main"]
-    return title if title and len(filled) == 1 and not DIGITS.fullmatch(title) else None
+    if not title or DIGITS.fullmatch(title):
+        return None
+    in_order = [cells[key] for key in sorted((key for key in cells if columns[key]), key=columns.get)]
+    filled = [n for n, text in enumerate(in_order) if text]
+    connected = filled[-1] - filled[0] + 1 == len(filled)
+    return title if connected and all(in_order[n] == title for n in filled) else None
 
 
 def _numbered_rows(sheet, columns):
@@ -238,7 +252,7 @@ def _numbered_rows(sheet, columns):
     found, problems, main, sub = [], [], "", ""
     for i in range(1, len(sheet.rows)):
         cells = {key: sheet.text(i, columns[key]) for key in CASE_TEXT_COLUMNS}
-        title = _group_title(cells)
+        title = _group_title(cells, columns)
         if title:
             main, sub = title, ""
             continue
@@ -248,8 +262,10 @@ def _numbered_rows(sheet, columns):
             found.append((i, int(cells["no"]), main, sub))
             if not cells["action"]:
                 problems.append(f"第 {sheet.nums[i]} 列：測試內容空白")
-        elif cells["action"] or cells["expected"]:
-            problems.append(f"第 {sheet.nums[i]} 列：項次空白，但有測試內容或預期結果")
+        elif cells["no"]:
+            problems.append(f"第 {sheet.nums[i]} 列：項次不是數字：{cells['no']}")
+        elif cells["detail"] or cells["action"] or cells["expected"]:
+            problems.append(f"第 {sheet.nums[i]} 列：項次空白，但有子項目、測試內容或預期結果")
     numbers = [number for _, number, _, _ in found]
     if not numbers or numbers != list(range(1, len(numbers) + 1)):
         problems.append("項次要從 1 開始連續、不重複" + sheet.hidden_note())
@@ -271,7 +287,7 @@ def _read_cases(sheet, names):
     items, rows, values_seen = [], {}, []
     for i, number, main, sub in _numbered_rows(sheet, columns):
         path = [without_name(text) for text in (main, sub, sheet.text(i, columns["detail"]))]
-        action, expected = (without_name(sheet.raw(i, columns[key]).strip()) for key in ("action", "expected"))
+        action, expected = (without_name(sheet.lines(i, columns[key])) for key in ("action", "expected"))
         links = (norm(link) for link in re.split(r"[、\n]", sheet.raw(i, columns["link"])))
         items.append({
             "id": f"case/{number}",

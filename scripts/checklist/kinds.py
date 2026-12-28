@@ -42,7 +42,7 @@ SKIP_REASONS = {
 MONEY_TERMS = ("金額", "額度", "派彩", "扣款", "餘額", "注單", "輸贏")  # 文字裡有這些字的項目，不能只靠看畫面判定
 LATE_WRITE_MINUTES = 30  # 寫入時間比證據晚超過這麼久，列為事後補登
 
-# 一筆結果列不算數的原因；最後兩個由 checks_validate.py 判斷
+# 一筆結果列不算數的原因；evidence_changed 由 checks_validate.py 判斷
 PROBLEM_LABELS = {
     "kind_not_available": "這一版還不能做這種檢查",
     "evidence_missing": "沒有證據檔",
@@ -51,7 +51,9 @@ PROBLEM_LABELS = {
     "observed_missing": "沒有寫看了什麼、看到什麼",
     "motion_needs_three": "動畫要三張不同時間的截圖",
     "empty_side": "比對的其中一邊沒有文字",
+    "same_place": "比對的兩邊寫的是同一個地方",
     "answer_not_allowed": "答案不在可選的答案裡",
+    "verdict_not_allowed": "這種檢查不能填這個結果",
     "evidence_changed": "證據檔在登記後被改過或不見了",
     "entry_changed": "計畫重新確認後這一項改了",
 }
@@ -59,6 +61,11 @@ PROBLEM_LABELS = {
 
 class NotCounted(Exception):
     """這筆結果列不算數；參數是 PROBLEM_LABELS 的代碼。"""
+
+
+def is_said(value):
+    """有寫字；不是文字、空白、只有看不見的字元都不算。"""
+    return isinstance(value, str) and norm(value) != ""
 
 
 def allowed_answers(precheck_item):
@@ -83,8 +90,9 @@ def _judge_cannot_test(row):
 
 
 def _judge_visual(row, entry):
-    observed = row["observed"]
-    if not norm(observed.get("looked_at")) or not norm(observed.get("seen")):
+    if row["verdict"] not in ("pass", "fail"):
+        raise NotCounted("verdict_not_allowed")
+    if not all(is_said(row["observed"].get(key)) for key in ("looked_at", "seen")):
         raise NotCounted("observed_missing")
     if entry["motion"] and len({e["mtime_epoch"] for e in row["evidence"]}) < 3:
         raise NotCounted("motion_needs_three")
@@ -93,8 +101,10 @@ def _judge_visual(row, entry):
 
 def _judge_text_match(row):
     sides = [row["observed"].get(side) for side in ("a", "b")]
-    if not all(isinstance(side, dict) and "where" in side and "text" in side for side in sides):
+    if not all(isinstance(side, dict) and is_said(side.get("where")) and isinstance(side.get("text"), str) for side in sides):
         raise NotCounted("observed_missing")
+    if norm(sides[0]["where"]) == norm(sides[1]["where"]):  # 同一個地方跟自己比，永遠相同
+        raise NotCounted("same_place")
     texts = [norm(side["text"]) for side in sides]
     if not all(texts):
         raise NotCounted("empty_side")
@@ -109,6 +119,8 @@ def _judge_precheck(row, entry):
 
 def _verdict(row, entry):
     """這筆結果列的結果；不算數就丟 NotCounted。順序有意義：前面的規則先決定。"""
+    if row["kind"] != entry["kind"]:
+        raise NotCounted("entry_changed")
     if KINDS[row["kind"]]["stage"] > STAGE_AVAILABLE:
         raise NotCounted("kind_not_available")
     if not row["evidence"]:

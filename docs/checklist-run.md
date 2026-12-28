@@ -2,7 +2,7 @@
 
 這份文件是清單測試（`/test-checklist`）各個檔案與欄位的唯一定義。流程見 `.claude/skills/test-checklist/SKILL.md`，設計與理由見 [`checklist-run-design.md`](checklist-run-design.md)，AI 可以做什麼見 `CLAUDE.md`。
 
-檔案都由 `scripts/checklist/` 的程式寫入，不要手動改：程式會重算雜湊，改過的檔案會被擋下。
+檔案都由 `scripts/checklist/` 的程式寫入，不要手動改：程式會重算雜湊，改過的檔案會被擋下。JSON 檔的 `schema` 是格式的版本，目前都是 1。
 
 ## 1. 測試階段資料夾
 
@@ -49,6 +49,7 @@
 
 | 欄位 | 說明 |
 |---|---|
+| `env_file`、`ok` | 設定檔的檔名；固定是 `true` |
 | `site` | `label` 站點標籤、`front_host` 前台主機名、`admin_host` 後台主機名 |
 | `template_book.id` | 全檢表公版 |
 | `template_cases` | case 公版：`book_id`、`gid`、`types` 適用類型、`name` 公版裡寫的遊戲商名稱；沒有是 `null` |
@@ -66,30 +67,72 @@
 | `rows`、`nums` | 每一列的儲存格文字、每一列在試算表上的列號 |
 | `title`、`tabs` | 只有 `index`：試算表名稱、每個分頁的 `name` 與 `gid` |
 | `source` | `browser` 瀏覽器讀取、`csv` 測試人員下載、`manual` 人工輸入分頁清單 |
-| `hidden_rows`、`hidden_known` | 隱藏的列號；csv 看不出來，`hidden_known` 是 `false` |
+| `captured_at` | 存檔的時間 |
+| `hidden_rows`、`hidden_known` | 隱藏的列號，最後面隱藏的列看不出來；csv 完全看不出來，`hidden_known` 是 `false` |
 | `sha256` | 讀取腳本輸出內容的雜湊 |
 
 ### lists/tabs.json
 
 | 欄位 | 說明 |
 |---|---|
+| `book_title` | 表單的名稱 |
 | `providers` | 這次的遊戲商：`name`、`type` |
 | `types.<類型>` | 全檢表用表單（`use` 是 `book`）還是公版（`template`），以及兩邊的分頁 |
 | `cases.<遊戲商>` | test case 用表單還是公版；沒有用到 test case 的遊戲商不在裡面 |
 | `unmatched_case_tabs` | 對不上這次任何遊戲商、沒有使用的 test case 分頁 |
+| `bet_record`、`buglist` | 投注紀錄分頁、Buglist 分頁：`book` 是表單的、`template` 是公版的；沒有是 `null` |
 | `to_create` | 表單缺少的分頁 |
-| `to_capture`、`to_compare` | 要讀的分頁；`to_compare` 是用來跟表單比對差異的公版分頁 |
+| `to_capture`、`to_compare` | 要讀的分頁；`to_compare` 是用來跟表單比對差異的公版分頁。每一個有：`key` 擷取檔的名稱、`from` 從哪裡讀（`book` 表單、`template` 全檢表公版、`template_cases` case 公版）、`book_id`、`gid`、`tab_name` 分頁名稱（case 公版是 `null`） |
 
 ### lists/test-list.json
 
 | 欄位 | 說明 |
 |---|---|
-| `checklists.<類型>` | 全檢表：`prechecks` 事前確認、`items` 測試項目、`columns` 各遊戲商的結果欄、`stats` 統計區各標籤的列號、`providers_without_column` 沒有欄位的遊戲商 |
-| `cases.items` | 各項 case：`path` 主測試項目／次項目／子項目、`action` 測試內容、`expected` 預期結果 |
-| `cases.sources.<遊戲商>` | 從哪裡讀的、換掉幾處名稱（`replaced`）、表單裡還留著幾處公版的名稱（`leftover_template_name`）、寫法不同沒有換的（`near_misses`）、各項的列號（`rows`） |
-| `diff` | 跟上次確認過的清單比：`first_use`，或 `added`、`removed`、`changed` |
-| `vs_template` | 表單的全檢表跟公版的差異 |
+| `built_at` | 產生的時間 |
+| `verdict_labels` | 四種結果在表單上的寫法 |
+| `checklists.<類型>` | 全檢表；沒有用到的類型不在裡面 |
+| `cases` | test case；這次沒有遊戲商用到時是 `null` |
+| `diff.<清單名稱>` | 跟上次確認過的同一種清單比：第一次使用時 `first_use` 是 `true`；不是第一次時，`added` 新增、`removed` 刪除（`id`、`label`）、`changed` 內容改了 |
+| `vs_template.<類型>` | 表單的全檢表跟公版的差異：`only_in_book` 只有表單有、`only_in_template` 只有公版有、`changed` 說明不同 |
 | `sha256` | 清單內容的雜湊（不含 `built_at`、`diff`、`vs_template`） |
+
+`checklists.<類型>` 與 `cases.sources.<遊戲商>` 都記著從哪裡讀的：
+
+| 欄位 | 說明 |
+|---|---|
+| `source_key`、`capture_sha256` | 擷取檔的名稱與雜湊 |
+| `from`、`source` | 表單還是公版（同 `tabs.json`）；怎麼讀的（同擷取檔） |
+| `book_id`、`gid`、`tab_name` | 哪一本試算表的哪一個分頁 |
+| `hidden_rows`、`hidden_known` | 隱藏的列（同擷取檔） |
+
+`checklists.<類型>` 另外有：
+
+| 欄位 | 說明 |
+|---|---|
+| `header_rows` | 測試站點 `site`、測試時間 `date`、測試遊戲商 `provider`、測試平台 `platform` 各在第幾列 |
+| `columns[]` | 每一個結果欄：`col` 第幾欄（從 1 起），以及那一欄的 `site`、`date`、`provider`、`platform` |
+| `prechecks[]`、`items[]` | 事前確認、測試項目：`id` 識別碼、`row` 第幾列、`name` 名稱、`desc` 說明、`hash` 內容的雜湊；事前確認另有 `values_seen`，那一列在表單裡已經填過的值 |
+| `stats.rows` | 統計區每個標籤在第幾列 |
+| `duplicate_names` | 出現不只一次的項目名稱 |
+| `providers_without_column` | 沒有電腦版欄位的遊戲商 |
+
+`cases` 有：
+
+| 欄位 | 說明 |
+|---|---|
+| `items[]` | 各項 case：`id` 識別碼、`no` 項次、`path` 主測試項目／次項目／子項目、`action` 測試內容、`expected` 預期結果、`links` 「對應全檢表」欄寫的項目、`hash` 內容的雜湊 |
+| `list_sha256` | 整份 case 的雜湊 |
+| `sources.<遊戲商>` | 這間遊戲商的 case 從哪裡讀的，以及下表的欄位 |
+
+| `sources.<遊戲商>` 的欄位 | 說明 |
+|---|---|
+| `columns` | 項次 `no`、主測試項目 `main`、次項目 `sub`、子項目 `detail`、測試內容 `action`、預期結果 `expected`、備註 `note`、對應全檢表 `link` 各在第幾欄；沒有這一欄是 `null` |
+| `site_columns[]` | 各站的結果欄：`col`、`label` |
+| `values_seen` | 結果欄裡已經填過的值 |
+| `rows` | 每一項在第幾列 |
+| `replaced` | 每個名稱換掉幾處 |
+| `leftover_template_name` | 表單的分頁裡還留著幾處公版的名稱 |
+| `near_misses[]` | 寫法不同、沒有換掉的名稱：`id` 哪一項、`field` 哪一欄（`path`、`action`、`expected`）、`text` 原文 |
 
 - **識別碼**：`<類型>/<區段>/<名稱>#<第幾次出現>` 或 `case/<項次>`。同名的項目各有自己的識別碼。
 - **`{遊戲商}`**：文字裡的遊戲商名稱一律存成 `{遊戲商}`，顯示時才換成這次的遊戲商。同一項 case 換一間遊戲商測，雜湊不變，確認過的測法可以沿用。
@@ -126,7 +169,7 @@
 | 無此功能 | `observed.searched`：計畫列出的每一個地方都找過，每處指到一張截圖 |
 | 無法測試 | `reason_code`：下表的原因之一 |
 | 目視 | `observed.looked_at` 看了什麼、`observed.seen` 看到什麼；動畫類要三張不同時間的截圖 |
-| 文字比對 | `observed.a` 與 `observed.b`，各有 `where` 在哪裡看到、`text` 讀到的文字；兩邊都不能是空的 |
+| 文字比對 | `observed.a` 與 `observed.b`，各有 `where` 在哪裡看到、`text` 讀到的文字；都不能是空的，而且要是兩個不同的地方 |
 | 事前確認 | `observed.answer`：是、否，或那一格在表單裡出現過的值 |
 
 ### 無法測試的原因
@@ -262,7 +305,9 @@
 | `observed_missing` | 沒有寫看了什麼、看到什麼 |
 | `motion_needs_three` | 動畫要三張不同時間的截圖 |
 | `empty_side` | 比對的其中一邊沒有文字 |
+| `same_place` | 比對的兩邊寫的是同一個地方 |
 | `answer_not_allowed` | 答案不在可選的答案裡 |
+| `verdict_not_allowed` | 這種檢查不能填這個結果 |
 | `evidence_changed` | 證據檔在登記後被改過或不見了 |
 | `entry_changed` | 計畫重新確認後這一項改了 |
 
