@@ -57,7 +57,8 @@ def _case_entry(case):
     name, path = f"case {case['no']}", "／".join(filter(None, case["path"]))
     return {"id": case["id"], "section": "case", "type": None, "name": name,
             "text": "；".join(filter(None, (path, case["action"], f"預期：{case['expected']}"))),
-            "label": f"{name} {common.norm(case['action'])}", "hash": case["hash"]}
+            "label": f"{name} " + "：".join(filter(None, (path, common.norm(case["action"])))),  # 做法一樣、只差站點或狀態的 case，看路徑才分得出來
+            "hash": case["hash"]}
 
 
 def index_items(snapshot):

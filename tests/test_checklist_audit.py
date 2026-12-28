@@ -189,8 +189,16 @@ class Audit(unittest.TestCase):
         for name, content in (("not_a_list", {"readings": []}), ("no_audit_id", [{"reading": "pass"}])):
             with self.subTest(name):
                 write_json(os.path.join(d, "readings.json"), content)
-                self.assertEqual(self.compare(pkg).returncode, 2)
+                r = self.compare(pkg)
+                self.assertEqual(r.returncode, 2)
+                self.assertIn("readings.json 要是清單", last_json(r)["problems"][0])
         self.assertEqual(self.log(), [])
+
+    def test_an_unknown_word_for_a_blank_picture_can_be_corrected(self):
+        """空白圖寫成規定以外的字，是寫法不對，不是看出了結果：改好再比對一次就可以。"""
+        d, pkg, key = self.prepare()
+        self.assertEqual(last_json(self.answer(d, pkg, key, planted="看不到"))["problems"], ["reading_invalid"])
+        self.assertEqual(self.answer(d, pkg, key).returncode, 0)
 
     def test_many_rows_are_reviewed_in_several_packages(self):
         import audit

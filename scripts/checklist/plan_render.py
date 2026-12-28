@@ -107,6 +107,13 @@ def case_source_text(provider, source, template_name):
     return text
 
 
+def group_title_lines(provider, titles):
+    """test case 分頁裡沒有項次、當成群組標題的列。寫在一格裡的 case 看起來也是這樣，所以每一列都列出來。"""
+    below = lambda cases: "case " + "～".join(dict.fromkeys(map(str, (cases[0], cases[-1])))) if cases else "跟上面的主測試項目相同，當成空白列"
+    shown = [f"第 {title['row']} 列「{common.fill_name(title['title'], provider)}」（{below(title['cases'])}）" for title in titles]
+    return [f"　{provider}：沒有項次、當成群組標題的列（是一項 case 就在表單補上項次）：{join(shown)}"] if shown else []
+
+
 def case_lines(snapshot, providers, template_name):
     cases = snapshot["cases"]
     lines = [f"test case {len(cases['items'])} 項：{change_note(snapshot['diff']['cases'])}"] if cases else []
@@ -120,6 +127,7 @@ def case_lines(snapshot, providers, template_name):
         others = [f"{found['id'].replace('/', ' ')}「{found['text']}」" for found in source["near_misses"]]
         if others:
             lines.append(f"　{name}：還有 {len(others)} 處寫法不同、沒有換：{join(others)}")
+        lines += group_title_lines(name, source["group_titles"])
     return lines
 
 

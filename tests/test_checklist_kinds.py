@@ -38,17 +38,21 @@ SAMPLES = {  # kind -> {"green": [(row, entry, verdict)], "red": [(row, entry, p
             ({**V, "verdict": "no_feature", "observed": {"searched": [{"place": " 遊戲\u200b選單 ", "evidence": 0}]}}, E, "no_feature"),
             ({**V, "verdict": "cannot_test", "observed": {}, "reason_code": "environment_down"}, M, "cannot_test"),
             ({**V, "verdict": "fail", "evidence": STILL}, M, "fail"),  # 沒有在動，就是未通過
+            ({**V, "evidence": [*STILL[:2], ev(3)[2]]}, M, "pass"),  # 三張裡有一張不同，就是有在動
             *[({**V, "verdict": "no_feature", "observed": {"searched": [{"place": place, "evidence": 0}]}}, {**E, "search_places": ["{遊戲商}的選單"]}, "no_feature")
               for place in ("甲的選單", "{遊戲商}的選單")],
         ],
         "red": [
             ({**V, "evidence": []}, E, "evidence_missing"),
             ({**V, "observed": {"looked_at": "入口", "seen": ""}}, E, "observed_missing"),
+            ({**V, "observed": {"looked_at": "入口", "seen": "…"}}, E, "observed_missing"),
+            ({**V, "observed": {"looked_at": "入口", "seen": "\u3164"}}, E, "observed_missing"),  # 看不見的字元
             ({**V, "evidence": ev(2)}, M, "motion_needs_three"),
             ({**V, "evidence": [ev(1)[0]] * 3}, M, "motion_needs_three"),
             ({**V, "evidence": STILL}, M, "motion_same_image"),
             ({**V, "verdict": "no_feature", "observed": {"searched": [{"place": "乙的選單", "evidence": 0}]}}, {**E, "search_places": ["{遊戲商}的選單"]}, "search_incomplete"),
             ({**V, "verdict": "no_feature", "observed": {**V["observed"], "searched": []}}, E, "search_incomplete"),
+            ({**V, "verdict": "no_feature", "observed": {"searched": [{"evidence": 0}]}}, E, "search_incomplete"),
             ({**V, "verdict": "cannot_test"}, E, "reason_missing"),
             ({**V, "verdict": "no_feature", "observed": {"searched": [{"place": "遊戲選單", "evidence": 1}]}}, E, "search_incomplete"),
             ({**V, "observed": {"looked_at": "", "seen": "圖正常"}}, E, "observed_missing"),

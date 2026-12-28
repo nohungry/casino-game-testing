@@ -226,6 +226,63 @@ class Append(unittest.TestCase):
                 self.assertIn("decisions.json", last_json(r)["problems"][0])
                 self.assertEqual(len(jsonl(self.s, "checks.jsonl")), 1)
 
+    def test_every_refusal_says_what_is_wrong(self):
+        """擋下來時要說對原因，測試人員才知道怎麼處理。"""
+        s, home = self.fresh(session_kw=dict(providers=[("甲", "電子"), ("乙", "電子")]))
+
+        def says(text, verb, *args, words="照測試人員說的"):
+            with self.subTest(text, verb=verb):
+                r = call("checks_append.py", verb, "--session", s, *args, stdin=words, home=home)
+                self.assertEqual(r.returncode, 2)
+                self.assertIn(text, last_json(r)["problems"][0])
+
+        def done(verb, *args):
+            self.assertEqual(call("checks_append.py", verb, "--session", s, *args, stdin="照測試人員說的", home=home).returncode, 0)
+
+        self.assertIn("沒有這個證據檔", last_json(add_row(self, s, "case/1", evidence=["evidence/nope.png"]))["problems"][0])
+        add_row(self, s, "case/1")
+        add_row(self, s, "是否有大廳#1")
+        says("還沒有任何附截圖的觀測", "ruling", "--item", "case/1", "--provider", "乙", "--verdict", "pass")  # 只看過甲的
+        says("事前確認要用 --answer", "ruling", "--item", self.PRE, "--provider", "甲", "--answer", "否", "--verdict", "pass")
+        says("清單裡沒有 case/9", "skip", "--item", "case/9")
+        says("計畫沒有要測", "unskip", "--item", "電子/測試內容/金額顯示#1")
+        done("skip", "--item", "case/1", "--provider", "甲")
+        says("計畫沒有遊戲商「丙」", "unskip", "--item", "case/1", "--provider", "丙")
+        says("沒有「這次不測」的決定", "unskip", "--item", "case/1", "--provider", "乙")  # 不測的是甲
+        done("unskip", "--item", "case/1")
+        replace = lambda name, old, new: ("substitute", "--provider", name, "--from", old, "--to", new)
+        says("計畫沒有遊戲商「丙」", *replace("丙", "G1", "G6"))
+        for game, backup in (("G1", "G6"), ("G6", "G7"), ("G7", None)):
+            for _ in range(3):
+                add_row(self, s, self.IMG, target=self.G(game), verdict="fail")
+            if backup:
+                done(*replace("甲", game, backup))
+        says("已經換成「G6」", *replace("甲", "G1", "G7"))
+        says("替補遊戲都用完了", *replace("甲", "G7", "G8"))
+        says("沒有第 99 行", "void-line", "--line", "99")
+
+    def test_answers_seen_in_the_sheet_belong_to_their_own_question(self):
+        s, home, _ = case_session(self, prechecks=(("是否有大廳", ""), ("錢包", "")), age_minutes=60)
+        entry = next(e for e in load(s, "lists", "tabs.json")["to_capture"] if e["key"] == "checklist-電子")
+        rows = checklist_rows(ITEMS, (("是否有大廳", ""), ("錢包", "")))
+        next(r for r in rows if r[0] == "錢包")[2] = "單一錢包"
+        put_capture(self, os.path.join(s, "lists", "raw"), entry["key"], rows, book_id=entry["book_id"], gid=entry["gid"])
+        self.assertEqual(call("build_snapshot.py", "--session", s, home=home).returncode, 0)
+        write_json(os.path.join(s, "evidence", "games-甲.json"), {"provider": "甲", "games": [f"G{n}" for n in range(1, 9)], "captured_at": "2026-12-28 10:00:00"})
+        mk_plan(s)
+        approve(self, s, home)
+        for item, rc in ((self.PRE, 2), ("電子/事前確認/錢包#1", 0)):
+            with self.subTest(item):
+                self.assertEqual(add_row(self, s, item).returncode, 0)
+                self.assertEqual(self.ruling(item, "--answer", "單一錢包", s=s), rc)
+
+    def test_a_screenshot_that_was_replaced_is_not_a_new_observation(self):
+        """新的畫面存成舊的檔名，先前那一筆的證據就不見了。"""
+        p = evidence(self.s)
+        self.assertEqual(add_row(self, self.s, "case/1", verdict="fail", evidence=[p]).returncode, 0)
+        evidence(self.s, os.path.basename(p), content=PNG + b"another screen")
+        self.assertIn("已經用在同一項", last_json(add_row(self, self.s, "case/1", verdict="fail", evidence=[p]))["problems"][0])
+
     def test_the_same_observation_cannot_be_written_twice(self):
         p = evidence(self.s)
         self.assertEqual([add_row(self, self.s, "case/1", verdict="fail", evidence=[p]).returncode for _ in range(2)], [0, 2])
@@ -339,6 +396,11 @@ class Append(unittest.TestCase):
         self.assertEqual(sub(), 2)
         for _ in range(3):
             fail()
+        for record in jsonl(s, "checks.jsonl")[3:]:
+            os.remove(os.path.join(s, record["evidence"][0]["path"]))
+        self.assertEqual(sub(), 2)  # 截圖不見了，不算數
+        for _ in range(3):
+            fail()
         self.assertEqual(sub(), 0)
 
     def test_a_game_that_opened_after_all_is_not_replaced(self):
@@ -346,7 +408,12 @@ class Append(unittest.TestCase):
         img = "電子/測試內容/遊戲入口圖#1"
         passed = lambda s: self.assertEqual(add_row(self, s, "遊戲入口圖#1", target=self.G("G1")).returncode, 0)
         ruled = lambda *args: lambda s: self.assertEqual(self.ruling(img, *args, s=s), 0)
-        for name, after, rc in (("passed_later", passed, 2), ("ruled_pass", ruled("--game", "G1", "--verdict", "pass"), 2),
+
+        def lost(s):  # 打得開那一次的截圖後來不見了，不會因此變成打不開
+            passed(s)
+            os.remove(os.path.join(s, jsonl(s, "checks.jsonl")[-1]["evidence"][0]["path"]))
+
+        for name, after, rc in (("passed_later", passed, 2), ("passed_then_lost", lost, 2), ("ruled_pass", ruled("--game", "G1", "--verdict", "pass"), 2),
                                 ("ruled_fail", ruled("--game", "G1", "--verdict", "fail"), 0), ("whole_item_ruled_pass", ruled("--verdict", "pass"), 2)):
             with self.subTest(name):
                 s, _ = self.fresh()

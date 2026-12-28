@@ -137,6 +137,7 @@
 | `rows` | 每一項在第幾列 |
 | `replaced` | 每個名稱換掉幾處 |
 | `leftover_template_name` | 表單的分頁裡還留著幾處公版的名稱 |
+| `group_titles[]` | 沒有項次、當成群組標題的列：`row` 第幾列、`title` 寫了什麼、`cases` 下面有哪幾項；跟上面的主測試項目相同、當成空白列的，`cases` 是空的 |
 | `near_misses[]` | 寫法不同、沒有換掉的名稱：`id` 哪一項、`field` 哪一欄（`path`、`action`、`expected`）、`text` 原文 |
 
 - **識別碼**：`<類型>/<區段>/<名稱>#<第幾次出現>` 或 `case/<項次>`。同名的項目各有自己的識別碼。

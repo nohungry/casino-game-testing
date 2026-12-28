@@ -298,25 +298,25 @@ class EntryChecks:
         if reason not in kinds.SKIP_REASONS:
             return ["skip_reason_bad"]
         if reason == "tester_excluded":
-            return [] if common.norm(entry["skip_quote"]) else ["skip_quote_missing"]
+            return [] if common.is_said(entry["skip_quote"]) else ["skip_quote_missing"]
         has_case = self.section(entry["id"]) == "case" or bool(entry["derive_from"])
         true = {
             "capability_off": self.kind_of_later_stage(entry) or self.needs_later_stage(entry),
             "no_account": "second_account" in entry["needs"],
-            "no_method": not has_case and not common.norm(entry["method"]["text"]),
+            "no_method": not has_case and not common.is_said(entry["method"]["text"]),
         }[reason]
         return [] if true else ["skip_reason_untrue"]
 
     def tested(self, entry):
         """會測的項目：寫得完整，而且這一版做得到。"""
         codes = []
-        if not kinds.is_said(entry["method"]["text"]):
+        if not common.is_said(entry["method"]["text"]):
             codes.append("method_missing")
-        if not kinds.is_said(entry["expect"]) or not kinds.is_said(entry["fail_when"]):
+        if not common.is_said(entry["expect"]) or not common.is_said(entry["fail_when"]):
             codes.append("fail_when_missing")
         elif common.norm(entry["expect"]) == common.norm(entry["fail_when"]):
             codes.append("fail_when_same")
-        if entry["kind"] != "precheck" and not (entry["search_places"] and all(map(kinds.is_said, entry["search_places"]))):
+        if entry["kind"] != "precheck" and not (entry["search_places"] and all(map(common.is_said, entry["search_places"]))):
             codes.append("search_places_missing")
         if self.not_tested & set(entry["derive_from"]):
             codes.append("derive_not_tested")

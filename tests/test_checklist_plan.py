@@ -48,6 +48,7 @@ class Plan(unittest.TestCase):
         ("skip_reason_bad", dict(entries=edit("金額顯示#1", skip_reason="later"))),
         ("skip_reason_untrue", dict(entries=edit("遊戲入口圖#1", will_test=False, skip_reason="capability_off"))),
         ("skip_quote_missing", dict(entries=edit("遊戲動畫#1", will_test=False, skip_reason="tester_excluded"))),
+        ("skip_quote_missing", dict(entries=edit("遊戲動畫#1", will_test=False, skip_reason="tester_excluded", skip_quote="…"))),
         ("money_visual", dict(entries=edit("金額顯示#1", kind="visual", needs=["look"], will_test=True, skip_reason=None))),
         ("money_visual", dict(entries=edit("金額顯示#1", kind="text_match", needs=["look"], will_test=True, skip_reason=None))),
         ("precheck_kind", dict(entries=edit("是否有大廳#1", kind="visual"))),
@@ -100,6 +101,7 @@ class Plan(unittest.TestCase):
         ("fail_when_missing", dict(entries=edit("廠商名稱#1", fail_when="\u200b"))),
         ("fail_when_missing", dict(entries=edit("廠商名稱#1", fail_when="。"))),
         ("fail_when_missing", dict(entries=edit("廠商名稱#1", expect="…"))),
+        ("fail_when_missing", dict(entries=edit("廠商名稱#1", fail_when="\u3164"))),  # 看不見的字元，但算是文字
         ("fail_when_same", dict(entries=edit("廠商名稱#1", expect="兩邊相同", fail_when=" 兩邊相同\n"))),
         ("method_missing", dict(entries=edit("廠商名稱#1", method={"source": "supplement", "text": "-"}))),
         ("search_places_missing", dict(entries=edit("廠商名稱#1", search_places=["遊戲選單", "-"]))),

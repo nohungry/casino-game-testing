@@ -159,18 +159,35 @@ class Checklist(unittest.TestCase):
     def test_column_without_a_header_beside_the_items_is_named(self):
         """插入一欄寫測法、沒有補表頭：裡面的字不會進清單，要停下來指出。"""
         base = checklist_rows(ITEMS)  # 第 6 列是事前確認的題目，第 8 列起是測試項目，第 13 列起是統計區
-        words = "有字，但這一欄的表頭沒有遊戲商也沒有平台；是說明就移到 B 欄，是測試結果就補上表頭，都不是就刪掉這一欄"
+        words = "有字，但這一欄的「測試平台」不是 PC 或 MOBILE；是說明就移到 B 欄，是測試結果就補上遊戲商與平台，都不是就刪掉這一欄"
         added = lambda at: [[*row[:at], "", *row[at:]] for row in base]
         for name, row, at in (("beside_an_item", 10, 2), ("beside_a_question", 6, 2), ("to_the_right_of_the_results", 10, 4)):
             with self.subTest(name):
                 rows = added(at)
                 rows[row - 1][at] = "看後台設定"
                 self.assertEqual(self.problems(rows), [f"{'ABCDE'[at]}{row} {words}"])
+        for name, head in (("merged_over_the_header", ("備註",) * 4), ("in_the_provider_row", ("", "", "備註", "")), ("a_platform_nobody_uses", ("示範站", "12/28", "甲", "備註"))):
+            with self.subTest(name):  # 每一格表頭都有字，看起來像一間叫「備註」的遊戲商
+                rows = [[*row, *extra] for row, extra in zip(base, [*([text] for text in head), *[[""]] * 20])]
+                rows[5][4] = "看後台設定"
+                self.assertEqual(self.problems(rows), [f"E6 {words}"])
         for name, row, cells in (("only_in_the_statistics", 13, ["", "已測試", "0", "", ""]), ("a_title_over_the_whole_table", 8, ["共用項目"] * 5)):
             with self.subTest(name):
                 rows = added(2)
                 rows[row - 1] = cells
                 self.assertEqual(self.build(rows)[1].returncode, 0)
+
+    def test_text_beside_a_section_title_is_named(self):
+        """寫在區段標題那一列的字是整區的條件，不屬於任何一項，讀不進清單。"""
+        words = "有字，但這一列是「測試內容」的標題，不會讀進清單；寫到各項目的說明，用不到就刪掉"
+        for name, col in (("in_the_description", 1), ("in_a_result_column", 3)):
+            with self.subTest(name):
+                rows = checklist_rows(ITEMS)
+                rows[6][col] = "全部用直版測"
+                self.assertEqual(self.problems(rows), [f"{'ABCD'[col]}7 {words}"])
+        merged = checklist_rows(ITEMS)
+        merged[4], merged[6] = ["事前確認"] * 4, ["測試內容"] * 4
+        self.assertEqual(self.build(merged)[1].returncode, 0)
 
     def test_statistics_may_be_merged_or_have_blank_rows(self):
         base = checklist_rows(ITEMS)
@@ -486,6 +503,39 @@ class Cases(unittest.TestCase):
                 self.assertEqual([item["path"] for item in items], [plain[0]["path"], ["維護中", *plain[1]["path"]], ["維護中", *plain[2]["path"]]])
                 self.assertEqual([item["hash"] == before["hash"] for item, before in zip(items, plain)], [True, False, False])
 
+    def test_which_rows_were_taken_as_titles_is_kept(self):
+        """漏了項次、只寫在一格的 case 看起來也是標題：每一個標題蓋到哪幾項都要留著，給測試人員看。"""
+        base, rest = cases_rows(CASES), [""] * 6
+        source = self.ok([*base[:2], ["", "看樣板商有沒有搜尋", *rest], *base[2:]])["sources"]["甲"]
+        self.assertEqual((source["group_titles"], source["replaced"]), ([{"row": 3, "title": "看{遊戲商}有沒有搜尋", "cases": [2, 3]}], {"樣板商": 5}))
+        self.assertEqual(self.ok()["sources"]["甲"]["group_titles"], [])
+
+    def test_merged_cell_over_an_empty_row_is_not_a_title(self):
+        """合併的主測試項目往下多蓋一列空白列：讀起來跟標題一樣，不能加在後面別的主測試項目前面。"""
+        base, rest = cases_rows(CASES), [""] * 6
+        plain, extra = self.ok(base)["items"], ["", "遊戲入口", *rest]
+        for name, rows, row in (("in_the_middle", [*base[:2], extra, *base[2:]], 3), ("before_another_group", [*base[:3], extra, base[3]], 4),
+                                ("at_the_end", [*base, ["", "開遊戲並下注", *rest]], 5)):
+            with self.subTest(name):
+                found = self.ok(rows)
+                self.assertEqual(found["items"], plain)
+                self.assertEqual([(title["row"], title["cases"]) for title in found["sources"]["甲"]["group_titles"]], [(row, [])])
+        two = self.ok([base[0], *[["", "維護中", *rest]] * 2, *base[1:]])  # 標題自己合併成兩列
+        self.assertEqual([title["cases"] for title in two["sources"]["甲"]["group_titles"]], [[1, 2, 3], []])
+        self.assertEqual(two["items"][0]["path"][0], "維護中")
+        s, raw = self.csv_session([*base[:3], extra, base[3]])  # csv 合併的只有第一格有字，所以這是真的標題
+        self.assertEqual(snap(s)["cases"]["items"][2]["path"], ["遊戲入口", *plain[2]["path"]])
+
+    def csv_session(self, rows):
+        """test case 由 csv 讀入的資料夾，清單已經存檔。"""
+        s, home, _ = case_session(self)
+        entry = next(e for e in load(s, "lists", "tabs.json")["to_capture"] if e["key"] == "cases-甲")
+        raw = os.path.join(s, "lists", "raw")
+        put_csv(self, raw, entry["key"], rows, entry["book_id"], entry["gid"])
+        r = call("build_snapshot.py", "--session", s, home=home)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return s, raw
+
     def test_title_without_cases_is_named(self):
         """寫在一格裡的 case 看起來跟標題一樣，不能當成沒有這一列。"""
         base, rest = cases_rows(CASES), [""] * 6
@@ -513,6 +563,18 @@ class Cases(unittest.TestCase):
         self.assertEqual(self.problems(same, "csv"), [f"第 3 列：主測試項目、次項目、子項目都空白{merged}"])
         same[2][3] = "圖片"
         self.assertEqual(self.ok(same)["items"][1]["path"], ["遊戲入口", "遊戲商入口", "圖片"])
+
+    def test_csv_without_group_cells_is_accepted(self):
+        """沒有這三欄、或整組都只靠標題的 csv：上面沒有可以合併的儲存格，不用補。"""
+        base = [row[:1] + row[4:] for row in cases_rows(CASES)]
+        s, _ = self.csv_session(base)
+        self.assertEqual([item["path"] for item in snap(s)["cases"]["items"]], [["", "", ""]] * 3)
+        titled = [cases_rows(CASES)[0], ["維護中", *[""] * 7], *([row[0], "", "", "", *row[4:]] for row in cases_rows(CASES)[1:])]
+        s, _ = self.csv_session(titled)
+        self.assertEqual([item["path"] for item in snap(s)["cases"]["items"]], [["維護中", "", ""]] * 3)
+        below = [*cases_rows(CASES)[:2], ["維護中", *[""] * 7], *titled[3:]]
+        s, _ = self.csv_session(below)  # 標題上面的 case 有寫主測試項目，跟標題下面的無關
+        self.assertEqual([item["path"][0] for item in snap(s)["cases"]["items"]], ["遊戲入口", "維護中", "維護中"])
 
     def test_column_without_a_header_right_of_the_expected_result(self):
         """預期結果合併成兩欄的 csv，或多加一欄忘了寫表頭：後面那一欄的字會不見。"""
@@ -571,7 +633,7 @@ class Cases(unittest.TestCase):
         self.assertEqual(len(ix), 15)  # 2 types × (5 items + 1 pre-check) + 3 cases
         self.assertEqual(
             (ix["case/1"]["name"], ix["case/1"]["label"], ix["case/1"]["text"]),
-            ("case 1", "case 1 看{遊戲商}的遊戲商入口", "遊戲入口／遊戲商入口／電腦版；看{遊戲商}的遊戲商入口；預期：有{遊戲商}入口、圖片正常"),
+            ("case 1", "case 1 遊戲入口／遊戲商入口／電腦版：看{遊戲商}的遊戲商入口", "遊戲入口／遊戲商入口／電腦版；看{遊戲商}的遊戲商入口；預期：有{遊戲商}入口、圖片正常"),
         )
         a, z = {"name": "甲", "type": "電子"}, {"name": "乙", "type": "捕魚"}
         self.assertEqual(
@@ -590,7 +652,7 @@ class Cases(unittest.TestCase):
         import build_snapshot as b
 
         ix = b.index_items(snap(case_session(self, cases_rows([("入口", "", "", "看樣板商\n再看圖片", "好")]))[0]))
-        self.assertEqual((ix["case/1"]["label"], ix["case/1"]["text"]), ("case 1 看{遊戲商} 再看圖片", "入口；看{遊戲商}\n再看圖片；預期：好"))
+        self.assertEqual((ix["case/1"]["label"], ix["case/1"]["text"]), ("case 1 入口：看{遊戲商} 再看圖片", "入口；看{遊戲商}\n再看圖片；預期：好"))
 
     def test_link_column(self):
         rows = cases_rows(CASES, link_col=True)
@@ -652,7 +714,7 @@ class Diff(unittest.TestCase):
         remember(home, s1)
         self.assertEqual(
             snap(case_session(self, cases_rows(CASES[:2]), home=home)[0])["diff"]["cases"]["removed"],
-            [{"id": "case/3", "label": "case 3 每款遊戲下一注"}],
+            [{"id": "case/3", "label": "case 3 開遊戲並下注／下注／每款遊戲：每款遊戲下一注"}],
         )  # never confirmed
         d = snap(case_session(self, cases_rows(CASES + [self.MORE]), home=home)[0])["diff"]["cases"]
         self.assertEqual((d["added"], d["removed"]), (["case/4"], []))  # still compared with s1

@@ -20,6 +20,7 @@ HEADER_LABELS = {"測試站點": "site", "測試時間": "date", "測試遊戲�
 VERDICT_LABELS = {"pass": "通過", "fail": "未通過", "no_feature": "無此功能", "cannot_test": "無法測試"}
 STAT_LABELS = ("已測試", *VERDICT_LABELS.values())
 FIRST_RESULT_COLUMN = 3  # A 欄是項目名稱，B 欄是說明，C 欄起是各遊戲商的結果
+PLATFORMS = ("PC", "MOBILE")  # 結果欄的「測試平台」只會是這兩種
 
 CASE_COLUMNS = {"項次": "no", "主測試項目": "main", "次項目": "sub", "子項目": "detail", "測試內容": "action", "預期結果": "expected",
                 "備註": "note", "對應全檢表": "link"}
@@ -140,14 +141,14 @@ def _find_stats(sheet):
 def _result_columns(sheet, header):
     """每一個結果欄是哪個站點、遊戲商、平台。
 
-    合併的表頭在 csv 裡只有第一格有字，所以空白的站點、時間、遊戲商沿用左邊那一欄；
-    但遊戲商與平台原本都空白的，不是結果欄。
+    合併的表頭在 csv 裡只有第一格有字，所以空白的站點、時間、遊戲商沿用左邊那一欄。
+    平台不認得的不是結果欄：整欄寫備註、標題合併在四列表頭上的，每一格表頭都有字。
     """
     columns, left = [], {"site": "", "date": "", "provider": ""}
     for col in range(FIRST_RESULT_COLUMN, sheet.width + 1):
         own = {key: sheet.text(i, col) for key, i in header.items()}
         left = {key: own[key] or value for key, value in left.items()}
-        if own["provider"] or own["platform"]:
+        if own["platform"].upper() in PLATFORMS:
             columns.append({"col": col, **left, "platform": own["platform"]})
     return columns
 
@@ -158,7 +159,15 @@ def _refuse_columns_without_header(sheet, columns, item_rows):
     for col in sorted(set(range(FIRST_RESULT_COLUMN, sheet.width + 1)) - {column["col"] for column in columns}):
         cell = next((common.a1(sheet.nums[i], col) for i in item_rows if sheet.text(i, col) not in ("", sheet.text(i, 1))), None)
         if cell:
-            problems.append(f"{cell} 有字，但這一欄的表頭沒有遊戲商也沒有平台；是說明就移到 B 欄，是測試結果就補上表頭，都不是就刪掉這一欄")
+            problems.append(f"{cell} 有字，但這一欄的「測試平台」不是 {' 或 '.join(PLATFORMS)}；是說明就移到 B 欄，是測試結果就補上遊戲商與平台，都不是就刪掉這一欄")
+    if problems:
+        raise Unreadable(*problems)
+
+
+def _refuse_text_beside_titles(sheet, title_rows):
+    """區段標題旁邊的字（例如整區都用直版測）不屬於任何一項，不會進清單，所以停下。"""
+    problems = [f"{common.a1(sheet.nums[i], col)} 有字，但這一列是「{sheet.text(i, 1)}」的標題，不會讀進清單；寫到各項目的說明，用不到就刪掉"
+                for i in title_rows for col in sheet.filled(i) if sheet.text(i, col) != sheet.text(i, 1)]
     if problems:
         raise Unreadable(*problems)
 
@@ -195,6 +204,7 @@ def _read_checklist(sheet, type_name):
     items, repeated_items = _section_items(sheet, tests_at + 1, stats_at, type_name, TESTS)
     if not items:  # 空的清單會被算成全部測完，所以一定要停下
         raise Unreadable("沒有任何項目" + sheet.hidden_note())
+    _refuse_text_beside_titles(sheet, (prechecks_at, tests_at))
     columns = _result_columns(sheet, header)
     _refuse_columns_without_header(sheet, columns, [*range(prechecks_at + 1, tests_at), *range(tests_at + 1, stats_at)])
     return {
@@ -318,43 +328,52 @@ def _group_title(sheet, i, columns):
 
 
 def _numbered_rows(sheet, columns):
-    """每一項 case 的（第幾列, 項次, 路徑）。路徑是主測試項目、次項目、子項目，前面兩個空白時沿用上面那一列。
+    """（每一項 case 的 [第幾列, 項次, 路徑], 群組標題）。路徑是主測試項目、次項目、子項目，前面兩個空白時沿用上面那一列。
 
     群組標題常常是整組的條件（例如維護中），所以加在下面每一項的路徑前面，到下一個標題為止；
     沒有寫主測試項目的，標題就是它的主測試項目。
     除了空白列與群組標題，每一列都要有項次：不管是哪一欄有字，都不能當成沒有這一列。
-    寫在一格裡的 case 看起來跟標題一樣，所以下面沒有 case 的標題、數字開頭的標題都停下。
+    寫在一格裡的 case 看起來跟標題一樣，所以下面沒有 case 的標題、數字開頭的標題都停下，
+    其他的標題連同下面的項次（cases）都回傳，列在確認畫面。跟上面的主測試項目一樣的，是合併的儲存格
+    多蓋住的空白列，不算標題（cases 是空的）；csv 裡合併的只有第一格有字，不會有這種列。
     """
-    found, problems = [], []
-    group = main = sub = ""
-    unused = None  # 下面還沒有 case 的標題在第幾列
+    found, titles, problems = [], [], []
+    group = {"title": "", "cases": []}  # 現在的群組標題；第一個標題之前是空的
+    main = sub = ""
+    unused = False  # 現在的標題下面還沒有任何一列
+    inherits = False  # 現在的標題下面，已經有哪一項寫了主測試項目、次項目或子項目
 
     def refuse_unused():
-        if unused is not None:
-            problems.append(f"第 {sheet.nums[unused]} 列：只有「{group}」，下面沒有 case；是一項 case 就補上項次與其他欄，不是就刪掉這一列")
+        if unused:
+            problems.append(f"第 {group['row']} 列：只有「{group['title']}」，下面沒有 case；是一項 case 就補上項次與其他欄，不是就刪掉這一列")
 
     for i in range(1, len(sheet.rows)):
         cells = {key: sheet.text(i, columns[key]) for key in CASE_TEXT_COLUMNS}
         title = _group_title(sheet, i, columns)
         if title and title[0].isdigit():
             problems.append(f"第 {sheet.nums[i]} 列：「{title}」開頭是數字；是一項 case 就把項次與內容分開填，是標題就去掉前面的數字")
-            unused = None
+            unused = False
             continue
         if title:
+            titles.append({"row": sheet.nums[i], "title": title, "cases": []})
+            if title == main and not sheet.from_csv:
+                continue
             refuse_unused()
-            group = main = title
-            sub, unused = "", i
+            group, main, sub, unused, inherits = titles[-1], title, "", True, False
             continue
         if not sheet.is_blank(i):
-            unused = None
+            unused = False
         same_group = not cells["main"] or cells["main"] == main
         main, sub = cells["main"] or main, cells["sub"] or (sub if same_group else "")
         number = _number(cells["no"])
         if number is not None:
-            found.append((i, number, [*([group] if group not in ("", main) else []), main, sub, cells["detail"]]))
+            found.append((i, number, [*([group["title"]] if group["title"] not in ("", main) else []), main, sub, cells["detail"]]))
+            group["cases"].append(number)
             blank = [words for key, words in (("action", "測試內容"), ("expected", "預期結果")) if not cells[key]]
-            if sheet.from_csv and not (cells["main"] or cells["sub"] or cells["detail"]):
+            named = bool(cells["main"] or cells["sub"] or cells["detail"])
+            if sheet.from_csv and inherits and not named:
                 blank.append("主測試項目、次項目、子項目都")
+            inherits = inherits or named
             problems += [f"第 {sheet.nums[i]} 列：{words}空白{sheet.merged_note()}" for words in blank]
         elif cells["no"]:
             problems.append(f"第 {sheet.nums[i]} 列：項次不是數字：{cells['no']}")
@@ -369,7 +388,7 @@ def _numbered_rows(sheet, columns):
         problems.append("沒有任何一項 case" + sheet.hidden_note())
     if problems:
         raise Unreadable(*problems)
-    return found
+    return found, titles
 
 
 def _read_cases(sheet, names):
@@ -383,7 +402,8 @@ def _read_cases(sheet, names):
         return text
 
     items, rows, values_seen = [], {}, []
-    for i, number, path in _numbered_rows(sheet, columns):
+    numbered, titles = _numbered_rows(sheet, columns)
+    for i, number, path in numbered:
         path = [without_name(text) for text in path]
         action, expected = (without_name(sheet.lines(i, columns[key])) for key in ("action", "expected"))
         links = (norm(link) for link in re.split(r"[、\n]", sheet.raw(i, columns["link"])))
@@ -404,6 +424,7 @@ def _read_cases(sheet, names):
         "values_seen": list(dict.fromkeys(value for value in values_seen if value)),
         "replaced": replaced,
         "rows": rows,
+        "group_titles": [{**title, "title": canonicalise(title["title"], names)[0]} for title in titles],
         "items": items,
     }
 

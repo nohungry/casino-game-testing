@@ -326,7 +326,10 @@ def times_not_opened(verdicts, ruled):
 
 
 def launch_failures(session, provider, game):
-    """「開啟遊戲」的項目在這款遊戲打不開幾次；有好幾個這種項目時取最多的，不加在一起。打得開、或這種項目都指定不測時丟 Refused。"""
+    """「開啟遊戲」的項目在這款遊戲打不開幾次；有好幾個這種項目時取最多的，不加在一起。打得開、或這種項目都指定不測時丟 Refused。
+
+    打得開的那一次，截圖後來被改過或不見了也算：不能因為少了截圖，就變成打不開。
+    """
     launch = [entry["id"] for entry in session.entries.values() if entry["is_launch"]]
     used = [item_id for item_id in launch if not session.targets(provider).skip_of(item_id)]
     if launch and not used:
@@ -334,7 +337,8 @@ def launch_failures(session, provider, game):
     checked = checks_validate.validate(session.folder)
     times = [0]
     for item_id in used:
-        verdicts = [row["verdict"] for row in checked["rows"] if row["valid"] and row["key"] == [item_id, provider, game, None]]
+        verdicts = [row["verdict"] for row in checked["rows"] if row["key"] == [item_id, provider, game, None]
+                    and (row["valid"] or row["evaluated"] and row["verdict"] == "pass")]
         ruled = [ruling["verdict"] for ruling in checked["rulings"] if (ruling["item_id"], ruling["provider"]) == (item_id, provider)
                  and ruling["target"] in ({"game": game, "entrance": None}, NO_TARGET)]
         times.append(times_not_opened(verdicts, ruled[-1] if ruled else None))

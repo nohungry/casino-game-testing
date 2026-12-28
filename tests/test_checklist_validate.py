@@ -96,6 +96,46 @@ class Validate(unittest.TestCase):
         self.assertEqual(run("checks_append.py", "skip", "--session", self.s, "--item", "電子/測試內容/廠商名稱#1", stdin="這次不用測").returncode, 0)
         self.assertEqual(found()[:2], (0, []))
 
+    def test_what_settles_a_rejected_row(self):
+        """重測還是不算數、裁決在它之前、裁決的是別的遊戲，都還是要重測。"""
+        image = "電子/測試內容/遊戲入口圖#1"
+        opened = lambda: self.result()[1]["open"]
+
+        def rule(item, *args):
+            r = call("checks_append.py", "ruling", "--session", self.s, "--item", item, "--provider", "甲", "--verdict", "pass", *args, stdin="算通過", home=self.home)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+        for _ in range(2):
+            add_row(self, self.s, "case/1", evidence=[])
+        self.assertEqual(opened(), [1, 2])
+        add_row(self, self.s, "case/1")
+        self.assertEqual(opened(), [])
+        rule("case/1")
+        add_row(self, self.s, "case/1", evidence=[])
+        self.assertEqual(opened(), [5])  # 裁決在這一筆之前
+        rule("case/1")
+        self.assertEqual(opened(), [])
+        for game in ("G1", "G2"):
+            add_row(self, self.s, image, target={"game": game, "entrance": None})
+        os.remove(os.path.join(self.s, jsonl(self.s, "checks.jsonl")[6]["evidence"][0]["path"]))
+        self.assertEqual(opened(), [7])
+        rule(image, "--game", "G2")
+        self.assertEqual(opened(), [7])
+        rule(image, "--game", "G1")
+        self.assertEqual(opened(), [])
+
+    def test_a_whole_item_ruling_settles_its_rejected_rows(self):
+        add_row(self, self.s, "遊戲入口圖#1")
+        add_row(self, self.s, "遊戲入口圖#1", evidence=[])
+        self.assertEqual(self.result()[1]["open"], [2])
+        args = ("--item", "電子/測試內容/遊戲入口圖#1", "--provider", "甲", "--verdict", "pass")
+        self.assertEqual(call("checks_append.py", "ruling", "--session", self.s, *args, stdin="算通過", home=self.home).returncode, 0)
+        self.assertEqual(self.result()[1]["open"], [])
+
+    def test_the_result_names_the_log_it_was_made_from(self):
+        add_row(self, self.s, "case/1")
+        self.assertEqual(self.result()[1]["checks_sha256"], hashlib.sha256(read_bytes(os.path.join(self.s, "checks.jsonl"))).hexdigest())
+
     def test_the_same_picture_in_two_observations_is_flagged(self):
         """重測後畫面一樣，截圖內容也可能完全相同：仍然算數，但要讓測試人員知道。"""
         same = lambda: [evidence(self.s, content=PNG + b"broken image")]
@@ -137,6 +177,7 @@ class Validate(unittest.TestCase):
 
     def test_late_write_is_flagged(self):
         self.assertEqual(self.one("case/1", evidence=[evidence(self.s, age=45 * 60)])[1]["flags"], ["late_write"])
+        self.assertEqual(self.result()[1]["counts"]["late"], 1)
         self.assertEqual(self.one("廠商名稱#1")[1]["flags"], [])
 
     def test_truncated_last_line_is_reported(self):

@@ -31,7 +31,7 @@ TYPES = ("電子", "真人", "小遊戲", "捕魚", "體育", "彩票")
 PLACEHOLDER = "{遊戲商}"  # 項目與測法的文字裡，用它代表這次測的遊戲商
 
 # 看不見的字元：零寬空格與連接字元、斷字符號、文字方向的控制字元
-ZERO_WIDTH = re.compile("[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]")
+ZERO_WIDTH = re.compile("[\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufeff\uffa0]")
 NOT_FOR_FILE_NAMES = re.compile(r'[/\\:*?"<>|\x00-\x1f\x7f-\x9f]')
 
 
@@ -52,8 +52,8 @@ def read_words():
     不放在命令列參數裡：雙引號裡的 $ 與反引號會先被 shell 換掉，甚至當成指令執行。
     """
     words = "" if sys.stdin.isatty() else sys.stdin.read().removesuffix("\n")
-    if not norm(words):
-        raise Refused("沒有收到測試人員的原話：要照抄，用加引號的 here-document 從標準輸入送進來，不能是空白")
+    if not is_said(words):
+        raise Refused("沒有收到測試人員的原話：要照抄，用加引號的 here-document 從標準輸入送進來，至少要有一個字")
     return words
 
 
@@ -104,6 +104,11 @@ def sha256_file(path):
 def norm(s):
     """比對用的文字：去掉看不見的字元與頭尾空白，中間連續的空白（含換行）變成一個空格；None 是空字串。"""
     return " ".join(ZERO_WIDTH.sub("", s or "").split())
+
+
+def is_said(value):
+    """有寫字：至少一個看得見的文字或數字。不是文字、空白、只有標點的都不算。"""
+    return isinstance(value, str) and any(char.isalnum() for char in norm(value))
 
 
 def fill_name(text, provider):

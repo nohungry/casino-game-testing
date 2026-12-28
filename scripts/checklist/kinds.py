@@ -5,7 +5,7 @@
 judge() 是唯一決定一筆結果列值多少的地方。能由程式算的種類（judge 是 program），結果由程式算，AI 填的不算數。
 欄位與代碼的說明寫在 docs/checklist-run.md；那份文件裡的種類表要跟 KINDS 相同（測試會核對）。
 """
-from common import fill_name, norm
+from common import fill_name, is_said, norm
 
 STAGE_AVAILABLE = 1  # 做到第幾段；更後面的種類與能力一律還不能用
 
@@ -63,11 +63,6 @@ PROBLEM_LABELS = {
 
 class NotCounted(Exception):
     """這筆結果列不算數；參數是 PROBLEM_LABELS 的代碼。"""
-
-
-def is_said(value):
-    """有寫字：至少一個文字或數字。不是文字、空白、只有標點的都不算。"""
-    return isinstance(value, str) and any(char.isalnum() for char in value)
 
 
 def allowed_answers(precheck_item):

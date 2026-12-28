@@ -63,6 +63,8 @@ class Screen(unittest.TestCase):
             "隱藏的列（不算項目）：電子 第 9、10 列",
             "甲：讀表單分頁「測試案例」，還留著公版的名稱「樣板商」3 處，已當成「甲」",
         )
+        named = {**own, "case_rows": cases_rows([("入口", "", "", "看甲的入口", "有入口")])}  # 表單裡直接寫這間遊戲商的名稱
+        self.assertIn("　甲：讀表單分頁「測試案例」\n", self.screen(named))
         other = {**own, "case_rows": cases_rows([("入口", "", "", "看 丁 的入口", "有 樣板 商 入口")])}
         self.has(self.screen(other), "裡面沒有「甲」也沒有「樣板商」，請確認不是別間的", "還有 1 處寫法不同、沒有換：case 1「")
 
@@ -112,16 +114,16 @@ class Screen(unittest.TestCase):
         """對應錯了，那個項目等於沒測，所以要讓測試人員看到。"""
         text = self.screen(dict(providers=[("甲", "電子"), ("丙", "捕魚")]))
         part = text.split("由 test case 判定、不另外測的全檢表項目（請核對）：\n")[1].split("不是每款遊戲都測的")[0]
-        self.assertEqual(part, "  - 電子 廠商入口圖：case 1 看甲的遊戲商入口\n")
+        self.assertEqual(part, "  - 電子 廠商入口圖：case 1 遊戲入口／遊戲商入口／電腦版：看甲的遊戲商入口\n")
         alone = edit("廠商入口圖#1", own_test=True, derive_from=[], method={"source": "supplement", "text": "看入口圖"})
         self.assertNotIn("由 test case 判定", self.screen(entries=alone))
 
     def test_cases_tested_only_once_are_listed(self):
         """範圍是 AI 寫的；每款遊戲都要測的 case 寫成只測一次，要讓測試人員看得出來。"""
         head = "不是每款遊戲都測的 test case（請核對）：\n"
-        self.assertEqual(self.screen().split(head)[1].split("新項目與補測")[0], "  - case 1 看甲的遊戲商入口（整間一次）\n")
+        self.assertEqual(self.screen().split(head)[1].split("新項目與補測")[0], "  - case 1 遊戲入口／遊戲商入口／電腦版：看甲的遊戲商入口（整間一次）\n")
         text = self.screen(entries=edit("case/2", scope="entrance"))
-        self.assertIn("  - case 2 看 甲 底下每款遊戲（每個入口）\n", text.split(head)[1])
+        self.assertIn("  - case 2 遊戲入口／遊戲列表／圖與名稱：看 甲 底下每款遊戲（每個入口）\n", text.split(head)[1])
         self.assertNotIn(head, self.screen(entries=edit("case/1", scope="game")))
 
     def test_how_every_case_is_tested_is_listed(self):
@@ -129,15 +131,25 @@ class Screen(unittest.TestCase):
         head, bets = "其他 test case 怎麼測（請核對）：\n", "提到下注，但這一版只看畫面的項目（請核對）：\n"
         text = self.screen()
         listed = text.split(head)[1].splitlines()[:2]
-        self.assertEqual([line.split("：")[0] for line in listed], ["  - case 1 看甲的遊戲商入口（整間一次）", "  - case 2 看 甲 底下每款遊戲（每款遊戲）"])
+        self.assertEqual([line.split("）：")[0] + "）" for line in listed], ["  - case 1 遊戲入口／遊戲商入口／電腦版：看甲的遊戲商入口（整間一次）", "  - case 2 遊戲入口／遊戲列表／圖與名稱：看 甲 底下每款遊戲（每款遊戲）"])
         self.assertNotIn(bets, text)
         looks = edit("case/3", will_test=True, skip_reason=None, kind="visual", needs=["look"], scope="game", motion=True,
                      method={"source": "case", "text": "看下注按鈕"}, expect="有按鈕", fail_when="沒有按鈕")
         text = self.screen(dict(case_rows=cases_rows([*CASES[:2], (*CASES[2][:4], "轉輪轉動後停止")])), entries=looks)
-        self.assertIn("  - case 3 每款遊戲下一注（每款遊戲、看動畫）：看下注按鈕；未通過：沒有按鈕\n", text.split(head)[1])
-        self.assertEqual(text.split(bets)[1].splitlines()[0], "  - case 3 每款遊戲下一注")
+        self.assertIn("  - case 3 開遊戲並下注／下注／每款遊戲：每款遊戲下一注（每款遊戲、看動畫）：看下注按鈕；未通過：沒有按鈕\n", text.split(head)[1])
+        self.assertEqual(text.split(bets)[1].splitlines()[0], "  - case 3 開遊戲並下注／下注／每款遊戲：每款遊戲下一注")
         changed = edit("case/2", method={"source": "supplement", "text": "看圖片"})
-        self.assertEqual(self.screen(entries=changed).count("case 2 看 甲 底下每款遊戲"), 1)  # 列在新項目與補測，不再列一次
+        self.assertEqual(self.screen(entries=changed).count("case 2 遊戲入口／遊戲列表／圖與名稱：看 甲 底下每款遊戲"), 1)  # 列在新項目與補測，不再列一次
+
+    def test_rows_taken_as_titles_are_listed(self):
+        """漏了項次的 case 會被當成群組標題；確認畫面要看得到，不然這一項就不見了。"""
+        base, rest = cases_rows(CASES), [""] * 6
+        rows = [*base[:2], ["", "看樣板商有沒有搜尋", *rest], base[2], ["", "遊戲入口", *rest], ["", "只有一項", *rest], base[3]]
+        words = "　甲：沒有項次、當成群組標題的列（是一項 case 就在表單補上項次）："
+        self.has(self.screen(dict(case_rows=rows)), f"{words}第 3 列「看甲有沒有搜尋」（case 2）、第 5 列「遊戲入口」（跟上面的主測試項目相同，當成空白列）、第 6 列「只有一項」（case 3）\n",
+                 "  - case 2 看甲有沒有搜尋／遊戲入口／遊戲列表／圖與名稱：看 甲 底下每款遊戲")
+        self.has(self.screen(dict(case_rows=[base[0], ["", "維護中", *rest], *base[1:]])), "第 2 列「維護中」（case 1～3）")
+        self.assertNotIn("群組標題", self.screen())
 
     def test_names_follow_the_provider_of_each_entry(self):
         self.has(
@@ -164,7 +176,7 @@ class Screen(unittest.TestCase):
         s, home = std_session(self, case_rows=cases_rows([*CASES, ("客服", "", "", "看樣板商的客服", "看得到")]))
         mk_plan(s)
         approve(self, s, home)
-        self.has(self.screen(dict(home=home)), "這次清單少了：case 4 看甲的客服")
+        self.has(self.screen(dict(home=home)), "這次清單少了：case 4 客服：看甲的客服")
 
     def test_differences_are_worked_out_again_for_the_screen(self):
         same = {"first_use": False, "added": [], "removed": [], "changed": []}
@@ -240,6 +252,7 @@ class Approval(unittest.TestCase):
             ("host_of_another_site", other, "可以", "主機名", {}, None),
             ("empty_quote", self.H, "", "原話", {}, None),
             ("quote_of_an_invisible_character", self.H, "\u200b", "原話", {}, None),
+            ("quote_without_a_word", self.H, "…", "原話", {}, None),
             ("invalid_plan", self.H, "可以", "平台只能是 PC", {"platform": "MOBILE"}, None),
             ("damaged_list_file", self.H, "可以", "lists-seen.json", {}, damage),
         ):

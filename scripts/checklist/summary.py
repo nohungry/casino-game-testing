@@ -28,8 +28,7 @@ from audit import CANNOT_JUDGE
 from plan_validate import names_with_role
 from targets import WHOLE_PROVIDER, ProviderTargets
 
-SETTLED_WITHOUT_RESULT = ("no_feature", "cannot_test")
-NO_RESULT = (*SETTLED_WITHOUT_RESULT, *status.OPEN)  # 一款遊戲是這幾種時，等於沒有測到結果
+NO_RESULT = ("no_feature", "cannot_test", *status.OPEN)  # 一款遊戲是這幾種時，等於沒有測到結果
 
 # 換行、定位、控制字元與連續的空白，合成一個空格；全形空格是報告自己用的分隔，留著
 GAPS = re.compile(r"(?:[^\S\u3000]|[\x00-\x1f\x7f-\x9f])+")
@@ -252,6 +251,8 @@ class Report:
                     by_reason.setdefault(target["reason"], []).extend([] if name == WHOLE_PROVIDER else [name])
             found = [reason_text(code) + in_brackets(names) for code, names in (by_reason or {item["reason"]: []}).items()]
             lines.append(bullet(f"{self.label(item_id)}：{'；'.join(found)}{self.counted_as(item, 'not_tested')}"))
+            if item_id in self.entries and not self.entries[item_id]["will_test"]:  # 測過以後計畫才改成不測
+                lines += self.failures_on(item_id, None, self.rows_of(item_id), "之前看到的未通過")
         return lines
 
     def waiting_for_review(self):
@@ -280,15 +281,18 @@ class Report:
             return []
         return self.failures_on(item_id, name, [row for row in self.rows_of(item_id) if row["seq"] < ruling["seq"]])
 
-    def failures_on(self, item_id, name, rows):
-        """rows 裡看到的未通過，每款遊戲（或入口）列最新的一筆；name 是只看哪一款，None 是整項。不影響結果的遊戲列在另外的章節。"""
-        newest = {}
+    def failures_on(self, item_id, name, rows, words="決定之前看到的未通過"):
+        """rows 裡看到的未通過，每款遊戲（或入口）列最新的一筆；name 是只看哪一款，None 是整項。
+
+        不影響結果的遊戲列在另外的章節；計畫改成不測的項目已經沒有對象，看到過的都列在這裡。
+        """
+        newest, targets = {}, self.items[item_id]["targets"]
         for row in rows:
             seen_on = target_name(row["record"]["target"])
-            counted = seen_on == name if name else (seen_on or WHOLE_PROVIDER) in self.items[item_id]["targets"]
+            counted = seen_on == name if name else not targets or (seen_on or WHOLE_PROVIDER) in targets
             if row["valid"] and row["verdict"] == "fail" and counted:
                 newest[seen_on] = row
-        return [bullet(f"決定之前看到的未通過：{f'{seen_on}：' if seen_on else ''}{row_text(row)}", 1) for seen_on, row in newest.items()]
+        return [bullet(f"{words}：{f'{seen_on}：' if seen_on else ''}{row_text(row)}", 1) for seen_on, row in newest.items()]
 
     def ruling_text(self, ruling):
         name = target_name(ruling["target"])
@@ -307,7 +311,7 @@ class Report:
         if self.targets.skip_of(item_id):
             return []
         if self.skip_quote(item_id):
-            return [bullet(f"{self.label(item_id)}：計畫確認時「{self.skip_quote(item_id)}」")]
+            return [bullet(f"{self.label(item_id)}：計畫確認時「{self.skip_quote(item_id)}」"), *self.failures_on(item_id, None, self.rows_of(item_id))]
         cases = {case: self.skip_quote(case) for case in self.answered_by(item_id) if case in self.items}
         return [bullet(f"{self.label(item_id)}：跟著 {self.label(case)} 不測「{quote}」") for case, quote in cases.items() if quote]
 
@@ -499,7 +503,8 @@ class Report:
         ]
         if not self.found["cases"]:
             lines.append("沒有 test case，只測了全檢表")
-        more = (self.left_out_of_the_lists, self.entrances_not_looked_at, self.games_without_result, self.one_sided_signals, self.same_failure_everywhere)
+        more = (self.left_out_of_the_lists, self.entrances_not_looked_at, self.replaced_games_that_open, self.games_without_result,
+                self.one_sided_signals, self.same_failure_everywhere)
         return [bullet(line) for line in [*lines, *(line for find in more for line in find())]]
 
     def left_out_of_the_lists(self):
@@ -520,6 +525,17 @@ class Report:
                 lines.append(f"其他入口 {entrance['id']}（{entrance['state']}）沒有看" + (f"的項目：{self.labels(missing)}" if seen else ""))
         return lines
 
+    def replaced_games_that_open(self):
+        """換成替補以後，複查或測試人員又確認打得開的遊戲：其他項目已經改測替補，沒有測它。"""
+        found = []
+        for change in self.targets.substitutes:
+            game = change["from"]
+            launches = [self.items[item_id] for item_id, entry in self.entries.items() if entry["is_launch"] and game in self.items[item_id]["targets"]]
+            opens = [item["targets"][game]["state"] == "pass" or (item["state"], item["reason"]) == ("pass", "ruled") for item in launches]
+            if opens and all(opens):
+                found.append(f"「{game}」後來確認打得開，但已經換成「{change['to']}」，其他項目沒有測「{game}」")
+        return found
+
     def games_line(self):
         sampled = self.found["sampled"]
         if self.info["mode"] == "new_provider":
@@ -538,7 +554,7 @@ class Report:
             if item["state"] == "excluded" or (item["state"] == "pending_human" and item["reason"] in self.WHOLE_ITEM):
                 continue
             state, open_now = self.state_labels[item["state"]], item["state"] in status.OPEN
-            others = [other for other in (SETTLED_WITHOUT_RESULT if open_now else NO_RESULT) if other != item["state"]]
+            others = [other for other in NO_RESULT if other != item["state"]]
             games = [f"{name}：{self.state_labels[item['targets'][name]['state']]}" for name in self.targets_in(item, *others) if name not in item["unfinished"]]
             if games:
                 found.append(f"{state}{'，另' if open_now else '但'}有遊戲沒有結果：{self.label(item_id)}{in_brackets(games)}")

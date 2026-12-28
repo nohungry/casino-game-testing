@@ -180,9 +180,9 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(states, {"not_tested"})
         self.assertEqual((set(third["counts"]["checklist"]), third["counts"]["cases"]), ({"not_tested"}, {}))
 
-        self.assertIn("case 1 看甲的遊戲商入口", self.report("甲"))
+        self.assertIn("case 1 遊戲入口／遊戲商入口／電腦版：看甲的遊戲商入口", self.report("甲"))
         self.assertIn("廠商入口圖", self.report("甲"))
-        self.assertIn("case 1 看乙的遊戲商入口", self.report("乙"))
+        self.assertIn("case 1 遊戲入口／遊戲商入口／電腦版：看乙的遊戲商入口", self.report("乙"))
         for name in self.PROVIDERS:
             for text in ("樣板商", "{遊戲商}"):
                 self.assertNotIn(text, self.report(name))
