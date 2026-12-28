@@ -10,6 +10,7 @@
 import atexit
 import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -24,8 +25,9 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), 
 CK = os.path.join(ROOT, "scripts", "checklist")
 sys.path.insert(0, CK)
 
-os.environ["CHECKLIST_HOME"] = tempfile.mkdtemp(prefix="checklist-home-")
-atexit.register(shutil.rmtree, os.environ["CHECKLIST_HOME"], True)
+SAMPLES_HOME = tempfile.mkdtemp(prefix="checklist-home-")
+os.environ["CHECKLIST_HOME"] = SAMPLES_HOME
+atexit.register(shutil.rmtree, SAMPLES_HOME, True)
 
 GOOD_ENV = (
     "SITE_LABEL=示範站\n"
@@ -47,7 +49,7 @@ def run(script, *args, stdin=None, env=None):
 
     執行時關掉 Python 的 UTF-8 模式：在 Windows 上，漏寫 encoding 的 open 會讓測試失敗。
     """
-    child_env = {**os.environ, "PYTHONUTF8": "0", **(env or {})}
+    child_env = {"CHECKLIST_HOME": SAMPLES_HOME, **os.environ, "PYTHONUTF8": "0", **(env or {})}
     child_env.pop("PYTHONIOENCODING", None)
     p = subprocess.run([sys.executable, os.path.join(CK, script), *args], cwd=ROOT, env=child_env,
                        input=(stdin or "").encode("utf-8"), capture_output=True)
@@ -124,3 +126,45 @@ def env_home(home):
         yield
     finally:
         os.environ["CHECKLIST_HOME"] = old
+
+
+def reader_hash():
+    """讀取腳本兩個標記行之間的文字的雜湊。這裡另外算，不用 sheet_capture.py 的結果，程式算錯時測試才會失敗。"""
+    with open(os.path.join(CK, "sheet_reader.js"), encoding="utf-8") as f:
+        return sha256(f.read().split("// BEGIN reader\n")[1].split("\n// END reader\n")[0])
+
+
+def _payload(obj):
+    """讀取腳本輸出的寫法：沒有多餘空白的 JSON，鍵照順序。"""
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
+def sheet_payload(rows, nums=None, book_id="BOOKPROV0001", gid="1", complete=True):
+    """讀取腳本讀一個分頁的輸出。nums 是各列在試算表上的列號，沒給就是從 1 起連續。"""
+    nums = list(range(1, len(rows) + 1)) if nums is None else nums
+    return _payload({"kind": "sheet", "book_id": book_id, "gid": gid, "complete": complete, "rows": rows, "nums": nums})
+
+
+def index_payload(title, tabs, book_id="BOOKPROV0001", complete=True):
+    """讀取腳本讀分頁清單的輸出。tabs 是 [{"name", "gid"}, …]。"""
+    return _payload({"kind": "index", "book_id": book_id, "complete": complete, "title": title, "tabs": tabs})
+
+
+def _put(tc, d, key, payload):
+    """把讀取腳本的輸出用 sheet_capture.py 存成擷取檔 d/key.json，回傳路徑。"""
+    source = os.path.join(temp_dir(tc), "payload.json")
+    with open(source, "w", encoding="utf-8", newline="") as f:
+        f.write(payload)
+    r = run("sheet_capture.py", "put", "--dir", d, "--name", key, "--file", source, "--sha256", sha256(payload), "--reader-sha256", reader_hash())
+    tc.assertEqual(r.returncode, 0, r.stderr)
+    return os.path.join(d, key + ".json")
+
+
+def put_capture(tc, d, key, rows, nums=None, book_id="BOOKPROV0001", gid="1"):
+    """一個分頁的擷取檔，回傳路徑。"""
+    return _put(tc, d, key, sheet_payload(rows, nums, book_id, gid))
+
+
+def put_index(tc, d, key, book_id, title, tabs):
+    """一本試算表分頁清單的擷取檔，回傳路徑。"""
+    return _put(tc, d, key, index_payload(title, tabs, book_id))
