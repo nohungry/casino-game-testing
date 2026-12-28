@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""common.py — 清單測試各程式共用的函式。不是命令列程式，由同一個資料夾的程式以 import common 使用。
+
+每支程式共同的規定：
+  - 最先呼叫 setup_io()；命令列參數用 ArgParser 讀。
+  - 標準輸出的最後一行是一個含有 ok 的 JSON 物件：成功用 emit()，不成功用 fail()。
+  - JSON 檔用 write_json_atomic() 整份寫入；逐行紀錄檔（jsonl）只用 append_jsonl() 往後加，不改寫舊的行。
+退出碼：0（EXIT_OK）成功；1（EXIT_FAIL）檢查沒過；2（EXIT_USAGE）輸入不對，沒有寫入任何東西。
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+
+EXIT_OK, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
+TYPES = ("電子", "真人", "小遊戲", "捕魚", "體育", "彩票")
+PLACEHOLDER = "{遊戲商}"  # 項目與測法的文字裡，用它代表這次測的遊戲商
+
+ZERO_WIDTH = re.compile("[\u200b-\u200d\ufeff]")
+NOT_FOR_FILE_NAMES = re.compile(r'[/\\:*?"<>|\x00-\x1f\x7f-\x9f]')
+
+
+def setup_io():
+    """標準輸入、輸出、錯誤都改用 UTF-8（Windows 預設不是）。"""
+    sys.stdin.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
+class ArgParser(argparse.ArgumentParser):
+    """命令列參數不對時，最後一行同樣輸出 {"ok": false, …}，退出碼 2（argparse 原本只印說明文字）。"""
+
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        self.exit(fail([f"命令列參數不對：{message}"]))
+
+
+def emit(obj):
+    """把結果印成一行 JSON。必須是程式在標準輸出印的最後一行。"""
+    print(canon(obj))
+
+
+def fail(problems, code=EXIT_USAGE):
+    """問題逐條印到標準錯誤，再輸出 {"ok": false, "problems": […]}；回傳退出碼。"""
+    for problem in problems:
+        print(f"錯誤：{problem}", file=sys.stderr)
+    emit({"ok": False, "problems": problems})
+    return code
+
+
+def canon(obj):
+    """固定寫法的 JSON 文字（沒有多餘空白，鍵照原本的順序），用來算雜湊。"""
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
+def canon_sorted(obj):
+    """同 canon，但鍵依名稱排序：內容相同、順序不同的物件得到相同的文字。"""
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+
+def sha256_text(s):
+    return hashlib.sha256(s.encode("utf-8")).hexdigest()
+
+
+def norm(s):
+    """比對用的文字：去掉看不見的零寬字元與頭尾空白，中間連續的空白（含換行）變成一個空格；None 是空字串。"""
+    return " ".join(ZERO_WIDTH.sub("", s or "").split())
+
+
+def fill_name(text, provider):
+    """把 {遊戲商} 換成遊戲商名稱；照字面換，名稱裡的符號沒有特別意思。"""
+    return text.replace(PLACEHOLDER, provider)
+
+
+def safe_name(s):
+    """可以當檔名的文字：Windows 不允許的字元與控制字元換成 _；空的是 _。"""
+    return NOT_FOR_FILE_NAMES.sub("_", s) or "_"
+
+
+def a1(row, col):
+    """試算表的儲存格位置；列與欄都從 1 起，a1(14, 3) 是 C14。"""
+    letters = ""
+    while col:
+        col, rest = divmod(col - 1, 26)
+        letters = chr(ord("A") + rest) + letters
+    return f"{letters}{row}"
+
+
+def now_ts():
+    """現在的本機時間，YYYY-MM-DD HH:MM:SS。"""
+    return time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def home_dir():
+    """這台電腦上每次測試共用的資料夾（只回傳位置，不建立）。在 repo 外面，清掉 reports/ 不會影響；可用環境變數 CHECKLIST_HOME 改位置。"""
+    return os.environ.get("CHECKLIST_HOME") or os.path.join(os.path.expanduser("~"), ".casino-game-testing")
+
+
+def read_json(path):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def write_json_atomic(path, obj):
+    """先寫到同一個資料夾的暫存檔再改名，中途失敗時原本的檔案不變。
+
+    資料夾不存在就建立：共用資料夾（home_dir）在第一次使用的電腦上還不存在。
+    """
+    folder = os.path.dirname(os.path.abspath(path))
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=folder)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(obj, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+
+
+def _has_unfinished_line(path):
+    """檔案有內容、而且最後一個位元組不是換行：上一次寫到一半就中斷。"""
+    try:
+        with open(path, "rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            if not size:
+                return False
+            f.seek(size - 1)
+            return f.read(1) != b"\n"
+    except FileNotFoundError:
+        return False
+
+
+def append_jsonl(path, obj):
+    """在紀錄檔最後加一行，寫進磁碟才返回。上一行沒寫完時先補換行，兩行才不會連在一起、一起讀不出來。"""
+    line = canon(obj) + "\n"
+    if _has_unfinished_line(path):
+        line = "\n" + line
+    with open(path, "a", encoding="utf-8", newline="\n") as f:
+        f.write(line)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def read_jsonl(path):
+    """讀逐行紀錄檔，回傳（各列, 讀不出來的行號）；行號從 1 起，空白行略過，檔案不存在是 ([], [])。
+
+    逐行解碼：中斷可能剛好停在一個中文字的中間，那一行讀不出來，其他行不受影響。
+    """
+    rows, bad_lines = [], []
+    try:
+        with open(path, "rb") as f:
+            for number, line in enumerate(f, 1):
+                if not line.strip():
+                    continue
+                try:
+                    rows.append(json.loads(line.decode("utf-8")))
+                except ValueError:
+                    bad_lines.append(number)
+    except FileNotFoundError:
+        pass
+    return rows, bad_lines
