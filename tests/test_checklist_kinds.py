@@ -1,0 +1,112 @@
+# -*- coding: utf-8 -*-
+"""kinds.py：每一種檢查什麼情況算通過、什麼情況不算有效的紀錄。每一種都要有應該通過與必須擋下的樣本。
+
+資料全部是編造的；程式一律用命令列執行，只有純函式直接呼叫。
+"""
+
+import os, sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from checklist_samples import *  # noqa: E402,F403
+import kinds  # noqa: E402
+
+
+def ev(n, t0=1_700_000_000):
+    return [{"path": f"evidence/{i}.png", "mtime_epoch": t0 + i} for i in range(n)]
+
+
+V = {"kind": "visual", "verdict": "pass", "observed": {"looked_at": "入口", "seen": "圖正常"}, "evidence": ev(1)}
+E = {"kind": "visual", "motion": False, "search_places": ["遊戲選單"], "allowed": ["是", "否"]}
+M, X, P = {**E, "motion": True}, {**E, "kind": "text_match"}, {**E, "kind": "precheck"}
+T = lambda a, b, v="pass": {
+    "kind": "text_match",
+    "verdict": v,
+    "evidence": ev(1),
+    "observed": {"a": {"where": "前台", "text": a}, "b": {"where": "後台", "text": b}},
+}
+SEARCHED = {"searched": [{"place": "遊戲選單", "evidence": 0}]}
+Q = lambda answer: {"kind": "precheck", "verdict": "answered", "observed": {"answer": answer}, "evidence": ev(1)}
+
+SAMPLES = {  # kind -> {"green": [(row, entry, verdict)], "red": [(row, entry, problem)]}
+    "visual": {
+        "green": [
+            (V, E, "pass"),
+            ({**V, "evidence": ev(3)}, M, "pass"),
+            ({**V, "verdict": "no_feature", "observed": SEARCHED}, M, "no_feature"),
+            ({**V, "verdict": "no_feature", "observed": {"searched": [{"place": " 遊戲\u200b選單 ", "evidence": 0}]}}, E, "no_feature"),
+            ({**V, "verdict": "cannot_test", "observed": {}, "reason_code": "environment_down"}, M, "cannot_test"),
+        ],
+        "red": [
+            ({**V, "evidence": []}, E, "evidence_missing"),
+            ({**V, "observed": {"looked_at": "入口", "seen": ""}}, E, "observed_missing"),
+            ({**V, "evidence": ev(2)}, M, "motion_needs_three"),
+            ({**V, "evidence": [ev(1)[0]] * 3}, M, "motion_needs_three"),
+            ({**V, "verdict": "no_feature", "observed": {**V["observed"], "searched": []}}, E, "search_incomplete"),
+            ({**V, "verdict": "cannot_test"}, E, "reason_missing"),
+            ({**V, "verdict": "no_feature", "observed": {"searched": [{"place": "遊戲選單", "evidence": 1}]}}, E, "search_incomplete"),
+            ({**V, "observed": {"looked_at": "", "seen": "圖正常"}}, E, "observed_missing"),
+        ],
+    },
+    "text_match": {
+        "green": [
+            (T("甲  遊戲 ", "甲\u200b 遊戲"), X, "pass"),
+            (T("甲", "乙", "fail"), X, "fail"),
+            ({**T("", ""), "verdict": "no_feature", "observed": SEARCHED}, X, "no_feature"),
+            ({**T("甲", ""), "verdict": "cannot_test", "reason_code": "environment_down"}, X, "cannot_test"),
+        ],
+        "red": [
+            (T("", ""), X, "empty_side"),
+            (T("甲", ""), X, "empty_side"),
+            ({**T("甲", "甲"), "evidence": []}, X, "evidence_missing"),
+            ({**T("甲", "甲"), "observed": {}}, X, "observed_missing"),
+            (T("甲", "乙", "pass"), X, "ai_verdict_differs"),
+            ({**T("", ""), "verdict": "no_feature", "observed": SEARCHED}, {**X, "search_places": ["遊戲選單", "設定頁"]}, "search_incomplete"),
+        ],
+    },
+    "precheck": {
+        "green": [(Q("是"), P, "answered")],
+        "red": [(Q("也許"), P, "answer_not_allowed"), ({**Q("是"), "evidence": []}, P, "evidence_missing")],
+    },
+}
+
+
+class Kinds(unittest.TestCase):
+    def test_every_available_kind_has_red_and_green_samples(self):
+        for k, d in kinds.KINDS.items():
+            if d["stage"] <= kinds.STAGE_AVAILABLE:
+                self.assertTrue(SAMPLES.get(k, {}).get("green") and SAMPLES[k]["red"], f"{k} 缺樣本")
+
+    def test_samples(self):
+        for k, d in SAMPLES.items():
+            for n, (row, entry, verdict) in enumerate(d["green"]):
+                with self.subTest(k, green=n):
+                    self.assertEqual(kinds.judge(row, entry), {"problems": [], "evaluated": True, "verdict": verdict})
+            for n, (row, entry, problem) in enumerate(d["red"]):
+                with self.subTest(k, red=n):
+                    j = kinds.judge(row, entry)
+                    self.assertIn(problem, j["problems"])
+                    self.assertEqual(j["evaluated"], problem == "ai_verdict_differs")
+
+    def test_text_mismatch_is_a_fail_not_an_invalid_row(self):
+        j = kinds.judge(T("甲", "乙", "pass"), X)
+        self.assertEqual((j["evaluated"], j["verdict"]), (True, "fail"))
+
+    def test_later_stage_kind_is_not_available(self):
+        self.assertEqual(kinds.judge({**V, "kind": "money"}, {**E, "kind": "money"})["problems"], ["kind_not_available"])
+
+    def test_every_problem_has_a_chinese_text(self):
+        used = {p for d in SAMPLES.values() for _, _, p in d["red"]} - {"ai_verdict_differs"}
+        self.assertEqual(set(kinds.PROBLEM_LABELS), used | {"kind_not_available", "evidence_changed", "entry_changed"})
+
+    def test_allowed_answers(self):
+        self.assertEqual(kinds.allowed_answers({"values_seen": ["否", "單一錢包"]}), ["是", "否", "單一錢包"])
+
+    def test_document_lists_every_kind(self):
+        table = read_text(os.path.join(ROOT, "docs", "checklist-run.md")).split("<!-- kinds:begin -->")[1].split("<!-- kinds:end -->")[0]
+        for k, d in kinds.KINDS.items():
+            self.assertIn(f"`{k}`", table)
+            self.assertIn(d["label"], table)
+
+
+if __name__ == "__main__":
+    unittest.main()

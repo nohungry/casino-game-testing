@@ -1,0 +1,149 @@
+# 按清單測試：檔案與欄位
+
+這份文件是清單測試（`/test-checklist`）各個檔案與欄位的唯一定義。流程見 `.claude/skills/test-checklist/SKILL.md`，設計與理由見 [`checklist-run-design.md`](checklist-run-design.md)，AI 可以做什麼見 `CLAUDE.md`。
+
+檔案都由 `scripts/checklist/` 的程式寫入，不要手動改：程式會重算雜湊，改過的檔案會被擋下。
+
+## 1. 測試階段資料夾
+
+一次測試一個資料夾 `reports/checklist-<年月日>-<時分>/`，不進版控。
+
+| 檔案 | 內容 |
+|---|---|
+| `session.json` | 建立時間、測試種類、這次的表單 |
+| `config.json` | 設定檔的有效值 |
+| `lists/raw/<名稱>.json` | 讀到的每一個分頁 |
+| `lists/tabs.json` | 表單有哪些分頁、哪些改讀公版、還缺哪些 |
+| `lists/test-list.json` | 這次要測的清單；之後的程式只認這一份 |
+| `plan.json` | 計畫：每一項怎麼測、不測的原因 |
+| `plan-approval.json` | 測試人員的確認紀錄；重新確認時，舊的移到 `plan-approval-history.jsonl` |
+| `plan-changes.jsonl` | 測試中決定少測的項目、換上的替補遊戲 |
+| `supplements.tsv` | AI 草擬的補測做法，方便貼回 test case 分頁 |
+| `checks.jsonl` | 每一次觀測的結果與測試人員的裁決 |
+| `checks-validated.json` | 每一筆結果算不算數 |
+| `audit/`、`audit.jsonl` | 複查包與複查結果 |
+| `evidence/` | 截圖等證據 |
+| `status.json` | 每一項的狀態、每間遊戲商的完成度 |
+| `summary-<遊戲商>.md` | 報告 |
+
+每次測試共用的檔案放在 `~/.casino-game-testing/`（可用環境變數 `CHECKLIST_HOME` 改位置），在 repo 外面，清掉 `reports/` 不會影響。
+
+| 檔案 | 內容 |
+|---|---|
+| `lists-seen.json` | 上次確認過的各份清單，用來列出這次增減了什麼 |
+| `plan-cache.json` | 確認過的測法 |
+| `decisions.json` | 測試人員決定過「這間遊戲商沒有這個功能」的項目 |
+
+## 2. 設定與清單檔的欄位
+
+### session.json
+
+| 欄位 | 說明 |
+|---|---|
+| `created_at` | 建立時間；比它早的檔案不能當證據 |
+| `mode` | `regression` 回歸測試、`new_provider` 新遊戲商 |
+| `book.id` | 測試人員提供的表單（試算表編號） |
+| `env_path` | 這次用的設定檔位置 |
+
+### config.json
+
+| 欄位 | 說明 |
+|---|---|
+| `site` | `label` 站點標籤、`front_host` 前台主機名、`admin_host` 後台主機名 |
+| `template_book.id` | 全檢表公版 |
+| `template_cases` | case 公版：`book_id`、`gid`、`types` 適用類型、`name` 公版裡寫的遊戲商名稱；沒有是 `null` |
+| `template_buglist` | Buglist 公版；沒有是 `null` |
+| `bug_image_folder`、`test_accounts` | 放截圖的雲端資料夾、可以改設定的測試帳號；沒有是 `null` |
+| `sha256` | 以上內容的雜湊 |
+
+### lists/raw/&lt;名稱&gt;.json
+
+| 欄位 | 說明 |
+|---|---|
+| `kind` | `sheet` 一個分頁、`index` 一本試算表的分頁清單 |
+| `book_id`、`gid` | 讀取腳本實際讀的試算表與分頁 |
+| `complete` | 網頁有沒有讀完整；不是 `true` 的不會存檔 |
+| `rows`、`nums` | 每一列的儲存格文字、每一列在試算表上的列號 |
+| `title`、`tabs` | 只有 `index`：試算表名稱、每個分頁的 `name` 與 `gid` |
+| `source` | `browser` 瀏覽器讀取、`csv` 測試人員下載、`manual` 人工輸入分頁清單 |
+| `hidden_rows`、`hidden_known` | 隱藏的列號；csv 看不出來，`hidden_known` 是 `false` |
+| `sha256` | 讀取腳本輸出內容的雜湊 |
+
+### lists/tabs.json
+
+| 欄位 | 說明 |
+|---|---|
+| `providers` | 這次的遊戲商：`name`、`type` |
+| `types.<類型>` | 全檢表用表單（`use` 是 `book`）還是公版（`template`），以及兩邊的分頁 |
+| `cases.<遊戲商>` | test case 用表單還是公版；沒有用到 test case 的遊戲商不在裡面 |
+| `unmatched_case_tabs` | 對不上這次任何遊戲商、沒有使用的 test case 分頁 |
+| `to_create` | 表單缺少的分頁 |
+| `to_capture`、`to_compare` | 要讀的分頁；`to_compare` 是用來跟表單比對差異的公版分頁 |
+
+### lists/test-list.json
+
+| 欄位 | 說明 |
+|---|---|
+| `checklists.<類型>` | 全檢表：`prechecks` 事前確認、`items` 測試項目、`columns` 各遊戲商的結果欄、`stats` 統計區各標籤的列號、`providers_without_column` 沒有欄位的遊戲商 |
+| `cases.items` | 各項 case：`path` 主測試項目／次項目／子項目、`action` 測試內容、`expected` 預期結果 |
+| `cases.sources.<遊戲商>` | 從哪裡讀的、換掉幾處名稱（`replaced`）、表單裡還留著幾處公版的名稱（`leftover_template_name`）、寫法不同沒有換的（`near_misses`）、各項的列號（`rows`） |
+| `diff` | 跟上次確認過的清單比：`first_use`，或 `added`、`removed`、`changed` |
+| `vs_template` | 表單的全檢表跟公版的差異 |
+| `sha256` | 清單內容的雜湊（不含 `built_at`、`diff`、`vs_template`） |
+
+- **識別碼**：`<類型>/<區段>/<名稱>#<第幾次出現>` 或 `case/<項次>`。同名的項目各有自己的識別碼。
+- **`{遊戲商}`**：文字裡的遊戲商名稱一律存成 `{遊戲商}`，顯示時才換成這次的遊戲商。同一項 case 換一間遊戲商測，雜湊不變，確認過的測法可以沿用。
+
+### lists-seen.json
+
+`lists.<清單名稱>`：`confirmed_at` 上次確認的時間、`items.<識別碼>` 的 `hash` 與 `label`。清單名稱是 `checklist/<類型>` 或 `cases`。
+
+## 3. 檢查種類
+
+「程式」判定的，結果由程式算，AI 填的不算數；「AI」判定的都要複查。第 1 段以後的種類還不能用。
+
+<!-- kinds:begin -->
+| 代碼 | 名稱 | 誰判定 | 第幾段開放 |
+|---|---|---|---|
+| `visual` | 目視 | AI | 1 |
+| `text_match` | 文字比對 | 程式 | 1 |
+| `precheck` | 事前確認 | AI | 1 |
+| `money` | 下注金額 | 程式 | 2 |
+| `wallet_carry` | 額度帶入帶出 | 程式 | 2 |
+| `record_match` | 紀錄比對 | 程式 | 2 |
+| `report_field` | 報表欄位 | 程式 | 2 |
+| `flow` | 流程行為 | 程式 | 2 |
+| `blocked` | 應被擋下 | 程式 | 3 |
+| `unaffected` | 不應受影響 | 程式 | 3 |
+| `report_total` | 報表合計 | 程式 | 4 |
+<!-- kinds:end -->
+
+一筆結果要算數，要有這些：
+
+| 結果 | 必要內容 |
+|---|---|
+| 任何結果 | 至少一個證據檔 |
+| 無此功能 | `observed.searched`：計畫列出的每一個地方都找過，每處指到一張截圖 |
+| 無法測試 | `reason_code`：下表的原因之一 |
+| 目視 | `observed.looked_at` 看了什麼、`observed.seen` 看到什麼；動畫類要三張不同時間的截圖 |
+| 文字比對 | `observed.a` 與 `observed.b`，各有 `where` 在哪裡看到、`text` 讀到的文字；兩邊都不能是空的 |
+| 事前確認 | `observed.answer`：是、否，或那一格在表單裡出現過的值 |
+
+### 無法測試的原因
+
+| 代碼 | 說明 |
+|---|---|
+| `no_win_in_rounds` | 輪數上限內沒有中獎 |
+| `precondition_missing` | 缺前置條件，例如活動目前沒有進行 |
+| `environment_down` | 環境不通：正常狀態下也失敗 |
+| `bo_not_reported` | 後台到時限仍未回報 |
+| `ingame_record_missing` | 遊戲內紀錄到時限仍未出現 |
+
+### 不會測的原因
+
+| 代碼 | 說明 |
+|---|---|
+| `no_method` | 沒有測法 |
+| `capability_off` | 能力未開啟：這一版還做不到 |
+| `no_account` | 缺帳號 |
+| `tester_excluded` | 測試人員指定不測，要附原話 |
