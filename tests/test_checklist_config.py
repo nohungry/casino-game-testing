@@ -262,7 +262,6 @@ class Session(unittest.TestCase):
 
     def test_nothing_is_left_when_writing_fails_half_way(self):
         import session_init
-        from unittest import mock
         root, out = self.root(), io.StringIO()
         args = ["--env", write_env(self, GOOD_ENV), "--mode", "regression", "--book", GOOD_BOOK, "--root", root]
         failure = mock.patch("common.write_json_atomic", side_effect=OSError(28, "磁碟已滿"))
@@ -343,7 +342,6 @@ class Common(unittest.TestCase):
 
     def test_write_json_makes_the_folder_and_survives_a_failure(self):
         import common
-        from unittest import mock
         path = os.path.join(temp_dir(self), "new", "x.json")
         common.write_json_atomic(path, {"甲": 1})
         with self.assertRaises(TypeError):
@@ -384,7 +382,6 @@ class Samples(unittest.TestCase):
         self.assertEqual(last_json(run(probe, stdin="甲", env={"PYTHONIOENCODING": "utf-8"})),
                          {"ok": True, "stdin": "甲", "utf8_mode": 0, "io": None, "home": os.environ["CHECKLIST_HOME"]})
         self.assertEqual(last_json(run(probe, env={"CHECKLIST_HOME": "elsewhere"}))["home"], "elsewhere")
-        from unittest import mock
         with mock.patch.dict(os.environ):
             del os.environ["CHECKLIST_HOME"]
             self.assertEqual(last_json(run(probe))["home"], SAMPLES_HOME)

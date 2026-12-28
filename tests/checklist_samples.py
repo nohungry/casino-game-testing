@@ -10,6 +10,7 @@
 import atexit
 import contextlib
 import hashlib
+import importlib
 import io
 import itertools
 import json
@@ -21,6 +22,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 CK = os.path.join(ROOT, "scripts", "checklist")
@@ -81,6 +83,19 @@ def run(script, *args, stdin=None, env=None):
     p = subprocess.run([sys.executable, os.path.join(CK, script), *args], cwd=ROOT, env=child_env,
                        input=(stdin or "").encode("utf-8"), capture_output=True)
     return subprocess.CompletedProcess(p.args, p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace"))
+
+
+def call(script, *args, home=None):
+    """結果跟 run() 相同，但在同一個行程裡執行，快很多。只用來準備樣本；要驗證的那一次用 run()，才會測到編碼與命令列。"""
+    module = importlib.import_module(script.removesuffix(".py"))
+    out, err = io.StringIO(), io.StringIO()
+    with env_home(home or os.environ["CHECKLIST_HOME"]), mock.patch("common.setup_io"):
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = module.main(list(args))
+            except SystemExit as e:  # 命令列參數不對
+                code = e.code
+    return subprocess.CompletedProcess([script, *args], code, out.getvalue(), err.getvalue())
 
 
 def last_json(proc):
@@ -175,8 +190,7 @@ def write_env(tc, text, name=".env"):
 def mk_session(tc, mode="regression", env_text=GOOD_ENV, book=GOOD_BOOK, home=None, age_minutes=0):
     """用 session_init.py 建立測試階段資料夾，回傳（資料夾, 共用資料夾）。age_minutes＝把建立時間改成幾分鐘以前。"""
     home = home or temp_dir(tc)
-    r = run("session_init.py", "--env", write_env(tc, env_text), "--mode", mode, "--book", book, "--root", temp_dir(tc),
-            env={"CHECKLIST_HOME": home})
+    r = call("session_init.py", "--env", write_env(tc, env_text), "--mode", mode, "--book", book, "--root", temp_dir(tc))
     tc.assertEqual(r.returncode, 0, r.stderr)
     session = last_json(r)["session"]
     if age_minutes:
@@ -225,7 +239,7 @@ def _put(tc, d, key, payload):
     source = os.path.join(temp_dir(tc), "payload.json")
     with open(source, "w", encoding="utf-8", newline="") as f:
         f.write(payload)
-    r = run("sheet_capture.py", "put", "--dir", d, "--name", key, "--file", source, "--sha256", sha256(payload), "--reader-sha256", reader_hash())
+    r = call("sheet_capture.py", "put", "--dir", d, "--name", key, "--file", source, "--sha256", sha256(payload), "--reader-sha256", reader_hash())
     tc.assertEqual(r.returncode, 0, r.stderr)
     return os.path.join(d, key + ".json")
 
@@ -317,14 +331,14 @@ def case_session(
     put_index(tc, raw, "index-book", "BOOKPROV0001", "表單", list(book))
     put_index(tc, raw, "index-template", "BOOKTMPL0001", "公版", TMPL)
     named = [arg for name, type_name in providers for arg in ("--provider", f"{name}:{type_name}")]
-    r = run("book_tabs.py", "--session", session, *named)
+    r = call("book_tabs.py", "--session", session, *named)
     tc.assertEqual(r.returncode, 0, r.stderr)
     tabs = load(session, "lists", "tabs.json")
     for entry in tabs["to_capture"] + tabs["to_compare"]:
         rows = _rows_for(entry, providers, case_rows, items, template_items, columns)
         numbers = nums if entry["key"].startswith("checklist-") else None
         put_capture(tc, raw, entry["key"], rows, numbers, book_id=entry["book_id"], gid=entry["gid"])
-    return session, home, run("build_snapshot.py", "--session", session, env={"CHECKLIST_HOME": home})
+    return session, home, call("build_snapshot.py", "--session", session, home=home)
 
 
 def remember(home, session):
@@ -453,7 +467,7 @@ def approve(tc, session, home=None, quote="可以", replace=False):
     site = load(session, "config.json")["site"]
     hosts = ("--front-host", site["front_host"], "--admin-host", site["admin_host"])
     again = ("--replace",) if replace else ()
-    r = run("plan_approve.py", "approve", "--session", session, *hosts, "--quote", quote, *again, env={"CHECKLIST_HOME": home} if home else None)
+    r = call("plan_approve.py", "approve", "--session", session, *hosts, "--quote", quote, *again, home=home)
     tc.assertEqual(r.returncode, 0, r.stderr)
 
 
@@ -517,7 +531,7 @@ def add_row(tc, session, suffix, **over):
     """用 checks_append.py 寫入一筆結果列，回傳執行結果。"""
     path = os.path.join(temp_dir(tc), "row.json")
     write_json(path, row(session, suffix, **over))
-    return run("checks_append.py", "row", "--session", session, "--file", path)
+    return call("checks_append.py", "row", "--session", session, "--file", path)
 
 
 def _targets(entry, provider, substitutes):
@@ -558,7 +572,7 @@ def review_all(tc, session, real=None, planted="cannot_judge"):
     """把要複查的都複查完，回傳複查了幾包。real＝真的項目一律判讀成什麼（沒給就跟原結果相同）；planted＝混入的樣本判讀成什麼。"""
     count = 0
     while True:
-        prepared = last_json(run("audit.py", "prepare", "--session", session))
+        prepared = last_json(call("audit.py", "prepare", "--session", session))
         if prepared["package"] is None:
             return count
         count += 1
@@ -570,5 +584,5 @@ def review_all(tc, session, real=None, planted="cannot_judge"):
             reading = planted if entry["audit_id"] in key["planted"] else real or expected
             readings.append({"audit_id": entry["audit_id"], "reading": reading, "seen": "看到…", "reason": ""})
         write_json(os.path.join(folder, "readings.json"), readings)
-        r = run("audit.py", "compare", "--session", session, "--package", str(prepared["package"]))
+        r = call("audit.py", "compare", "--session", session, "--package", str(prepared["package"]))
         tc.assertEqual(r.returncode, 0, r.stdout + r.stderr)

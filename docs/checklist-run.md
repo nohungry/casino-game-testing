@@ -147,3 +147,49 @@
 | `capability_off` | 能力未開啟：這一版還做不到 |
 | `no_account` | 缺帳號 |
 | `tester_excluded` | 測試人員指定不測，要附原話 |
+
+## 4. 計畫（plan.json）
+
+由 AI 寫，`plan_validate.py` 檢查。`method.text`、`expect`、`fail_when`、`search_places` 要提到遊戲商時寫 `{遊戲商}`。
+
+| 欄位 | 說明 |
+|---|---|
+| `snapshot_sha256` | 計畫依據的清單（`test-list.json` 的 `sha256`） |
+| `platform` | 固定是 `PC` |
+| `providers[]` | 每間遊戲商：`name`、`type`、`entrances`、`total_games`、`games_evidence`、`games` |
+| `providers[].entrances[]` | 入口：`id` 平台編號與排序、`state` 狀態、`main` 是不是主要入口（剛好一個） |
+| `providers[].games_evidence` | 大廳遊戲清單的檔案：`provider`、`games`、`captured_at` |
+| `providers[].games[]` | 要測的遊戲：`role` 是 `main` 主要、`backup` 替補、`second_member` 第二個會員 |
+| `entries[]` | 清單的每一項剛好一筆 |
+
+每一筆 `entries[]`：
+
+| 欄位 | 說明 |
+|---|---|
+| `id` | 清單的識別碼 |
+| `scope` | 範圍：`game` 每款遊戲、`entrance` 每個入口、`provider` 整間遊戲商 |
+| `kind` | 檢查種類（第 3 節） |
+| `method` | `source` 是 `case` 照 test case、`supplement` 補測；`text` 是做法 |
+| `own_test`、`derive_from` | 全檢表項目：自己測，或由哪些 case 判定；`own_test` 是 `false` 時只看那些 case |
+| `expect`、`fail_when` | 預期、什麼情況算未通過 |
+| `search_places` | 要找過哪些地方，才能說沒有這個功能 |
+| `needs` | 需要的能力：`look` 看畫面、`bet` 下注、`reports` 讀報表、`second_account` 第二個帳號、`settings` 改設定、`activity` 活動 |
+| `will_test`、`skip_reason`、`skip_quote` | 會不會測；不會測的原因（第 3 節）；測試人員指定不測時的原話 |
+| `motion` | 動畫或視訊：要三張不同時間的截圖 |
+| `is_launch` | 「開啟遊戲」的項目：打不開就是這一項未通過，換替補遊戲也不會消失 |
+| `governs` | 只有事前確認：這一題答「是」時，哪些項目不能整間填無此功能 |
+
+## 5. 確認紀錄（plan-approval.json）
+
+由 `plan_approve.py` 寫入。之後每次寫入結果前都重新計算，不同就擋下。
+
+| 欄位 | 說明 |
+|---|---|
+| `plan_sha256`、`snapshot_sha256`、`config_sha256`、`tabs_sha256` | 確認時計畫、清單、設定、分頁的雜湊 |
+| `mode`、`book`、`hosts` | 測試種類、表單的編號與名稱、前後台主機名 |
+| `session_dir` | 資料夾位置；搬動或複製就不適用 |
+| `quote`、`approved_at` | 測試人員的原話、時間 |
+
+## 6. 沿用的測法（plan-cache.json）
+
+`items.<項目內容的雜湊>`：`scope`、`kind`、`method`、`own_test`、`expect`、`fail_when`、`search_places`、`needs`、`motion`、`is_launch`，以及 `derive_from_hashes`、`governs_hashes`（指到的項目的雜湊）、`stored_at`。會不會測、不測的原因與原話不記。

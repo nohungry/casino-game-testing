@@ -5,7 +5,7 @@
 每支程式共同的規定：
   - 最先呼叫 setup_io()；命令列參數用 ArgParser 讀。
   - 標準輸出的最後一行是一個含有 ok 的 JSON 物件：成功用 emit()，不成功用 fail()。
-  - JSON 檔用 write_json_atomic() 整份寫入；逐行紀錄檔（jsonl）只用 append_jsonl() 往後加，不改寫舊的行。
+  - JSON 檔用 write_json_atomic()、文字檔用 write_text_atomic() 整份寫入；逐行紀錄檔（jsonl）只用 append_jsonl() 往後加，不改寫舊的行。
 退出碼：0（EXIT_OK）成功；1（EXIT_FAIL）檢查沒過；2（EXIT_USAGE）輸入不對，沒有寫入任何東西。
 """
 import argparse
@@ -45,10 +45,10 @@ def emit(obj):
     print(canon(obj))
 
 
-def fail(problems, code=EXIT_USAGE):
-    """問題逐條印到標準錯誤，再輸出 {"ok": false, "problems": […]}；回傳退出碼。"""
+def fail(problems, code=EXIT_USAGE, labels=None):
+    """問題逐條印到標準錯誤，再輸出 {"ok": false, "problems": […]}；回傳退出碼。problems 是代碼時，labels 是各代碼的說明。"""
     for problem in problems:
-        print(f"錯誤：{problem}", file=sys.stderr)
+        print(f"錯誤：{(labels or {}).get(problem, problem)}", file=sys.stderr)
     emit({"ok": False, "problems": problems})
     return code
 
@@ -65,6 +65,15 @@ def canon_sorted(obj):
 
 def sha256_text(s):
     return hashlib.sha256(s.encode("utf-8")).hexdigest()
+
+
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path):
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def norm(s):
@@ -96,9 +105,22 @@ def absolute(path):
     return os.path.abspath(path).replace(os.sep, "/")
 
 
+TS_FORMAT = "%Y-%m-%d %H:%M:%S"
+
+
 def now_ts():
     """現在的本機時間，YYYY-MM-DD HH:MM:SS。"""
-    return time.strftime("%Y-%m-%d %H:%M:%S")
+    return time.strftime(TS_FORMAT)
+
+
+def ts_of(epoch):
+    """秒數（例如檔案時間）變成 now_ts() 的寫法。"""
+    return time.strftime(TS_FORMAT, time.localtime(epoch))
+
+
+def epoch_of(ts):
+    """now_ts() 寫法的時間變回秒數。"""
+    return time.mktime(time.strptime(ts, TS_FORMAT))
 
 
 def home_dir():
@@ -111,7 +133,12 @@ def read_json(path):
         return json.load(f)
 
 
-def write_json_atomic(path, obj):
+def read_session(session, *parts):
+    """讀測試階段資料夾裡的一個 JSON 檔。"""
+    return read_json(os.path.join(session, *parts))
+
+
+def write_text_atomic(path, text):
     """先寫到同一個資料夾的暫存檔再改名，中途失敗時原本的檔案不變。
 
     資料夾不存在就建立：共用資料夾（home_dir）在第一次使用的電腦上還不存在。
@@ -121,13 +148,17 @@ def write_json_atomic(path, obj):
     fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=folder)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-            json.dump(obj, f, ensure_ascii=False, indent=2)
-            f.write("\n")
+            f.write(text)
         os.replace(tmp, path)
     except BaseException:
         if os.path.exists(tmp):
             os.unlink(tmp)
         raise
+
+
+def write_json_atomic(path, obj):
+    """同 write_text_atomic，內容是 JSON。"""
+    write_text_atomic(path, json.dumps(obj, ensure_ascii=False, indent=2) + "\n")
 
 
 def _has_unfinished_line(path):
@@ -162,21 +193,26 @@ def parse_jsonl_line(line):
     return obj
 
 
-def read_jsonl(path):
-    """讀逐行紀錄檔，回傳（各列, 讀不出來的行號）；行號從 1 起，空白行略過，檔案不存在是 ([], [])。
+def jsonl_lines(path):
+    """紀錄檔每一行的（行號, 原始內容, 物件）；讀不出來的那一行，物件是 None。行號從 1 起，空白行略過，檔案不存在是 []。
 
     逐行解碼：中斷可能剛好停在一個中文字的中間，那一行讀不出來，其他行不受影響。
     """
-    rows, bad_lines = [], []
     try:
         with open(path, "rb") as f:
-            for number, line in enumerate(f, 1):
-                if not line.strip():
-                    continue
-                try:
-                    rows.append(parse_jsonl_line(line))
-                except ValueError:
-                    bad_lines.append(number)
+            raw = [(number, line.rstrip(b"\r\n")) for number, line in enumerate(f, 1) if line.strip()]
     except FileNotFoundError:
-        pass
-    return rows, bad_lines
+        return []
+    lines = []
+    for number, line in raw:
+        try:
+            lines.append((number, line, parse_jsonl_line(line)))
+        except ValueError:
+            lines.append((number, line, None))
+    return lines
+
+
+def read_jsonl(path):
+    """讀逐行紀錄檔，回傳（各列, 讀不出來的行號）。"""
+    lines = jsonl_lines(path)
+    return [obj for _, _, obj in lines if obj is not None], [number for number, _, obj in lines if obj is None]
