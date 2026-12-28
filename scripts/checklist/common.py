@@ -91,6 +91,11 @@ def a1(row, col):
     return f"{letters}{row}"
 
 
+def absolute(path):
+    """絕對路徑，分隔一律用 /。存進檔案、印出來、拿來比對的絕對路徑都用這個寫法。"""
+    return os.path.abspath(path).replace(os.sep, "/")
+
+
 def now_ts():
     """現在的本機時間，YYYY-MM-DD HH:MM:SS。"""
     return time.strftime("%Y-%m-%d %H:%M:%S")
@@ -149,6 +154,14 @@ def append_jsonl(path, obj):
         os.fsync(f.fileno())
 
 
+def parse_jsonl_line(line):
+    """紀錄檔的一行（bytes）變回物件；不是 UTF-8、不是 JSON、或不是物件，都丟 ValueError。"""
+    obj = json.loads(line.decode("utf-8"))
+    if not isinstance(obj, dict):
+        raise ValueError("不是物件")
+    return obj
+
+
 def read_jsonl(path):
     """讀逐行紀錄檔，回傳（各列, 讀不出來的行號）；行號從 1 起，空白行略過，檔案不存在是 ([], [])。
 
@@ -161,7 +174,7 @@ def read_jsonl(path):
                 if not line.strip():
                     continue
                 try:
-                    rows.append(json.loads(line.decode("utf-8")))
+                    rows.append(parse_jsonl_line(line))
                 except ValueError:
                     bad_lines.append(number)
     except FileNotFoundError:

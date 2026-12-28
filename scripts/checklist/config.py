@@ -11,7 +11,7 @@
   - 檔名只能是 .env 或 .env.<名稱>，不接受 .env.example。
   - 一行一個 KEY=value，值是第一個 = 之後到行尾的全部內容；整行以 # 開頭才是註解，值的後面不能加註解（試算表連結本身有 #）。
   - REQUIRED_KEYS 的每個鍵都要填，而且只寫一次；沒有就填 none。缺鍵與空白都是錯誤，這樣分得出「刻意不填」與「忘了填」。
-  - 前台、後台主機名必須帶測試環境標記，不會把正式站當成測試站。
+  - 前台、後台主機名必須帶測試環境標記，不會把正式站當成測試站。網域的結尾（例如 .dev、.qa）不算標記。
   - 其他內容忽略，不印出。填錯的值也不印在訊息裡（可能誤貼了密碼），只說哪個鍵、要怎麼填。
   - 所有問題一次列出。
 
@@ -62,8 +62,9 @@ def parse_host(text):
     host = text.lower()
     if not HOST.fullmatch(host):
         raise ValueError(f"只填完整的主機名，不含 https://、通訊埠、路徑、萬用字元；{OTHER_COMMAND}")
-    if not any(TEST_MARKER.fullmatch(part) for part in re.split("[.-]", host)):
-        raise ValueError("主機名以「.」或「-」分開後，要有一段是測試環境標記（dev、stage、stg、test、uat、qa，後面可接數字）；"
+    # 最後一段是網域的結尾：.dev、.qa 這些結尾任何網站都能申請，不代表是測試站
+    if not any(TEST_MARKER.fullmatch(part) for part in re.split("[.-]", host.rpartition(".")[0])):
+        raise ValueError("主機名以「.」或「-」分開後，除了最後的網域結尾，要有一段是測試環境標記（dev、stage、stg、test、uat、qa，後面可接數字）；"
                          + OTHER_COMMAND)
     return host
 
@@ -102,7 +103,7 @@ def parse_types(text):
 
 def parse_accounts(text):
     accounts = split_items(text)
-    if not all(ACCOUNT.fullmatch(name) for name in accounts):
+    if not all(ACCOUNT.fullmatch(name) and name.lower() != "none" for name in accounts):
         raise ValueError("帳號用半形逗號分開，每個帳號只能有英文字母、數字、底線、點、連字號；不改任何設定就填 none")
     return accounts
 
@@ -129,21 +130,24 @@ def read_pairs(path):
 
 
 def filled_text(key, pairs):
-    """一個鍵填的文字；缺鍵、空白、寫了不只一次都丟 ValueError。"""
+    """一個鍵填的文字；缺鍵、空白、寫了不只一次、none 的大小寫不對，都丟 ValueError。"""
     found = [value for k, value in pairs if k == key]
-    hint = "；沒有就填 none" if key in NONE_ALLOWED else ""
+    needs_types = key == "TEMPLATE_CASES_TYPES" and dict(pairs).get("TEMPLATE_CASES") != "none"
+    hint = "；沒有就填 none" if key in NONE_ALLOWED and not needs_types else ""
     if not found:
         raise ValueError("檔案裡沒有這個鍵" + hint)
     if len(found) > 1:
         raise ValueError("寫了不只一次，看不出要用哪一個；一個檔只放一個站點")
     if not found[0]:
         raise ValueError("是空白的" + hint)
+    if found[0] != "none" and found[0].lower() == "none":
+        raise ValueError("none 要全部小寫")
     return found[0]
 
 
 def check_none(key, text, cases):
-    """none 能不能填在這個鍵，不能就丟 ValueError。cases 是 TEMPLATE_CASES 填的文字。"""
-    if text == "none" and key not in NONE_ALLOWED:
+    """none 能不能填在這個鍵，不能就丟 ValueError。cases 是 TEMPLATE_CASES 填的文字。主機名填 none 由 parse_host 擋下。"""
+    if text == "none" and key not in NONE_ALLOWED and PARSERS[key] is not parse_host:
         raise ValueError("不能填 none")
     if cases == "none" and key in ("TEMPLATE_CASES_TYPES", "TEMPLATE_CASES_NAME") and text != "none":
         raise ValueError("TEMPLATE_CASES 填 none 時，這裡也要填 none")
@@ -155,7 +159,7 @@ def effective_value(key, pairs):
     """一個鍵的有效值；none 是 None。不合規定就丟 ValueError。"""
     text = filled_text(key, pairs)
     check_none(key, text, dict(pairs).get("TEMPLATE_CASES"))
-    return None if text == "none" else PARSERS[key](text)
+    return None if text == "none" and key in NONE_ALLOWED else PARSERS[key](text)
 
 
 def content_hash(config):
@@ -185,7 +189,7 @@ def build_config(env_file, values):
 def load(env_path):
     """讀設定檔並檢查，回傳（有效設定, []）；有問題時回傳（None, 全部的問題）。檔案讀不到也算問題，不丟例外。"""
     name = os.path.basename(env_path)
-    if not ENV_NAME.fullmatch(name) or name == ".env.example":
+    if not ENV_NAME.fullmatch(name) or name.lower() == ".env.example":  # Windows 的檔名不分大小寫
         return None, ["設定檔的檔名只能是 .env 或 .env.<名稱>，不能用 .env.example"]
     try:
         pairs = read_pairs(env_path)

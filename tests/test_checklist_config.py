@@ -28,7 +28,7 @@ class Config(unittest.TestCase):
         return re.sub(f"(?m)^{key}=.*$", f"{key}={value}", GOOD_ENV)
 
     def test_good_env_prints_effective_values_only(self):
-        r, j = self.cfg(GOOD_ENV + "OTHER_PRIVATE=hunter2\n")
+        r, j = self.cfg(GOOD_ENV + "OTHER_PRIVATE=hunter2\nhunter2 without a key\n")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(j["site"], {"label": "示範站", "front_host": "dev-demo.example.com", "admin_host": "dev-demo-admin.example.com"})
         self.assertEqual(j["template_book"], {"id": "BOOKTMPL0001"})
@@ -37,6 +37,7 @@ class Config(unittest.TestCase):
         self.assertIs(j["bug_image_folder"], None)
         self.assertEqual(j["test_accounts"], ["member01", "agent01"])
         self.assertNotIn("hunter2", r.stdout + r.stderr)
+        self.assertEqual(j["env_file"], ".env")
 
     def test_bom_and_crlf(self):
         self.assertEqual(self.cfg(GOOD_ENV)[1]["sha256"], self.cfg("\ufeff" + GOOD_ENV.replace("\n", "\r\n"))[1]["sha256"])
@@ -56,6 +57,7 @@ class Config(unittest.TestCase):
         ("no_marker", "dev-demo.example.com", "demo.example.com", "SITE_FRONT_HOST"),
         ("substring_only_latest", "dev-demo.example.com", "latest.example.com", "SITE_FRONT_HOST"),
         ("substring_only_backstage", "dev-demo-admin.example.com", "backstage-admin.example.com", "SITE_ADMIN_HOST"),
+        ("marker_only_as_domain_ending", "dev-demo.example.com", "demo.example.test", "SITE_FRONT_HOST"),
         ("port", "dev-demo.example.com", "dev-demo.example.com:8443", "SITE_FRONT_HOST"),
         ("scheme", "dev-demo.example.com", "https://dev-demo.example.com", "SITE_FRONT_HOST"),
         ("wildcard", "dev-demo.example.com", "*.dev.example.com", "SITE_FRONT_HOST"),
@@ -94,7 +96,7 @@ class Config(unittest.TestCase):
         self.assertIs(self.cfg(GOOD_ENV.replace("TEMPLATE_CASES_NAME=樣板商", "TEMPLATE_CASES_NAME=none"))[1]["template_cases"]["name"], None)
 
     def test_file_names(self):
-        for name, rc in ((".env", 0), (".env.demo", 0), (".env.example", 2), ("site.env", 2)):
+        for name, rc in ((".env", 0), (".env.demo", 0), (".env.example", 2), (".env.Example", 2), ("site.env", 2)):
             with self.subTest(name):
                 self.assertEqual(self.cfg(GOOD_ENV, name)[0].returncode, rc)
 
@@ -111,6 +113,18 @@ class Config(unittest.TestCase):
             with self.subTest(key):
                 self.assertEqual(self.refused_keys(self.with_value(key, "none")), [key])
 
+    def test_none_in_another_spelling_or_inside_a_list(self):
+        for key, value in (("TEST_ACCOUNTS", "None"), ("TEST_ACCOUNTS", "none,member01"), ("TEMPLATE_CASES_NAME", "NONE"), ("BUG_IMAGE_FOLDER", "None")):
+            with self.subTest(key, value=value):
+                self.assertEqual(self.refused_keys(self.with_value(key, value)), [key])
+
+    def test_blank_types_do_not_suggest_none_when_cases_are_set(self):
+        for env, suggested in ((GOOD_ENV, False), (self.with_value("TEMPLATE_CASES", "none"), True)):
+            with self.subTest(suggested):
+                text = re.sub("(?m)^TEMPLATE_CASES_TYPES=.*$", "TEMPLATE_CASES_TYPES=", env)
+                problem = next(p for p in self.cfg(text)[1]["problems"] if p.startswith("TEMPLATE_CASES_TYPES"))
+                self.assertEqual("沒有就填 none" in problem, suggested)
+
     def test_types_given_without_a_case_template(self):
         env = self.with_value("TEMPLATE_CASES", "none").replace("樣板商", "none")
         self.assertEqual(self.refused_keys(env), ["TEMPLATE_CASES_TYPES"])
@@ -123,7 +137,7 @@ class Config(unittest.TestCase):
                 self.assertEqual(config.load(write_env(self, self.with_value("SITE_FRONT_HOST", host)))[1], [])
 
     def test_refused_host_points_to_the_other_command(self):
-        for name, host in (("no_marker", "demo.example.com"), ("marker_is_only_the_beginning", "devices.example.com"),
+        for name, host in (("no_marker", "demo.example.com"), ("marker_is_only_the_beginning", "devices.example.com"), ("none", "none"),
                            ("not_a_host_name", "dev-demo.example.com:8443")):
             with self.subTest(name):
                 problem, = self.cfg(self.with_value("SITE_FRONT_HOST", host))[1]["problems"]
@@ -213,6 +227,7 @@ class Session(unittest.TestCase):
         self.assertRegex(os.path.basename(s), r"^checklist-\d{8}-\d{4}$")
         sess = load(s, "session.json")
         self.assertEqual((sess["mode"], sess["book"]), ("regression", {"id": "BOOKPROV0001"}))
+        self.assertEqual((sess["schema"], set(sess)), (1, {"schema", "created_at", "mode", "book", "env_path"}))
         self.assertTrue(os.path.isabs(sess["env_path"]))
         self.assertEqual(load(s, "config.json")["site"]["label"], "示範站")
         for d in ("lists/raw", "evidence", "audit"):
@@ -221,7 +236,7 @@ class Session(unittest.TestCase):
     def test_second_session_same_minute(self):
         root = self.root()
         a, b = (last_json(self.init(root=root))["session"] for _ in range(2))
-        self.assertNotEqual(a, b)
+        self.assertEqual(b, a + "-2")
         self.assertTrue(os.path.isdir(a) and os.path.isdir(b))
 
     def test_bad_input_creates_nothing(self):
@@ -236,12 +251,24 @@ class Session(unittest.TestCase):
         self.assertEqual(go("dev-demo.example.com", "DEV-demo-admin.example.com"), 0)
         self.assertEqual(go("dev-other.example.com", "dev-demo-admin.example.com"), 1)
         self.assertEqual(go("dev-demo.example.com", "dev-demo.example.com"), 1)
+        import host_check
+        self.assertEqual(host_check.host_problems(s, "dev-other.example.com", "dev-demo-admin.example.com"), ["host_changed"])
 
     def test_kind_of_test(self):
         self.assertEqual(load(mk_session(self, mode="new_provider")[0], "session.json")["mode"], "new_provider")
         root = self.root()
         r = run("session_init.py", "--env", write_env(self, GOOD_ENV), "--mode", "other", "--book", GOOD_BOOK, "--root", root)
         self.assertEqual((r.returncode, last_json(r)["ok"], os.listdir(root)), (2, False, []))
+
+    def test_nothing_is_left_when_writing_fails_half_way(self):
+        import session_init
+        from unittest import mock
+        root, out = self.root(), io.StringIO()
+        args = ["--env", write_env(self, GOOD_ENV), "--mode", "regression", "--book", GOOD_BOOK, "--root", root]
+        failure = mock.patch("common.write_json_atomic", side_effect=OSError(28, "磁碟已滿"))
+        with mock.patch("common.setup_io"), failure, contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(session_init.main(args), 2)
+        self.assertEqual((json.loads(out.getvalue())["ok"], os.listdir(root)), (False, []))
 
     def test_problems_of_settings_and_link_are_reported_together(self):
         r = self.init(GOOD_ENV.replace("示範站", ""), "not-a-link", self.root())
@@ -277,6 +304,7 @@ class Common(unittest.TestCase):
         old = os.environ.pop("CHECKLIST_HOME", None)
         try:
             self.assertFalse(os.path.abspath(common.home_dir()).startswith(os.path.abspath(ROOT) + os.sep))
+            self.assertEqual(os.path.basename(common.home_dir()), ".casino-game-testing")
         finally:
             if old is not None:
                 os.environ["CHECKLIST_HOME"] = old
@@ -288,6 +316,13 @@ class Common(unittest.TestCase):
                     "text = sys.stdin.read()\nprint(text, file=sys.stderr)\ncommon.emit({'ok': True, 'text': text})\n")
         r = run(probe, stdin="甲😀")
         self.assertEqual((last_json(r)["text"], r.stderr.strip()), ("甲😀", "甲😀"))
+
+    def test_jsonl_line_that_is_not_an_object_is_a_bad_line(self):
+        import common
+        f = os.path.join(temp_dir(self), "x.jsonl")
+        with open(f, "w", encoding="utf-8") as h:
+            h.write('{"n":1}\n[1]\n12\n')
+        self.assertEqual(common.read_jsonl(f), ([{"n": 1}], [2, 3]))
 
     def test_jsonl_is_exactly_one_line_per_object(self):
         import common
@@ -349,6 +384,10 @@ class Samples(unittest.TestCase):
         self.assertEqual(last_json(run(probe, stdin="甲", env={"PYTHONIOENCODING": "utf-8"})),
                          {"ok": True, "stdin": "甲", "utf8_mode": 0, "io": None, "home": os.environ["CHECKLIST_HOME"]})
         self.assertEqual(last_json(run(probe, env={"CHECKLIST_HOME": "elsewhere"}))["home"], "elsewhere")
+        from unittest import mock
+        with mock.patch.dict(os.environ):
+            del os.environ["CHECKLIST_HOME"]
+            self.assertEqual(last_json(run(probe))["home"], SAMPLES_HOME)
 
     def test_home_folder_is_never_the_real_one(self):
         import common

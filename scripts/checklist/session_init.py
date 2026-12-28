@@ -18,6 +18,7 @@
 """
 import os
 import re
+import shutil
 import sys
 
 import common
@@ -42,9 +43,12 @@ def new_folder(root, created_at):
             number += 1
 
 
-def absolute(path):
-    """絕對路徑，分隔一律用 /。"""
-    return os.path.abspath(path).replace(os.sep, "/")
+def fill_folder(session, effective, info):
+    """在新建的資料夾裡建立子資料夾與兩個設定檔。session.json 最後寫：有它的資料夾才算建立完成。"""
+    for folder in FOLDERS:
+        os.makedirs(os.path.join(session, folder))
+    common.write_json_atomic(os.path.join(session, "config.json"), effective)
+    common.write_json_atomic(os.path.join(session, "session.json"), info)
 
 
 def main(argv=None):
@@ -68,13 +72,13 @@ def main(argv=None):
         session = new_folder(a.root, created_at)
     except OSError as e:
         return common.fail([f"--root：沒辦法在 {a.root} 建立資料夾（{e.strerror}）"])
-    for folder in FOLDERS:
-        os.makedirs(os.path.join(session, folder))
-    common.write_json_atomic(os.path.join(session, "config.json"), effective)
-    # session.json 最後寫：有它的資料夾才算建立完成
-    common.write_json_atomic(os.path.join(session, "session.json"), {
-        "schema": 1, "created_at": created_at, "mode": a.mode, "book": {"id": book["book_id"]}, "env_path": absolute(a.env)})
-    common.emit({"ok": True, "session": absolute(session)})
+    info = {"schema": 1, "created_at": created_at, "mode": a.mode, "book": {"id": book["book_id"]}, "env_path": common.absolute(a.env)}
+    try:
+        fill_folder(session, effective, info)
+    except OSError as e:
+        shutil.rmtree(session, ignore_errors=True)  # 不留下建到一半的資料夾
+        return common.fail([f"--root：沒辦法在 {a.root} 寫入檔案（{e.strerror}）"])
+    common.emit({"ok": True, "session": common.absolute(session)})
     return common.EXIT_OK
 
 
