@@ -1,0 +1,436 @@
+# -*- coding: utf-8 -*-
+"""build_snapshot.py：全檢表與 test case 存檔、遊戲商名稱替換、跟公版與跟上次的差異。
+
+資料全部是編造的；程式一律用命令列執行，只有純函式直接呼叫。
+"""
+
+import os, sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from checklist_samples import *  # noqa: E402,F403
+
+
+class Checklist(unittest.TestCase):
+    def prepare(self, template_rows=None):
+        s, _ = mk_session(self)
+        raw = os.path.join(s, "lists", "raw")
+        put_index(self, raw, "index-book", "BOOKPROV0001", "表單", [{"name": "真人", "gid": "11"}])
+        put_index(self, raw, "index-template", "BOOKTMPL0001", "公版", TMPL)
+        self.assertEqual(run("book_tabs.py", "--session", s, "--provider", "甲:真人").returncode, 0)
+        put_capture(self, raw, "template-checklist-真人", template_rows or checklist_rows(ITEMS), book_id="BOOKTMPL0001", gid="23")
+        return s, raw
+
+    def build(self, rows, nums=None, gid="11", template_rows=None):
+        s, raw = self.prepare(template_rows)
+        put_capture(self, raw, "checklist-真人", rows, nums, gid=gid)
+        return s, run("build_snapshot.py", "--session", s)
+
+    def refused(self, s, r):
+        self.assertEqual(r.returncode, 2)
+        self.assertFalse(os.path.exists(os.path.join(s, "lists", "test-list.json")))
+
+    def test_items_prechecks_columns_stats(self):
+        s, r = self.build(checklist_rows(ITEMS))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        c = snap(s)["checklists"]["真人"]
+        self.assertEqual([i["id"] for i in c["items"]][:2], ["真人/測試內容/廠商入口圖#1", "真人/測試內容/廠商名稱#1"])
+        self.assertEqual(c["prechecks"][0]["id"], "真人/事前確認/是否有大廳#1")
+        self.assertEqual([(x["col"], x["provider"], x["platform"]) for x in c["columns"]], [(3, "甲", "PC"), (4, "甲", "MOBILE")])
+        self.assertEqual(c["header_rows"], {"site": 1, "date": 2, "provider": 3, "platform": 4})
+        self.assertEqual(set(c["stats"]["rows"]), {"已測試", "通過", "未通過", "無法測試", "無此功能"})
+        self.assertEqual((c["from"], c["providers_without_column"], snap(s)["cases"]), ("book", [], None))
+
+    def test_provider_without_a_column_is_listed(self):
+        self.assertEqual(
+            snap(self.build(checklist_rows(ITEMS, providers=(("乙", "PC"), ("乙", "MOBILE"))))[0])["checklists"]["真人"]["providers_without_column"],
+            ["甲"],
+        )
+        self.assertEqual(
+            snap(self.build(checklist_rows(ITEMS, providers=(("甲", "MOBILE"),)))[0])["checklists"]["真人"]["providers_without_column"], ["甲"]
+        )  # a MOBILE column is not enough
+
+    def test_same_name_twice_gets_two_ids(self):
+        c = snap(self.build(checklist_rows(ITEMS + [("廠商名稱", "另一處")]))[0])["checklists"]["真人"]
+        self.assertIn("真人/測試內容/廠商名稱#2", [i["id"] for i in c["items"]])
+        self.assertEqual(c["duplicate_names"], ["廠商名稱"])
+
+    def test_rows_keep_sheet_numbers_when_rows_are_hidden(self):
+        rows = checklist_rows(ITEMS)
+        nums = list(range(1, len(rows) + 1))
+        nums = nums[:8] + [n + 2 for n in nums[8:]]
+        c = snap(self.build(rows, nums)[0])["checklists"]["真人"]
+        self.assertEqual((c["hidden_rows"], [i["row"] for i in c["items"]]), ([9, 10], [8, 11, 12, 13, 14]))
+
+    def test_blank_rows_and_columns_change_nothing(self):
+        base = checklist_rows(ITEMS)
+        wide = [r + ["", ""] for r in base]
+        blank = [[""] * 6]
+        a, b = (snap(self.build(rows)[0])["checklists"]["真人"] for rows in (base, wide[:6] + blank + wide[6:9] + blank + wide[9:] + blank * 3))
+        self.assertEqual([(i["id"], i["hash"]) for i in a["prechecks"] + a["items"]], [(i["id"], i["hash"]) for i in b["prechecks"] + b["items"]])
+        self.assertEqual((a["columns"], set(a["stats"]["rows"])), (b["columns"], set(b["stats"]["rows"])))
+
+    def test_values_seen_and_cells_filled_from_the_left(self):
+        rows = checklist_rows(ITEMS)
+        rows[0][3] = rows[1][3] = ""
+        rows[5][2:] = ["單一錢包", " 單一錢包 "]
+        c = snap(self.build(rows)[0])["checklists"]["真人"]
+        self.assertEqual(
+            (c["prechecks"][0]["values_seen"], [(x["site"], x["date"]) for x in c["columns"]]), (["單一錢包"], [("示範站", "12/28")] * 2)
+        )
+
+    def test_statistics_without_tested_row_is_accepted(self):
+        self.assertEqual(self.build(checklist_rows(ITEMS, stats=("通過", "未通過", "無法測試", "無此功能")))[1].returncode, 0)
+
+    def test_zero_width_and_spaces_do_not_change_ids_or_hashes(self):
+        a = self.build(checklist_rows(ITEMS))[0]
+        b = self.build(checklist_rows([("廠商\u200b入口圖 ", " 看得到這間廠商的圖")] + ITEMS[1:]))[0]
+        key = lambda s: [(i["id"], i["hash"]) for i in snap(s)["checklists"]["真人"]["items"]]
+        self.assertEqual(key(a), key(b))
+
+    def test_difference_from_the_template(self):
+        book = [("廠商入口圖", "說明不同")] + ITEMS[1:4] + [("團隊加的", "自己加")]
+        s, _ = self.build(checklist_rows(book))
+        self.assertEqual(snap(s)["vs_template"]["真人"], {"only_in_book": ["團隊加的"], "only_in_template": ["遊戲動畫"], "changed": ["廠商入口圖"]})
+        same, _ = self.build(checklist_rows(ITEMS))
+        self.assertEqual(snap(same)["vs_template"]["真人"], {"only_in_book": [], "only_in_template": [], "changed": []})
+        pre, _ = self.build(checklist_rows(ITEMS), template_rows=checklist_rows(ITEMS, prechecks=(("是否有大廳", "說明"), ("公版的題目", "說明"))))
+        self.assertEqual(snap(pre)["vs_template"]["真人"]["only_in_template"], ["公版的題目"])
+        self.assertEqual(snap(same)["sha256"], snap(self.build(checklist_rows(ITEMS), template_rows=checklist_rows(ITEMS[:2]))[0])["sha256"])
+
+    def test_red_samples(self):
+        base = checklist_rows(ITEMS)
+        drop = lambda label, col: [r for r in base if r[col] != label]
+        for name, rows in (
+            ("no_precheck_section", drop("事前確認", 0)),
+            ("no_items_section", drop("測試內容", 0)),
+            ("no_statistics", checklist_rows(ITEMS, stats=())),
+            ("one_verdict_label_missing", checklist_rows(ITEMS, stats=("已測試", "通過", "未通過", "無此功能"))),
+            ("extra_label", checklist_rows(ITEMS, stats=("已測試", "通過", "未通過", "無法測試", "無此功能", "略過"))),
+            ("header_label_missing", drop("測試平台", 1)),
+            ("item_name_blank", checklist_rows(ITEMS[:2] + [("", "只有說明")] + ITEMS[2:])),
+            ("no_item_at_all", checklist_rows([])),
+        ):
+            with self.subTest(name):
+                self.refused(*self.build(rows))
+
+    def test_capture_of_another_tab_is_refused(self):
+        self.refused(*self.build(checklist_rows(ITEMS), gid="99"))
+
+    def test_missing_capture_is_refused(self):
+        s, _ = self.prepare()
+        self.refused(s, run("build_snapshot.py", "--session", s))
+
+    def test_capture_edited_after_the_fact_is_refused(self):
+        def text(j):
+            j["rows"][8][1] = "改過"
+
+        def row(j):
+            del j["rows"][8]
+            del j["nums"][8]
+
+        for name, change in (("text", text), ("row_removed", row)):
+            with self.subTest(name):
+                s, raw = self.prepare()
+                f = put_capture(self, raw, "checklist-真人", checklist_rows(ITEMS), gid="11")
+                j = load(f)
+                change(j)
+                write_json(f, j)
+                self.refused(s, run("build_snapshot.py", "--session", s))
+
+    def test_csv_capture_with_a_merged_provider_cell(self):
+        rows = checklist_rows(ITEMS, providers=(("甲", "PC"), ("", "MOBILE")))
+        for gid, rc in (("11", 0), ("12", 2)):
+            with self.subTest(gid):
+                s, raw = self.prepare()
+                f = os.path.join(raw, "t.csv")
+                with open(f, "w", encoding="utf-8-sig", newline="") as fh:
+                    import csv
+
+                    csv.writer(fh).writerows(rows)
+                self.assertEqual(
+                    run(
+                        "sheet_capture.py",
+                        "put-csv",
+                        "--dir",
+                        raw,
+                        "--name",
+                        "checklist-真人",
+                        "--file",
+                        f,
+                        "--book-id",
+                        "BOOKPROV0001",
+                        "--gid",
+                        gid,
+                    ).returncode,
+                    0,
+                )
+                r = run("build_snapshot.py", "--session", s)
+                self.assertEqual(r.returncode, rc)
+                if rc == 0:
+                    c = snap(s)["checklists"]["真人"]
+                    self.assertEqual(([x["provider"] for x in c["columns"]], c["source"], c["hidden_known"]), (["甲", "甲"], "csv", False))
+
+
+class Canonicalise(unittest.TestCase):
+    TABLE = [
+        ("看樣板商入口", ["樣板商"], "看{遊戲商}入口", {"樣板商": 1}),
+        ("ZED9 與 zed9", ["Zed9"], "{遊戲商} 與 {遊戲商}", {"Zed9": 2}),
+        ("aqxb 到 QX 大廳", ["QX"], "aqxb 到 {遊戲商} 大廳", {"QX": 1}),
+        ("QX電子、QX2、(QX)", ["QX"], "{遊戲商}電子、QX2、({遊戲商})", {"QX": 2}),
+        ("A+ (電子) 入口", ["A+ (電子)"], "{遊戲商} 入口", {"A+ (電子)": 1}),
+        ("甲乙 與 甲", ["甲", "甲乙"], "{遊戲商} 與 {遊戲商}", {"甲": 1, "甲乙": 1}),
+        ("看樣板商入口", ["樣板商", "遊戲"], "看{遊戲商}入口", {"樣板商": 1, "遊戲": 0}),
+        ("沒有名稱", ["樣板商", ""], "沒有名稱", {"樣板商": 0}),
+    ]
+
+    def test_table(self):
+        import build_snapshot
+
+        for text, names, want, counts in self.TABLE:
+            with self.subTest(text, names=names):
+                self.assertEqual(build_snapshot.canonicalise(text, names), (want, counts))
+
+    def test_near_misses(self):
+        import build_snapshot
+
+        for text, name, n in (
+            ("看 zed 99 入口", "Zed99", 1),
+            ("Zed-99、ＺＥＤ９９", "Zed99", 2),
+            ("Zed99AB 大廳", "Zed99", 1),
+            ("看{遊戲商}入口", "Zed99", 0),
+            ("樣板 商", "樣板商", 1),
+            ("aqxb", "QX", 0),
+            ("Q X", "QX", 1),
+            ("QX2、QXAB", "QX", 2),
+            ("看樣板商 （電子）", "樣板商（電子）", 1),
+        ):
+            with self.subTest(text):
+                self.assertEqual(len(build_snapshot.near_misses(text, name)), n)
+
+
+class Cases(unittest.TestCase):
+    def ok(self, *a, **kw):
+        s, home, r = case_session(self, *a, **kw)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return snap(s)["cases"]
+
+    def refused(self, *a, **kw):
+        s, _, r = case_session(self, *a, **kw)
+        self.assertEqual(r.returncode, 2)
+        self.assertFalse(os.path.exists(os.path.join(s, "lists", "test-list.json")))
+        return " ".join(last_json(r)["problems"])
+
+    def test_template_name_becomes_the_placeholder_and_is_counted(self):
+        c = self.ok()
+        src = c["sources"]["甲"]
+        self.assertEqual([i["id"] for i in c["items"]], ["case/1", "case/2", "case/3"])
+        self.assertEqual((c["items"][0]["action"], c["items"][0]["expected"]), ("看{遊戲商}的遊戲商入口", "有{遊戲商}入口、圖片正常"))
+        self.assertEqual(c["items"][1]["path"], ["遊戲入口", "遊戲列表", "圖與名稱"])
+        self.assertEqual((src["from"], src["replaced"], src["leftover_template_name"], src["near_misses"]), ("template_cases", {"樣板商": 3}, 0, []))
+        self.assertEqual(src["site_columns"], [{"col": 7, "label": "示範站"}])
+        self.assertEqual(src["rows"]["case/2"], 3)
+
+    def test_name_in_the_group_column_and_other_spellings(self):
+        c = self.ok(cases_rows([("樣板商入口", "大廳", "", "看樣板商入口", "有 樣板 商 入口")]))
+        src = c["sources"]["甲"]
+        self.assertEqual((c["items"][0]["path"], src["replaced"]), (["{遊戲商}入口", "大廳", ""], {"樣板商": 2}))
+        self.assertEqual([(m["id"], m["field"]) for m in src["near_misses"]], [("case/1", "expected")])
+
+    def test_same_cases_for_another_provider_have_the_same_hashes(self):
+        a, b = self.ok(provider="甲"), self.ok(provider="乙")
+        self.assertEqual([i["hash"] for i in a["items"]], [i["hash"] for i in b["items"]])
+        self.assertEqual(a["list_sha256"], b["list_sha256"])
+
+    def test_two_providers_with_the_same_cases_share_one_list(self):
+        mine = cases_rows([tuple(x.replace("樣板商", "甲") for x in c) for c in CASES])
+        c = self.ok({"甲": mine, "乙": cases_rows(CASES)}, providers=[("甲", "電子"), ("乙", "電子")], book=({"name": "測試案例-甲", "gid": "15"},))
+        self.assertEqual(len(c["items"]), 3)
+        self.assertEqual((c["sources"]["甲"]["replaced"], c["sources"]["乙"]["replaced"]), ({"甲": 3, "樣板商": 0}, {"樣板商": 3}))
+
+    def test_two_providers_with_different_cases_are_refused(self):
+        text = self.refused(
+            {"甲": cases_rows(CASES[:1]), "乙": cases_rows(CASES)},
+            providers=[("甲", "電子"), ("乙", "電子")],
+            book=({"name": "測試案例-甲", "gid": "15"},),
+        )
+        self.assertIn("甲", text)
+        self.assertIn("乙", text)
+
+    def test_template_without_the_configured_name_is_refused(self):
+        self.assertIn("TEMPLATE_CASES_NAME", self.refused(cases_rows([tuple(x.replace("樣板商", "別的字") for x in c) for c in CASES])))
+
+    def test_template_that_names_no_provider(self):
+        self.assertEqual(
+            self.ok(env_text=GOOD_ENV.replace("TEMPLATE_CASES_NAME=樣板商", "TEMPLATE_CASES_NAME=none"))["items"][0]["action"], "看樣板商的遊戲商入口"
+        )
+
+    def test_no_case_template_configured(self):
+        self.assertIs(self.ok(env_text=NO_CASES_ENV), None)  # and no case tab in the workbook: no cases
+        c = self.ok(cases_rows([("入口", "", "", "看甲入口", "有入口")]), env_text=NO_CASES_ENV, book=({"name": "測試案例", "gid": "15"},))
+        src = c["sources"]["甲"]
+        self.assertEqual(
+            (c["items"][0]["action"], src["replaced"], src["leftover_template_name"], src["near_misses"]), ("看{遊戲商}入口", {"甲": 1}, 0, [])
+        )
+
+    def test_case_tab_in_the_workbook_wins_and_leftover_template_name_is_counted(self):
+        c = self.ok(
+            cases_rows([("遊戲入口", "遊戲商入口", "電腦版", "看甲的遊戲商入口", "有樣板商入口、圖片正常")]),
+            book=({"name": "測試案例", "gid": "15"},),
+        )
+        src = c["sources"]["甲"]
+        self.assertEqual((src["from"], src["gid"], src["leftover_template_name"]), ("book", "15", 1))
+        self.assertEqual((c["items"][0]["action"], c["items"][0]["expected"]), ("看{遊戲商}的遊戲商入口", "有{遊戲商}入口、圖片正常"))
+        self.assertEqual(
+            self.ok(provider="樣板商", book=({"name": "測試案例", "gid": "15"},))["sources"]["樣板商"]["leftover_template_name"], 0
+        )  # the provider the template was written for: nothing is left over
+
+    def test_provider_name_with_pattern_characters(self):
+        import common
+
+        name = "A+ (電子)\\1"
+        c = self.ok(cases_rows([("遊戲入口", "入口", "", f"看 {name} 入口", "有入口")]), provider=name, book=({"name": "測試案例", "gid": "15"},))
+        action = c["items"][0]["action"]
+        self.assertEqual(action, "看 {遊戲商} 入口")
+        self.assertEqual(common.fill_name(action, name), f"看 {name} 入口")
+
+    def test_blank_group_cells_mean_the_row_above(self):
+        full = cases_rows(
+            [("甲組", "一", "", "看樣板商", "好"), ("甲組", "一", "", "看圖", "好"), ("甲組", "二", "", "看字", "好"), ("乙組", "", "", "看色", "好")]
+        )
+        blank = [list(r) for r in full]
+        blank[2][1] = blank[2][2] = ""
+        blank[3][1] = ""  # as typed by hand, or a csv of merged cells
+        merged = [list(r) for r in full]
+        merged[2][2] = ""  # the reader repeats a merged 主測試項目 on every row
+        a, b, c = self.ok(full), self.ok(blank), self.ok(merged)
+        self.assertEqual([i["path"] for i in b["items"]], [["甲組", "一", ""], ["甲組", "一", ""], ["甲組", "二", ""], ["乙組", "", ""]])
+        self.assertEqual(a["list_sha256"], b["list_sha256"])
+        self.assertEqual(a["list_sha256"], c["list_sha256"])
+
+    def test_result_cells_already_in_the_tab(self):
+        rows = cases_rows(CASES)
+        rows[1][6], rows[3][6] = "PASS", " PASS "
+        self.assertEqual(self.ok(rows)["sources"]["甲"]["values_seen"], ["PASS"])
+
+    def test_number_gap_names_the_hidden_rows(self):
+        import build_snapshot
+
+        rows = cases_rows(CASES)
+        parsed, problems = build_snapshot.parse_cases(
+            {"rows": [rows[0], rows[1], rows[3]], "nums": [1, 2, 48], "hidden_rows": [47], "hidden_known": True}, []
+        )
+        self.assertIs(parsed, None)
+        self.assertIn("47", " ".join(problems))
+
+    def test_group_title_rows_count_for_the_rows_below(self):
+        for name, title in (
+            ("in_its_own_column", ["", "乙組"] + [""] * 6),
+            ("merged_across_the_table", ["乙組"] * 8),
+            ("merged_and_read_from_a_csv", ["乙組"] + [""] * 7),
+        ):
+            with self.subTest(name):
+                rows = cases_rows([("甲組", "一", "", "看樣板商", "好"), ("", "", "", "看圖", "好")])
+                rows.insert(2, title)
+                c = self.ok(rows)
+                self.assertEqual(([i["path"] for i in c["items"]], c["sources"]["甲"]["values_seen"]), ([["甲組", "一", ""], ["乙組", "", ""]], []))
+
+    def test_index_and_applies(self):
+        import build_snapshot as b
+
+        s, _, _ = case_session(self, providers=[("甲", "電子"), ("乙", "捕魚")])
+        t = snap(s)
+        ix = b.index_items(t)
+        self.assertEqual(len(ix), 15)  # 2 types × (5 items + 1 pre-check) + 3 cases
+        self.assertEqual(
+            (ix["case/1"]["name"], ix["case/1"]["label"], ix["case/1"]["text"]),
+            ("case 1", "case 1 看{遊戲商}的遊戲商入口", "看{遊戲商}的遊戲商入口；預期：有{遊戲商}入口、圖片正常"),
+        )
+        a, z = {"name": "甲", "type": "電子"}, {"name": "乙", "type": "捕魚"}
+        self.assertEqual(
+            [b.applies(t, i, p) for i, p in (("case/1", a), ("case/1", z), ("捕魚/測試內容/廠商名稱#1", a), ("捕魚/測試內容/廠商名稱#1", z))],
+            [True, False, False, True],
+        )
+
+    def test_two_items_with_one_name_can_be_told_apart(self):
+        import build_snapshot as b
+
+        ix = b.index_items(snap(case_session(self, items=ITEMS + [("廠商名稱", "另一處")])[0]))
+        self.assertEqual([ix[f"電子/測試內容/廠商名稱#{k}"]["label"] for k in (1, 2)], ["廠商名稱（第 1 個）", "廠商名稱（第 2 個）"])
+        self.assertEqual(ix["電子/測試內容/遊戲動畫#1"]["label"], "遊戲動畫")
+
+    def test_label_of_a_case_with_line_breaks_is_one_line(self):
+        import build_snapshot as b
+
+        ix = b.index_items(snap(case_session(self, cases_rows([("入口", "", "", "看樣板商\n再看圖片", "好")]))[0]))
+        self.assertEqual((ix["case/1"]["label"], ix["case/1"]["text"]), ("case 1 看{遊戲商} 再看圖片", "看{遊戲商}\n再看圖片；預期：好"))
+
+    def test_link_column(self):
+        rows = cases_rows(CASES, link_col=True)
+        rows[1][-1] = "廠商入口圖、廠商名稱"
+        self.assertEqual(self.ok(rows)["items"][0]["links"], ["廠商入口圖", "廠商名稱"])
+
+    def test_red_samples(self):
+        base = cases_rows(CASES)
+        copy = lambda: [list(r) for r in base]
+        gap, dup, empty, nohdr, nonum = copy(), copy(), copy(), copy(), copy()
+        gap[3][0] = "4"
+        dup[3][0] = "2"
+        empty[2][4] = ""
+        nohdr[0][5] = "預期"
+        nonum.append(["", "維護", "", "", "新加的還沒編號", "進不去", "", ""])
+        only_expected = copy()
+        only_expected.append(["", "", "", "", "", "只有預期", "", ""])
+        for name, rows in (
+            ("number_gap", gap),
+            ("number_repeated", dup),
+            ("action_blank", empty),
+            ("header_renamed", nohdr),
+            ("content_without_a_number", nonum),
+            ("expected_without_a_number", only_expected),
+        ):
+            with self.subTest(name):
+                self.refused(rows)
+        self.refused(
+            base[:1], book=({"name": "測試案例", "gid": "15"},)
+        )  # a tab with only its header row (from the workbook, so that the template name is not what refuses it)
+
+
+class Diff(unittest.TestCase):
+    MORE = ("維護", "緊急維護", "", "開啟維護", "進不去")
+
+    def test_first_use_then_compared_with_the_last_confirmed_lists(self):
+        s1, home, r1 = case_session(self)
+        self.assertEqual(last_json(r1)["diff_counts"], {"checklist/電子": {"first_use": True}, "cases": {"first_use": True}})
+        remember(home, s1)
+        changed = [CASES[0], CASES[1][:4] + ("圖片正常沒有破圖",), self.MORE]
+        d = snap(case_session(self, cases_rows(changed), provider="乙", home=home)[0])["diff"]  # another provider, same lists
+        self.assertEqual(d["cases"], {"first_use": False, "added": [], "removed": [], "changed": ["case/2", "case/3"]})
+        self.assertEqual(d["checklist/電子"], {"first_use": False, "added": [], "removed": [], "changed": []})
+
+    def test_only_confirmed_lists_are_remembered(self):
+        s1, home, _ = case_session(self)
+        remember(home, s1)
+        self.assertEqual(
+            snap(case_session(self, cases_rows(CASES[:2]), home=home)[0])["diff"]["cases"]["removed"],
+            [{"id": "case/3", "label": "case 3 每款遊戲下一注"}],
+        )  # never confirmed
+        d = snap(case_session(self, cases_rows(CASES + [self.MORE]), home=home)[0])["diff"]["cases"]
+        self.assertEqual((d["added"], d["removed"]), (["case/4"], []))  # still compared with s1
+
+    def test_remembering_one_list_keeps_the_others(self):
+        s1, home, _ = case_session(self)
+        remember(home, s1)
+        s2, _, _ = case_session(self, providers=[("乙", "捕魚")], home=home)
+        remember(home, s2)
+        d = snap(case_session(self, providers=[("甲", "電子"), ("乙", "捕魚")], home=home)[0])["diff"]
+        self.assertEqual({k: x["first_use"] for k, x in d.items()}, {"checklist/電子": False, "checklist/捕魚": False, "cases": False})
+
+    def test_snapshot_hash_ignores_build_time_and_diff(self):
+        s1, home, _ = case_session(self)
+        a = snap(s1)["sha256"]
+        remember(home, s1)
+        self.assertEqual(snap(case_session(self, home=home)[0])["sha256"], a)
+
+
+if __name__ == "__main__":
+    unittest.main()

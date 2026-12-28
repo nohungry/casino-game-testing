@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""build_snapshot.py — 把讀到的分頁整理成這次要測的清單，存成 lists/test-list.json。之後的程式只認這一份。
+
+用法：
+  python3 scripts/checklist/build_snapshot.py --session <測試階段資料夾>
+
+執行前要先用 book_tabs.py 產生 lists/tabs.json，並把裡面 to_capture 與 to_compare 列出的分頁都讀進 lists/raw/。
+
+做的事：
+  1. 每一份擷取檔都核對：存檔以後沒有被改過、是 tabs.json 列的那一本試算表的那一個分頁。
+  2. 整理全檢表與 test case（分頁規定的樣子見 sheet_parse.py）。不同就停下，列出全部問題。
+  3. test case 裡的遊戲商名稱換成 {遊戲商}。公版裡一次都找不到 TEMPLATE_CASES_NAME 那個名稱就停下，
+     不會用著別間遊戲商的名稱測。寫法不同、沒有換的列在 near_misses。
+  4. 表單與公版都有的全檢表，記下兩邊的差異（vs_template）。
+  5. 跟上次確認過的同一種清單比對（diff）。上次的清單存在共用資料夾的 lists-seen.json，確認計畫時才更新。
+
+一次測試只用一份 test case：兩間遊戲商的內容（名稱以外）不同時停下，請分開測。
+
+最後一行輸出各份清單的項數與差異筆數。
+退出碼：0 成功；2 擷取檔或分頁有問題（沒有寫入任何東西）。
+"""
+import os
+import sys
+
+import common
+import sheet_capture
+from sheet_parse import VERDICT_LABELS, canonicalise, near_misses, parse_cases, parse_checklist
+
+LISTS_SEEN = "lists-seen.json"
+NOT_IN_HASH = ("built_at", "diff", "vs_template", "sha256")  # 每次可能不同、但不影響清單內容的鍵
+
+
+class Refused(Exception):
+    """不能產生清單。參數是給使用者看的說明，一個參數一條。"""
+
+
+# ---- 清單存檔的共用函式：其他程式用這些，不自己拆存檔的內容 ----
+
+
+def content_hash(snapshot):
+    """清單內容的雜湊；重算就知道存檔有沒有被改過。"""
+    return common.sha256_text(common.canon_sorted({k: v for k, v in snapshot.items() if k not in NOT_IN_HASH}))
+
+
+def _checklist_entries(type_name, checklist):
+    for section, key in (("precheck", "prechecks"), ("item", "items")):
+        names = [item["name"] for item in checklist[key]]
+        for item in checklist[key]:
+            nth = item["id"].rpartition("#")[2]
+            label = f"{item['name']}（第 {nth} 個）" if names.count(item["name"]) > 1 else item["name"]
+            yield {"id": item["id"], "section": section, "type": type_name, "name": item["name"], "text": item["desc"], "label": label,
+                   "hash": item["hash"]}
+
+
+def _case_entry(case):
+    name = f"case {case['no']}"
+    return {"id": case["id"], "section": "case", "type": None, "name": name, "text": f"{case['action']}；預期：{case['expected']}",
+            "label": f"{name} {common.norm(case['action'])}", "hash": case["hash"]}
+
+
+def index_items(snapshot):
+    """每一項（事前確認、測試項目、case）依識別碼排好。label 是給人看的名稱，一定是一行。"""
+    entries = [entry for type_name, checklist in snapshot["checklists"].items() for entry in _checklist_entries(type_name, checklist)]
+    if snapshot["cases"]:
+        entries += [_case_entry(case) for case in snapshot["cases"]["items"]]
+    return {entry["id"]: entry for entry in entries}
+
+
+def applies(snapshot, item_id, provider):
+    """這一項適不適用這間遊戲商：全檢表看類型；case 看這間有沒有用到 test case。"""
+    if item_id.startswith("case/"):
+        return bool(snapshot["cases"]) and provider["name"] in snapshot["cases"]["sources"]
+    return item_id.split("/")[0] == provider["type"]
+
+
+# ---- 跟上次確認過的清單比對 ----
+
+
+def _lists_in(snapshot):
+    """{清單名稱: {識別碼: {"hash", "label"}}}。清單名稱是 checklist/<類型> 或 cases。"""
+    lists = {f"checklist/{type_name}": {} for type_name in snapshot["checklists"]}
+    if snapshot["cases"]:
+        lists["cases"] = {}
+    for item in index_items(snapshot).values():
+        name = "cases" if item["section"] == "case" else f"checklist/{item['type']}"
+        lists[name][item["id"]] = {"hash": item["hash"], "label": item["label"]}
+    return lists
+
+
+def _lists_seen():
+    path = os.path.join(common.home_dir(), LISTS_SEEN)
+    return common.read_json(path) if os.path.exists(path) else {"schema": 1, "lists": {}}
+
+
+def remember_lists(snapshot):
+    """把這次的清單記成「上次確認過的」。只換這次有的清單，其他的留著。確認計畫時才呼叫。"""
+    seen = _lists_seen()
+    for name, items in _lists_in(snapshot).items():
+        seen["lists"][name] = {"confirmed_at": common.now_ts(), "items": items}
+    common.write_json_atomic(os.path.join(common.home_dir(), LISTS_SEEN), seen)
+
+
+def _changes(before, now):
+    return {
+        "first_use": False,
+        "added": [i for i in now if i not in before],
+        "removed": [{"id": i, "label": item["label"]} for i, item in before.items() if i not in now],
+        "changed": [i for i, item in now.items() if i in before and before[i]["hash"] != item["hash"]],
+    }
+
+
+def compare_with_last_time(snapshot):
+    seen = _lists_seen()["lists"]
+    return {name: _changes(seen[name]["items"], items) if name in seen else {"first_use": True} for name, items in _lists_in(snapshot).items()}
+
+
+# ---- 由擷取檔產生清單 ----
+
+
+def read_capture(session, entry):
+    """tabs.json 列的一個分頁的擷取檔；沒有讀過、被改過、或是別的分頁，都擋下。"""
+    capture, problems = sheet_capture.load_capture(os.path.join(session, "lists", "raw", entry["key"] + ".json"))
+    if problems:
+        raise Refused(*problems)
+    if capture["kind"] != "sheet" or (capture["book_id"], capture["gid"]) != (entry["book_id"], entry["gid"]):
+        raise Refused(f"lists/raw/{entry['key']}.json 是另一個分頁的內容，要重新讀取")
+    return capture
+
+
+def about_source(entry, capture):
+    """這份清單從哪裡讀來的。"""
+    return {
+        "source_key": entry["key"],
+        "from": entry["from"],
+        "source": capture["source"],
+        "book_id": capture["book_id"],
+        "gid": capture["gid"],
+        "tab_name": entry["tab_name"],
+        "capture_sha256": capture["sha256"],
+        "hidden_rows": capture["hidden_rows"],
+        "hidden_known": capture["hidden_known"],
+    }
+
+
+def parsed_or_refused(entry, result):
+    parsed, problems = result
+    if problems:
+        raise Refused(*(f"{entry['tab_name'] or 'test case 公版'}：{problem}" for problem in problems))
+    return parsed
+
+
+def read_checklist(session, entry, type_name):
+    capture = read_capture(session, entry)
+    return {**about_source(entry, capture), **parsed_or_refused(entry, parse_checklist(capture, type_name))}
+
+
+def providers_without_column(checklist, names):
+    """分頁裡沒有電腦版欄位的遊戲商。"""
+    have = {column["provider"].lower() for column in checklist["columns"] if column["platform"].upper() == "PC"}
+    return [name for name in names if common.norm(name).lower() not in have]
+
+
+def difference(checklist, template):
+    """表單的全檢表跟公版差在哪些項目（名稱）。"""
+    book, other = ({item["id"]: item for item in c["prechecks"] + c["items"]} for c in (checklist, template))
+    return {
+        "only_in_book": [item["name"] for i, item in book.items() if i not in other],
+        "only_in_template": [item["name"] for i, item in other.items() if i not in book],
+        "changed": [item["name"] for i, item in book.items() if i in other and other[i]["hash"] != item["hash"]],
+    }
+
+
+def other_spellings(items, name):
+    """各項 case 裡寫法不同、沒有換掉的遊戲商名稱。"""
+    texts = ((item["id"], field, text) for item in items
+             for field, texts in (("path", item["path"]), ("action", [item["action"]]), ("expected", [item["expected"]])) for text in texts)
+    return [{"id": i, "field": field, "text": found} for i, field, text in texts for found in near_misses(text, name)]
+
+
+def read_cases(session, entry, provider, template_name):
+    """一間遊戲商的 test case，回傳（各項 case, 來源）。template_name 是 case 公版裡寫的遊戲商名稱；沒有就是 None。"""
+    capture = read_capture(session, entry)
+    from_template = entry["from"] == "template_cases"
+    names = [name for name in ([template_name] if from_template else [provider, template_name]) if name]
+    parsed = parsed_or_refused(entry, parse_cases(capture, names))
+    if from_template and template_name and not parsed["replaced"][template_name]:
+        raise Refused(f"case 公版裡找不到設定檔 TEMPLATE_CASES_NAME 寫的「{template_name}」，沒辦法換成「{provider}」；請核對公版裡寫的名稱")
+    left_over = 0
+    if not from_template and template_name and template_name.lower() != provider.lower():
+        left_over = parsed["replaced"][template_name]
+    items = parsed.pop("items")
+    source = {
+        **about_source(entry, capture),
+        **parsed,
+        "leftover_template_name": left_over,
+        "near_misses": other_spellings(items, template_name) if template_name else [],
+    }
+    return items, source
+
+
+def one_case_list(lists):
+    """各遊戲商的 test case 必須是同一份。lists 是 {遊戲商: 各項 case}。"""
+    same = {name: [(case["id"], case["hash"]) for case in cases] for name, cases in lists.items()}
+    first = next(iter(lists))
+    for name in lists:
+        if same[name] != same[first]:
+            raise Refused(f"「{first}」與「{name}」的 test case 內容不同，請分開測")
+    return lists[first]
+
+
+def build(session):
+    """lists/test-list.json 的內容。"""
+    tabs = common.read_json(os.path.join(session, "lists", "tabs.json"))
+    template_cases = common.read_json(os.path.join(session, "config.json"))["template_cases"] or {}
+    entries = {entry["key"]: entry for entry in tabs["to_capture"] + tabs["to_compare"]}
+
+    checklists, vs_template = {}, {}
+    for type_name in tabs["types"]:
+        checklist = read_checklist(session, entries[f"checklist-{type_name}"], type_name)
+        names = [p["name"] for p in tabs["providers"] if p["type"] == type_name]
+        checklists[type_name] = {**checklist, "providers_without_column": providers_without_column(checklist, names)}
+        template = entries.get(f"template-checklist-{type_name}")
+        if template:
+            vs_template[type_name] = difference(checklist, read_checklist(session, template, type_name))
+
+    case_lists, sources = {}, {}
+    for provider in tabs["cases"]:
+        entry = entries["cases-" + common.safe_name(provider)]
+        case_lists[provider], sources[provider] = read_cases(session, entry, provider, template_cases.get("name"))
+    cases = None
+    if case_lists:
+        items = one_case_list(case_lists)
+        cases = {"items": items, "list_sha256": common.sha256_text(common.canon([[case["id"], case["hash"]] for case in items])), "sources": sources}
+
+    snapshot = {"schema": 1, "built_at": common.now_ts(), "verdict_labels": VERDICT_LABELS, "checklists": checklists, "cases": cases}
+    return {**snapshot, "diff": compare_with_last_time(snapshot), "vs_template": vs_template, "sha256": content_hash(snapshot)}
+
+
+def counts(snapshot):
+    """各份清單的項數，以及跟上次比的差異筆數。"""
+    result = {type_name: {"items": len(c["items"]), "prechecks": len(c["prechecks"]), "hidden_rows": len(c["hidden_rows"])}
+              for type_name, c in snapshot["checklists"].items()}
+    result["cases"] = len(snapshot["cases"]["items"]) if snapshot["cases"] else None
+    diff_counts = {name: diff if diff["first_use"] else {key: len(diff[key]) for key in ("added", "removed", "changed")}
+                   for name, diff in snapshot["diff"].items()}
+    return {"counts": result, "diff_counts": diff_counts}
+
+
+def main(argv=None):
+    common.setup_io()
+    ap = common.ArgParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--session", required=True, help="session_init.py 建立的資料夾")
+    a = ap.parse_args(argv)
+    try:
+        snapshot = build(a.session)
+        common.write_json_atomic(os.path.join(a.session, "lists", "test-list.json"), snapshot)
+    except Refused as e:
+        return common.fail(list(e.args))
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return common.fail([f"--session：{a.session} 裡的檔案不完整，要先執行 book_tabs.py（{type(e).__name__}）"])
+    common.emit({"ok": True, **counts(snapshot)})
+    return common.EXIT_OK
+
+
+if __name__ == "__main__":
+    sys.exit(main())
