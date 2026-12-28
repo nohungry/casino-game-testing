@@ -30,9 +30,11 @@ AI 可以做什麼，以 `CLAUDE.md`「按清單測試的額外授權」為準�
 
 下面用 `<S>` 代表那個資料夾的絕對路徑。每支程式的最後一行是一個 JSON，`ok` 是 `false` 時照它說的處理，不要繞過。
 
+指令裡的路徑、名稱、識別碼都照範例放在單引號裡；裡面剛好有單引號時，那一個寫成 `'\''`。不要改成雙引號，雙引號裡的 `$` 與反引號會被改掉。
+
 ## 開始之前
 
-1. **設定檔**：執行 `python3 scripts/checklist/config.py --env <設定檔>`。沒有設定檔，請測試人員把 `.env.example` 複製成 `.env` 後自己填；填錯就把程式印出的問題轉告。**AI 不開設定檔**，只看這支程式的輸出。
+1. **設定檔**：執行 `python3 scripts/checklist/config.py --env '<設定檔>'`。沒有設定檔，請測試人員把 `.env.example` 複製成 `.env` 後自己填；填錯就把程式印出的問題轉告。**AI 不開設定檔**，只看這支程式的輸出。
 2. **瀏覽器**：照 [`test-game-brand`](../test-game-brand/SKILL.md)「瀏覽器就緒」的步驟 1～4 做。AI 開空白頁；測試人員在那個視窗到站點登入前台，再開一個分頁登入後台。
 3. **讀試算表**：用測試人員已登入 Google 的瀏覽器（Claude in Chrome 擴充功能），動手前先問可不可以用。沒有這個工具就照下面的「瀏覽器不能用時」。
 
@@ -40,7 +42,7 @@ AI 可以做什麼，以 `CLAUDE.md`「按清單測試的額外授權」為準�
 
 ### 1. 建立這次的資料夾
 
-`python3 scripts/checklist/session_init.py --env <設定檔> --mode regression --book "<表單連結>"`；有 `--new` 時 `--mode new_provider`。
+`python3 scripts/checklist/session_init.py --env '<設定檔>' --mode regression --book '<表單連結>'`；有 `--new` 時 `--mode new_provider`。
 
 最後一行的 `session` 就是 `<S>`。
 
@@ -60,33 +62,33 @@ AI 可以做什麼，以 `CLAUDE.md`「按清單測試的額外授權」為準�
 5. 每一段都原文存起來，內容用加引號的 here-document 送：
 
    ```bash
-   python3 scripts/checklist/sheet_capture.py piece --dir "<S>/lists/raw" --name <名稱> --index <i> --sha256 <那一段的 sha256> <<'PIECE'
+   python3 scripts/checklist/sheet_capture.py piece --dir '<S>/lists/raw' --name '<名稱>' --index <i> --sha256 <那一段的 sha256> <<'PIECE'
    <那一段的 text>
    PIECE
    ```
-6. 存成擷取檔：`python3 scripts/checklist/sheet_capture.py put --dir "<S>/lists/raw" --name <名稱> --sha256 <全部內容的 sha256> --reader-sha256 <readerSha256> --pieces <count>`
+6. 存成擷取檔：`python3 scripts/checklist/sheet_capture.py put --dir '<S>/lists/raw' --name '<名稱>' --sha256 <全部內容的 sha256> --reader-sha256 <readerSha256> --pieces <count>`
 7. 讀完就關掉那個分頁。
 
-某一段被擋下就重送一次。同一段被擋下兩次，多半是瀏覽器工具把長數字遮掉了，**不要想辦法繞過**：請測試人員把那個分頁下載成 csv，改用 `python3 scripts/checklist/sheet_capture.py put-csv --dir "<S>/lists/raw" --name <名稱> --file <csv 檔> --book-id <試算表編號> --gid <gid>`。
+某一段被擋下就重送一次。同一段被擋下兩次，多半是瀏覽器工具把長數字遮掉了，**不要想辦法繞過**：請測試人員把那個分頁下載成 csv，改用 `python3 scripts/checklist/sheet_capture.py put-csv --dir '<S>/lists/raw' --name '<名稱>' --file '<csv 檔>' --book-id '<試算表編號>' --gid <gid>`。
 
-**瀏覽器不能用時**：請測試人員給每個分頁的名稱，以及點到那個分頁時網址裡的 gid，用 `python3 scripts/checklist/sheet_capture.py put-index --dir "<S>/lists/raw" --name <名稱> --book-id <試算表編號> --title "<試算表名稱>" --tab "<分頁名稱>=<gid>"`（每個分頁一個 `--tab`，全部都要列），各分頁再用 `put-csv`。
+**瀏覽器不能用時**：請測試人員給每個分頁的名稱，以及點到那個分頁時網址裡的 gid，用 `python3 scripts/checklist/sheet_capture.py put-index --dir '<S>/lists/raw' --name '<名稱>' --book-id '<試算表編號>' --title '<試算表名稱>' --tab '<分頁名稱>=<gid>'`（每個分頁一個 `--tab`，全部都要列），各分頁再用 `put-csv`。
 
 擷取檔存好以後不要手動改，改過的會被擋下。
 
 ### 3. 讀要用的分頁
 
-1. `python3 scripts/checklist/book_tabs.py --session "<S>" --provider "<遊戲商>:<類型>"`，每間遊戲商一個 `--provider`。
+1. `python3 scripts/checklist/book_tabs.py --session '<S>' --provider '<遊戲商>:<類型>'`，每間遊戲商一個 `--provider`。
 2. 把輸出的 `to_capture` 與 `to_compare` 每一個都讀進來：名稱用 `key`，試算表編號用 `book_id`，分頁用 `gid`。
 
 ### 4. 產生這次的清單
 
-`python3 scripts/checklist/build_snapshot.py --session "<S>"`
+`python3 scripts/checklist/build_snapshot.py --session '<S>'`
 
 被擋下時停下，把程式說的轉告測試人員：可能是表單的樣子不同、有項目沒編號，或公版裡找不到 `TEMPLATE_CASES_NAME` 寫的那個名稱。不要自己改清單。
 
 ### 5. 核對站點
 
-`python3 scripts/checklist/host_check.py --session "<S>" --front-host <前台分頁網址的主機名> --admin-host <後台分頁網址的主機名>`
+`python3 scripts/checklist/host_check.py --session '<S>' --front-host '<前台分頁網址的主機名>' --admin-host '<後台分頁網址的主機名>'`
 
 主機名從兩個分頁現在的網址讀出，不要抄設定檔。被擋下就停止，不看大廳也不看後台。
 
@@ -110,7 +112,7 @@ AI 可以做什麼，以 `CLAUDE.md`「按清單測試的額外授權」為準�
 
 ### 8. 寫計畫
 
-1. `python3 scripts/checklist/plan_cache.py suggest --session "<S>"`：`known` 是上次確認過的測法，照用；`unknown` 要自己寫。
+1. `python3 scripts/checklist/plan_cache.py suggest --session '<S>'`：`known` 是上次確認過的測法，照用；`unknown` 要自己寫。
 2. 寫 `<S>/plan.json`，欄位見 `docs/checklist-run.md` 第 4 節。`<S>/lists/test-list.json` 的每一項剛好一筆：test case、全檢表的測試項目、事前確認都要。
 
 **怎麼寫**：
@@ -131,14 +133,20 @@ AI 可以做什麼，以 `CLAUDE.md`「按清單測試的額外授權」為準�
 
 ### 9. 檢查計畫
 
-`python3 scripts/checklist/plan_validate.py --session "<S>"`，改到沒有問題為止。
+`python3 scripts/checklist/plan_validate.py --session '<S>'`，改到沒有問題為止。
 
 ### 10. 請測試人員確認
 
-1. `python3 scripts/checklist/plan_render.py --session "<S>"`，把印出的內容**整份原樣**貼給測試人員（放在程式碼區塊裡），不摘要、不刪減。測試人員看不到程式的輸出，一定要貼。
+1. `python3 scripts/checklist/plan_render.py --session '<S>'`，把印出的內容**整份原樣**貼給測試人員（放在程式碼區塊裡），不摘要、不刪減。測試人員看不到程式的輸出，一定要貼。
 2. 等測試人員回覆。帶條件的回覆（「可以，但是…」）不是同意：先改 `plan.json`，從步驟 9 重來。
-3. 同意後執行 `python3 scripts/checklist/plan_approve.py approve --session "<S>" --front-host <主機名> --admin-host <主機名> --quote "<測試人員的原話>"`。主機名在這時候重新從兩個分頁的網址讀。
-4. `python3 scripts/checklist/plan_cache.py store --session "<S>"`
+3. 同意後把回覆原樣送進去。主機名在這時候重新從兩個分頁的網址讀：
+
+   ```bash
+   python3 scripts/checklist/plan_approve.py approve --session '<S>' --front-host '<主機名>' --admin-host '<主機名>' <<'QUOTE'
+   <測試人員的原話>
+   QUOTE
+   ```
+4. `python3 scripts/checklist/plan_cache.py store --session '<S>'`
 
 計畫印出之後改過任何地方，都要重新印、重新確認；已經確認過的計畫再改，`approve` 要加 `--replace`。
 
@@ -148,9 +156,9 @@ AI 可以做什麼，以 `CLAUDE.md`「按清單測試的額外授權」為準�
 
 ### 1. 開跑前核對
 
-`python3 scripts/checklist/plan_approve.py check --session "<S>" --front-host <主機名> --admin-host <主機名>`。被擋下就停止，照它說的處理。
+`python3 scripts/checklist/plan_approve.py check --session '<S>' --front-host '<主機名>' --admin-host '<主機名>'`。被擋下就停止，照它說的處理。
 
-接著執行 `python3 scripts/checklist/summary.py --session "<S>"`，從 `<S>/status.json` 看還有哪些沒測；每一項的 `unfinished` 是還沒有結果的遊戲或入口，未通過的項目也要把其他遊戲測完。中斷後接著跑也是從這裡看，不要用「有沒有紀錄」判斷。
+接著執行 `python3 scripts/checklist/summary.py --session '<S>'`，從 `<S>/status.json` 看還有哪些沒測；每一項的 `unfinished` 是還沒有結果的遊戲或入口，未通過的項目也要把其他遊戲測完。中斷後接著跑也是從這裡看，不要用「有沒有紀錄」判斷。
 
 ### 2. 順序
 
@@ -174,7 +182,7 @@ AI 可以做什麼，以 `CLAUDE.md`「按清單測試的額外授權」為準�
     "kind": "visual", "verdict": "pass", "observed": {"looked_at": "<看了哪裡>", "seen": "<看到什麼>"},
     "evidence": ["evidence/<檔名>.png"], "method": "supplement", "reason_code": null, "note": ""}
    ```
-3. `python3 scripts/checklist/checks_append.py row --session "<S>" --file "<S>/row.json"`
+3. `python3 scripts/checklist/checks_append.py row --session '<S>' --file '<S>/row.json'`
 
 各種類要寫什麼見 `docs/checklist-run.md` 第 3 節。`observed` 只寫實際看到的，沒看到就不要寫。`target` 照範圍：`game` 填遊戲、`entrance` 填入口、`provider` 兩個都是 `null`。
 
@@ -183,7 +191,7 @@ AI 可以做什麼，以 `CLAUDE.md`「按清單測試的額外授權」為準�
 ### 4. 各種情況
 
 - **未通過**：重新操作一次、重新截圖，再寫一筆。只出現一次不算數。兩次結果不同時照實寫，由測試人員決定。
-- **遊戲打不開**：開啟遊戲的項目寫未通過，試滿三次，每次一筆。仍然打不開就執行 `python3 scripts/checklist/checks_append.py substitute --session "<S>" --provider "<遊戲商>" --from "<遊戲>" --to "<替補>"`，其他項目改用替補測。替補照計畫的順序；用完了就問測試人員。新遊戲商沒有替補：寫滿三次就換下一款遊戲，這款的其他項目留在沒測。
+- **遊戲打不開**：開啟遊戲的項目寫未通過，試滿三次，每次一筆。仍然打不開就執行 `python3 scripts/checklist/checks_append.py substitute --session '<S>' --provider '<遊戲商>' --from '<遊戲>' --to '<替補>'`，其他項目改用替補測。替補照計畫的順序；用完了就問測試人員。新遊戲商沒有替補：寫滿三次就換下一款遊戲，這款的其他項目留在沒測。
 - **載入 60 秒沒反應**：照 `CLAUDE.md`「卡住換新分頁」，開新分頁從大廳網址重來。算一次打不開。
 - **沒有這個功能**：計畫列的每個地方都看過、都有截圖，`verdict` 寫 `no_feature`，`observed.searched` 逐一寫 `place` 與 `evidence`（第幾張截圖，從 0 起）。沒找完就不要寫。
 - **無法測試**：只限 `docs/checklist-run.md` 列的原因，填 `reason_code`。網路或站點不通時，先確認別間遊戲商也這樣，再寫 `environment_down`。
@@ -192,12 +200,12 @@ AI 可以做什麼，以 `CLAUDE.md`「按清單測試的額外授權」為準�
 
 ### 5. 一間遊戲商測完：核對與複查
 
-1. `python3 scripts/checklist/checks_validate.py --session "<S>"`。有不算數的結果，照原因重測一次。
+1. `python3 scripts/checklist/checks_validate.py --session '<S>'`。有不算數的結果，照原因重測一次。
 2. 複查。一包裝不下全部，**重複到 `package` 是 `null`**：
-   1. `python3 scripts/checklist/audit.py prepare --session "<S>"`
+   1. `python3 scripts/checklist/audit.py prepare --session '<S>'`
    2. 派發 `checklist-auditor`，提示只給 `<S>/<輸出的 dir>` 這個資料夾的絕對路徑，不要說原本的結果，也不要說裡面混了什麼。
-   3. `python3 scripts/checklist/audit.py compare --session "<S>" --package <輸出的 package>`。這一包不算時，重新 `prepare`，換一個新的代理。連續兩包不算就停下，告訴測試人員。
-3. `python3 scripts/checklist/summary.py --session "<S>"`
+   3. `python3 scripts/checklist/audit.py compare --session '<S>' --package <輸出的 package>`。這一包不算時，重新 `prepare`，換一個新的代理。連續兩包不算就停下，告訴測試人員。
+3. `python3 scripts/checklist/summary.py --session '<S>'`
 
 代理清單裡沒有 `checklist-auditor` 時，請測試人員重新啟動 Claude Code。不要用別的代理代替，也不要自己判讀。
 
@@ -207,10 +215,14 @@ AI 可以做什麼，以 `CLAUDE.md`「按清單測試的額外授權」為準�
 2. 「待人工確認」的項目整理成一份清單，一次問完：每一項附看到什麼、為什麼要確認、截圖的位置。
 3. 測試人員回覆後逐項寫入，原話照抄：
 
-   `python3 scripts/checklist/checks_append.py ruling --session "<S>" --item "<識別碼>" --provider "<遊戲商>" --verdict <結果> --quote "<原話>"`
+   ```bash
+   python3 scripts/checklist/checks_append.py ruling --session '<S>' --item '<識別碼>' --provider '<遊戲商>' --verdict <結果> <<'QUOTE'
+   <原話>
+   QUOTE
+   ```
 
-   - 裁決整項時不寫 `--game`；只裁決一款遊戲寫 `--game "<遊戲>"`，一個入口寫 `--entrance "<入口>"`。
-   - 事前確認用 `--answer "<答案>"`，不用 `--verdict`。
+   - 裁決整項時不寫 `--game`；只裁決一款遊戲寫 `--game '<遊戲>'`，一個入口寫 `--entrance '<入口>'`。
+   - 事前確認用 `--answer '<答案>'`，不用 `--verdict`。
    - 測試人員確認這間遊戲商沒有這個功能時加 `--remember`，下次同站同遊戲商就不用再問。
 4. 再執行一次 `summary.py`，說出最後的完成度。
 
@@ -218,14 +230,28 @@ AI 可以做什麼，以 `CLAUDE.md`「按清單測試的額外授權」為準�
 
 ### 7. 測試中途
 
-- **測試人員決定某一項這次不測**：`python3 scripts/checklist/checks_append.py skip --session "<S>" --item "<識別碼>" --quote "<原話>"`，只有一間不測時加 `--provider "<遊戲商>"`。跳過的是 case 時，先看計畫裡哪些全檢表項目的 `derive_from` 有它，告訴測試人員這些也會跟著不測。
+- **測試人員決定某一項這次不測**：照下面寫入，只有一間不測時加 `--provider '<遊戲商>'`。
+
+  ```bash
+  python3 scripts/checklist/checks_append.py skip --session '<S>' --item '<識別碼>' <<'QUOTE'
+  <原話>
+  QUOTE
+  ```
+
+  跳過的是 case 時，先看計畫裡哪些全檢表項目的 `derive_from` 有它，告訴測試人員這些也會跟著不測。
 - **要改測法或多測一項**：改 `plan.json`，從 `plan` 的步驟 9 重來，重新確認（`--replace`）。改過的項目要重測，其他的結果繼續算數。
 - **清單改了**：要照新的清單測，就重新 `plan`，會是新的資料夾。
-- **紀錄有讀不出來的行**（多半是當機時寫到一半）：說出是哪個檔案的第幾行。測試人員同意後執行 `python3 scripts/checklist/checks_append.py void-line --session "<S>" --log <checks.jsonl|plan-changes.jsonl|audit.jsonl> --line <行號> --quote "<原話>"`，那一行原本記的事要重做一次。
+- **紀錄有讀不出來的行**（多半是當機時寫到一半）：說出是哪個檔案的第幾行。測試人員同意後照下面作廢，那一行原本記的事要重做一次。
+
+  ```bash
+  python3 scripts/checklist/checks_append.py void-line --session '<S>' --log <checks.jsonl|plan-changes.jsonl|audit.jsonl> --line <行號> <<'QUOTE'
+  <原話>
+  QUOTE
+  ```
 
 ## `status`：做到哪
 
-1. `python3 scripts/checklist/summary.py --session "<S>"`
+1. `python3 scripts/checklist/summary.py --session '<S>'`
 2. 每間遊戲商說：完成度、各狀態幾項、還沒測的有哪些、等測試人員決定的有哪些。
 
 ## 守則
@@ -238,12 +264,5 @@ AI 可以做什麼，以 `CLAUDE.md`「按清單測試的額外授權」為準�
 - **不寫入任何試算表**，也不改它的名稱、分頁、權限。
 - **只用測試環境**。模擬正式環境只要每款遊戲下最小注確認正常，用 `/test-game-brand run`。
 - **`<S>` 裡只有三種檔案由 AI 寫**：`plan.json`、`row.json`、`evidence/` 裡的截圖與大廳遊戲清單（複查代理另外寫它的 `readings.json`）。其他都由程式寫，不要手動改。計畫與大廳遊戲清單在確認後改過，要重新確認。
-- **原話一字不改**。裡面有引號或換行時這樣寫：
-
-  ```bash
-  python3 scripts/checklist/checks_append.py skip --session "<S>" --item "<識別碼>" --quote "$(cat <<'QUOTE'
-  <原話>
-  QUOTE
-  )"
-  ```
+- **原話一字不改**：一律照範例用 here-document 送，不縮排、不加引號，`<<'QUOTE'` 的單引號不能省。
 - **這裡沒寫到的情況**：停下來問。

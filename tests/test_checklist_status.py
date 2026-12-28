@@ -205,11 +205,12 @@ class Build(unittest.TestCase):
         for g in names:
             self.assertEqual(add_row(self, s or self.s, suffix, target={"game": g, "entrance": None}, **over).returncode, 0)
 
-    def cli(self, verb, *args, s=None, home=None):
-        self.assertEqual(run("checks_append.py", verb, "--session", s or self.s, *args, env={"CHECKLIST_HOME": home or self.home}).returncode, 0)
+    def cli(self, verb, *args, s=None, home=None, stdin=None):
+        r = run("checks_append.py", verb, "--session", s or self.s, *args, stdin=stdin, env={"CHECKLIST_HOME": home or self.home})
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     def rule(self, item, *args, provider="甲", **kw):
-        self.cli("ruling", "--item", item, "--provider", provider, "--quote", "照測試人員說的", *args, **kw)
+        self.cli("ruling", "--item", item, "--provider", provider, *args, stdin="照測試人員說的", **kw)
 
     NF = dict(verdict="no_feature", observed={"searched": [{"place": "遊戲選單", "evidence": 0}]})
     CT = dict(verdict="cannot_test", reason_code="environment_down")
@@ -433,7 +434,7 @@ class Build(unittest.TestCase):
     def test_decisions_for_one_provider_do_not_count_for_another(self):
         s, home = self.fresh(dict(providers=[("甲", "電子"), ("乙", "電子")]))
         here = dict(s=s, home=home)
-        self.cli("skip", "--item", self.ANIM, "--provider", "甲", "--quote", "這次不用測", **here)
+        self.cli("skip", "--item", self.ANIM, "--provider", "甲", stdin="這次不用測", **here)
         add_row(self, s, "case/1", verdict="fail")
         self.rule("case/1", "--verdict", "pass", **here)
         for _ in range(3):
@@ -485,7 +486,7 @@ class Build(unittest.TestCase):
         self.assertEqual((p["completion"], p["checklist"][self.ANIM]["unfinished"]), ("complete", []))
 
     def test_item_answered_only_by_a_skipped_case_is_excluded_with_it(self):
-        self.cli("skip", "--item", "case/1", "--quote", "這次不用測")
+        self.cli("skip", "--item", "case/1", stdin="這次不用測")
         x = self.st()["checklist"][self.FIRST]
         self.assertEqual((x["state"], x["parts"]), ("excluded", {"own": None, "cases": {"case/1": "excluded"}}))
 
@@ -523,7 +524,7 @@ class Build(unittest.TestCase):
         append_text(os.path.join(s, "checks.jsonl"), '{"type":"row","seq":')
         p = self.st(s, home)
         self.assertEqual((p["completion"], p["reasons"]["bad_lines"]), ("incomplete", 1))
-        self.cli("void-line", "--line", str(len(read_text(os.path.join(s, "checks.jsonl")).splitlines())), "--quote", "當機留下的", s=s, home=home)
+        self.cli("void-line", "--line", str(len(read_text(os.path.join(s, "checks.jsonl")).splitlines())), stdin="當機留下的", s=s, home=home)
         self.assertEqual(self.st(s, home)["completion"], "complete")
 
     def test_damaged_lines_of_the_other_logs_keep_it_incomplete(self):
@@ -534,7 +535,7 @@ class Build(unittest.TestCase):
         p = self.st(s, home)
         self.assertEqual((p["completion"], p["reasons"]["bad_lines"]), ("incomplete", 2))
         for log, line in end_of.items():
-            self.cli("void-line", "--log", log, "--line", str(line), "--quote", "當機留下的", s=s, home=home)
+            self.cli("void-line", "--log", log, "--line", str(line), stdin="當機留下的", s=s, home=home)
         self.assertEqual(self.st(s, home)["completion"], "complete")
 
     def test_an_untested_case_or_precheck_alone_keeps_it_incomplete(self):
@@ -544,11 +545,11 @@ class Build(unittest.TestCase):
                 self.assertEqual((p["completion"], p["counts"]["checklist"], p["reasons"]["not_tested"]), ("incomplete", {"pass": 4}, 1))
 
     def test_exclusions(self):
-        self.cli("skip", "--item", self.ANIM, "--quote", "這次不用測")
+        self.cli("skip", "--item", self.ANIM, stdin="這次不用測")
         p = self.st()
         self.assertEqual((p["checklist"][self.ANIM]["state"], p["completion"]), ("excluded", "incomplete"))  # one skip does not finish a session
         s, home = self.full(skip=("遊戲動畫#1",))
-        self.cli("skip", "--item", self.ANIM, "--quote", "這次不用測", s=s, home=home)
+        self.cli("skip", "--item", self.ANIM, stdin="這次不用測", s=s, home=home)
         self.assertEqual(self.st(s, home)["completion"], "complete_with_exclusions")
         out = edit("遊戲動畫#1", will_test=False, skip_reason="tester_excluded", skip_quote="這次不用")
         self.assertEqual(self.st(*self.full(entries=out))["completion"], "complete_with_exclusions")

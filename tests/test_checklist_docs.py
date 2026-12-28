@@ -34,6 +34,21 @@ class Docs(unittest.TestCase):
                 self.assertEqual([option for option in re.findall(r"--[a-z][a-z0-9-]*", rest) if option not in help_text], [])
                 self.assertIn(f"{script} {action[1]}" if action else script, help_text)
 
+    def test_values_and_the_testers_words_are_safe_from_the_shell(self):
+        """雙引號裡的 $ 與反引號會被 shell 換掉：值都用單引號，測試人員的原話用加引號的 here-document 送。"""
+        skill = self.read(*self.SKILL)
+        lines = [line.strip() for line in skill.splitlines() if "python3 scripts/checklist/" in line]
+        commands = [command for line in lines for command in re.findall(r"python3 scripts/checklist/[^`]*", line)]
+        self.assertEqual([command for command in commands if '"' in command], [])
+        bare = {value for command in commands for value in re.findall(r"<[^<>\n]+>", re.sub(r"'[^']*'", "", command))}
+        self.assertEqual(bare, {"<i>", "<那一段的 sha256>", "<全部內容的 sha256>", "<readerSha256>", "<count>", "<gid>", "<結果>", "<輸出的 package>",
+                                "<checks.jsonl|plan-changes.jsonl|audit.jsonl>", "<行號>"})  # 數字、雜湊、固定的字
+        needs_words = re.compile(r"plan_approve\.py approve|checks_append\.py (ruling|skip|void-line)")
+        found = [line for line in lines if needs_words.search(line)]
+        self.assertEqual({needs_words.search(line)[0].split()[1] for line in found}, {"approve", "ruling", "skip", "void-line"})
+        self.assertEqual([line for line in found if not line.endswith("<<'QUOTE'")], [])
+        self.assertEqual(len(re.findall(r"(?m)^ *QUOTE$", skill)), len(found))
+
     def test_examples_in_the_skill_are_accepted(self):
         import checks_append
         import plan_validate
@@ -94,21 +109,21 @@ class EveryField(unittest.TestCase):
         approve(self, session, home, replace=True)
         self.ok("plan_cache.py", "store", "--session", session, home=home)
 
-        def write(action, *args):
-            self.ok("checks_append.py", action, "--session", session, "--provider", "甲", *args, home=home)
+        def write(action, *args, **kw):
+            self.ok("checks_append.py", action, "--session", session, "--provider", "甲", *args, home=home, **kw)
 
         for _ in range(3):
             self.add(session, self.LAUNCH, verdict="fail")
         write("substitute", "--from", "G1", "--to", "G6")
-        write("skip", "--item", "電子/測試內容/遊戲動畫#1", "--quote", "這次不測")
+        write("skip", "--item", "電子/測試內容/遊戲動畫#1", stdin="這次不測")
         fill_all(self, session, skip=("廠商名稱#1",))
         searched = {"searched": [{"place": "遊戲選單", "evidence": 0}]}
         self.add(session, "廠商名稱#1", verdict="no_feature", observed=searched)
-        write("ruling", "--item", "電子/測試內容/廠商名稱#1", "--verdict", "no_feature", "--quote", "沒有", "--remember")
+        write("ruling", "--item", "電子/測試內容/廠商名稱#1", "--verdict", "no_feature", "--remember", stdin="沒有")
         checks = os.path.join(session, "checks.jsonl")
         append_text(checks, '{"type": "ro\n')  # 讀不出來的行：一行作廢，另一行留著
         last = str(len(read_text(checks).splitlines()))
-        self.ok("checks_append.py", "void-line", "--session", session, "--line", last, "--quote", "作廢")
+        self.ok("checks_append.py", "void-line", "--session", session, "--line", last, stdin="作廢")
         append_text(os.path.join(session, "plan-changes.jsonl"), "{\n")
         call("checks_validate.py", "--session", session)  # 有讀不出來的行時是 1
         review_all(self, session)

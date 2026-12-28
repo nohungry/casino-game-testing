@@ -37,6 +37,17 @@ def setup_io():
     sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace")
 
 
+def read_words():
+    """測試人員的原話，從標準輸入讀：一字不改，只去掉最後一個換行（here-document 一定會多一個）。沒有字就丟 Refused。
+
+    不放在命令列參數裡：雙引號裡的 $ 與反引號會先被 shell 換掉，甚至當成指令執行。
+    """
+    words = "" if sys.stdin.isatty() else sys.stdin.read().removesuffix("\n")
+    if not norm(words):
+        raise Refused("沒有收到測試人員的原話：要照抄，用加引號的 here-document 從標準輸入送進來，不能是空白")
+    return words
+
+
 class ArgParser(argparse.ArgumentParser):
     """命令列參數不對時，最後一行同樣輸出 {"ok": false, …}，退出碼 2（argparse 原本只印說明文字）。"""
 

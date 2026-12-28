@@ -106,7 +106,7 @@ class EndToEnd(unittest.TestCase):
             with self.subTest(text):
                 self.assertIn(text, r.stdout)
         self.assertNotIn("{遊戲商}", r.stdout)
-        self.ok("plan_approve.py", "approve", *self.HOSTS, "--quote", "可以")
+        self.ok("plan_approve.py", "approve", *self.HOSTS, stdin="可以\n")
         self.ok("plan_cache.py", "store")
         known = self.ok("plan_cache.py", "suggest")["known"]
         self.assertEqual(set(known), {entry["id"] for entry in self.plan["entries"] if entry["will_test"]})
@@ -150,7 +150,7 @@ class EndToEnd(unittest.TestCase):
 
     def rule(self):
         quote = "入口圖已確認正常"
-        self.ok("checks_append.py", "ruling", "--item", "case/1", "--provider", "甲", "--verdict", "pass", "--quote", quote)
+        self.ok("checks_append.py", "ruling", "--item", "case/1", "--provider", "甲", "--verdict", "pass", stdin=quote + "\n")
         self.ok("summary.py")
         self.assertEqual(self.status("甲")["counts"]["checklist"], {"pass": 4, "not_tested": 1})
         self.assertIn(quote, self.report("甲"))

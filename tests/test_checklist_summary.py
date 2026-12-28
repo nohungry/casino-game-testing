@@ -34,8 +34,9 @@ class Summary(unittest.TestCase):
             with self.subTest(n):
                 self.assertIn(n, text)
 
-    def cli(self, s, verb, *args):
-        self.assertEqual(run("checks_append.py", verb, "--session", s, *args).returncode, 0)
+    def cli(self, s, verb, *args, stdin=None):
+        r = run("checks_append.py", verb, "--session", s, *args, stdin=stdin)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
     MISMATCH = dict(verdict="fail", observed={"a": {"where": "前台", "text": "甲"}, "b": {"where": "後台", "text": "別的名字"}})
     CT = dict(verdict="cannot_test", reason_code="environment_down")
@@ -90,7 +91,7 @@ class Summary(unittest.TestCase):
         self.assertNotIn("{遊戲商}", text)
 
     def test_waiting_for_review_and_skipped_with_its_case_are_named(self):
-        text = self.make(extra=lambda s: self.cli(s, "skip", "--item", "case/1", "--quote", "入口這次不用測"), after=self.times(1, "是否有大廳#1"))[1]
+        text = self.make(extra=lambda s: self.cli(s, "skip", "--item", "case/1", stdin="入口這次不用測"), after=self.times(1, "是否有大廳#1"))[1]
         self.assertIn("是否有大廳", text.split("## 待複查\n")[1].split("測試人員的裁決")[0])
         line = next(l for l in text.split("請核對原話")[1].splitlines() if "廠商入口圖" in l)
         self.has(line, "case 1", "入口這次不用測")
@@ -123,14 +124,14 @@ class Summary(unittest.TestCase):
 
         def after_ruling(s):
             add_row(self, s, "case/1")
-            self.cli(s, "ruling", "--item", "case/1", "--provider", "甲", "--verdict", "pass", "--quote", "這張算通過")
+            self.cli(s, "ruling", "--item", "case/1", "--provider", "甲", "--verdict", "pass", stdin="這張算通過")
             add_row(self, s, "case/1", observed={"looked_at": "入口", "seen": "後來破圖"})
 
         def says_exists(s):
             add_row(self, s, "是否有大廳#1")
             for g in games:
                 add_row(self, s, "遊戲動畫#1", target=self.G(g), **nf)
-                self.cli(s, "ruling", "--item", self.ANIM, "--provider", "甲", "--game", g, "--verdict", "no_feature", "--quote", "沒有動畫")
+                self.cli(s, "ruling", "--item", self.ANIM, "--provider", "甲", "--game", g, "--verdict", "no_feature", stdin="沒有動畫")
 
         for name, extra, plan, needles in (
             (
@@ -158,13 +159,13 @@ class Summary(unittest.TestCase):
 
         def ruled(s):
             add_row(self, s, "case/1", verdict="fail", observed={"looked_at": "入口", "seen": "破圖"})
-            self.cli(s, "ruling", "--item", "case/1", "--provider", "甲", "--verdict", "pass", "--quote", "這張算通過")
+            self.cli(s, "ruling", "--item", "case/1", "--provider", "甲", "--verdict", "pass", stdin="這張算通過")
 
         def by_part(s):
             for g in ("G1", "G2"):
                 add_row(self, s, "case/2", target=self.G(g))
-            for args in (("--verdict", "pass", "--quote", "整項算通過"), ("--game", "G2", "--verdict", "fail", "--quote", "這款其實沒過")):
-                self.cli(s, "ruling", "--item", "case/2", "--provider", "甲", *args)
+            for args, words in ((("--verdict", "pass"), "整項算通過"), (("--game", "G2", "--verdict", "fail"), "這款其實沒過")):
+                self.cli(s, "ruling", "--item", "case/2", "--provider", "甲", *args, stdin=words)
 
         def passed_later(s):
             add_row(self, s, "case/1", verdict="fail", observed={"looked_at": "入口", "seen": "破圖"})
@@ -241,7 +242,7 @@ class Summary(unittest.TestCase):
             got.append(s)
             add_row(self, s, "case/1", evidence=[evidence(s, age=45 * 60)])
             add_row(self, s, "廠商名稱#1", observed={"a": {"where": "前台", "text": ""}, "b": {"where": "後台", "text": ""}})
-            self.cli(s, "skip", "--item", self.ANIM, "--provider", "甲", "--quote", "甲的動畫不用測")
+            self.cli(s, "skip", "--item", self.ANIM, "--provider", "甲", stdin="甲的動畫不用測")
 
         mine = self.make(dict(providers=[("甲", "電子"), ("乙", "電子")]), extra=extra)[1]
         other = read_text(os.path.join(got[0], "summary-乙.md"))
@@ -254,7 +255,7 @@ class Summary(unittest.TestCase):
             for g in ("G1", "G2", "G3", "G4"):
                 add_row(self, s, "case/2", target=self.G(g))
             add_row(self, s, "case/2", target=self.G("G5"), verdict="no_feature", observed={"searched": [{"place": "遊戲選單", "evidence": 0}]})
-            self.cli(s, "ruling", "--item", "case/2", "--provider", "甲", "--game", "G5", "--verdict", "no_feature", "--quote", "這款沒有")
+            self.cli(s, "ruling", "--item", "case/2", "--provider", "甲", "--game", "G5", "--verdict", "no_feature", stdin="這款沒有")
 
         self.has(self.make(extra=extra)[1], "通過但有遊戲沒有結果：case 2 看 甲 底下每款遊戲（G5：無此功能）")
 
@@ -286,7 +287,7 @@ class Summary(unittest.TestCase):
     def test_games_not_looked_at_before_a_ruling_on_the_item_are_listed(self):
         def extra(s):
             add_row(self, s, "遊戲動畫#1", target=self.G("G1"))
-            self.cli(s, "ruling", "--item", self.ANIM, "--provider", "甲", "--verdict", "no_feature", "--quote", "都沒有動畫")
+            self.cli(s, "ruling", "--item", self.ANIM, "--provider", "甲", "--verdict", "no_feature", stdin="都沒有動畫")
 
         text = self.make(extra=extra)[1]
         self.assertIn("無此功能但有遊戲沒有結果：遊戲動畫（G2：沒測、G3：沒測、G4：沒測、G5：沒測）", text)
@@ -295,7 +296,7 @@ class Summary(unittest.TestCase):
     def test_voided_line_is_listed_with_its_quote(self):
         def cut(s):
             append_text(os.path.join(s, "checks.jsonl"), '{"type":"row","seq":')
-            self.cli(s, "void-line", "--line", "2", "--quote", "當機留下的，作廢")
+            self.cli(s, "void-line", "--line", "2", stdin="當機留下的，作廢")
 
         text = self.make(extra=self.times(1, "case/1"), after=cut)[1]
         self.assertNotIn("紀錄損壞", text)
@@ -337,7 +338,7 @@ class Summary(unittest.TestCase):
     def test_result_set_by_a_ruling_or_by_a_case_is_explained(self):
         def extra(s):
             add_row(self, s, "case/1", observed={"looked_at": "入口", "seen": "舊版的圖"})
-            self.cli(s, "ruling", "--item", "case/1", "--provider", "甲", "--verdict", "fail", "--quote", "這是舊圖，算未通過")
+            self.cli(s, "ruling", "--item", "case/1", "--provider", "甲", "--verdict", "fail", stdin="這是舊圖，算未通過")
 
         lines = self.make(extra=extra)[1].split("## 未通過\n")[1].split("## 沒測\n")[0].splitlines()
         self.assertTrue(any("case 1" in l and "舊版的圖" in l for l in lines))
@@ -361,8 +362,8 @@ class Summary(unittest.TestCase):
     def test_quotes_and_exclusions_are_listed(self):
         def extra(s):
             self.times(2, "廠商名稱#1", **self.MISMATCH)(s)
-            self.cli(s, "ruling", "--item", self.NAME, "--provider", "甲", "--verdict", "pass", "--quote", "後台名稱本來就不同，算通過")
-            self.cli(s, "skip", "--item", "case/2", "--quote", "列表這次不用測")
+            self.cli(s, "ruling", "--item", self.NAME, "--provider", "甲", "--verdict", "pass", stdin="後台名稱本來就不同，算通過")
+            self.cli(s, "skip", "--item", "case/2", stdin="列表這次不用測")
 
         out = edit("遊戲動畫#1", will_test=False, skip_reason="tester_excluded", skip_quote="動畫這次不用測")
         self.has(
@@ -380,7 +381,7 @@ class Summary(unittest.TestCase):
     def test_ruling_from_before_a_changed_plan_is_still_shown(self):
         def extra(s):
             add_row(self, s, "case/1", verdict="fail")
-            self.cli(s, "ruling", "--item", "case/1", "--provider", "甲", "--verdict", "pass", "--quote", "這張算通過")
+            self.cli(s, "ruling", "--item", "case/1", "--provider", "甲", "--verdict", "pass", stdin="這張算通過")
 
         def again(s):
             mk_plan(s, entries=edit("case/1", scope="game"))

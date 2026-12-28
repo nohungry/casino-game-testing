@@ -3,11 +3,11 @@
 """plan_approve.py — 記下測試人員對計畫的確認；之後每次寫入前重新核對，確認的跟現在的不同就停下。
 
 用法：
-  python3 scripts/checklist/plan_approve.py approve --session <資料夾> --front-host <主機名> --admin-host <主機名> --quote <測試人員的原話> [--replace]
+  python3 scripts/checklist/plan_approve.py approve --session <資料夾> --front-host <主機名> --admin-host <主機名> [--replace]   （原話由標準輸入送）
   python3 scripts/checklist/plan_approve.py check --session <資料夾> [--front-host <主機名> --admin-host <主機名>]
 
 approve：計畫沒有問題、確認畫面印的就是現在這份計畫、主機名跟設定檔相同、設定檔沒有改過，才寫 plan-approval.json。
-  - --quote 照抄測試人員的回覆。回覆帶條件時不能當成同意：先改計畫，重新印確認畫面，再問一次。
+  - 原話照抄測試人員的回覆。回覆帶條件時不能當成同意：先改計畫，重新印確認畫面，再問一次。
   - 已經確認過時要加 --replace；舊的紀錄移到 plan-approval-history.jsonl。
   - 同時寫 supplements.tsv（AI 草擬的補測做法，方便貼回 test case 分頁），並記下這次確認過的清單。
 
@@ -121,8 +121,6 @@ def reasons_not_to_approve(a):
     if not problems and not was_shown(a.session):
         problems.append("確認畫面還沒印過，或印出之後計畫、清單改過：重新執行 plan_render.py，請測試人員看過再確認")
     problems += [LABELS[code] for code in host_check.host_problems(a.session, a.front_host, a.admin_host)]
-    if not common.norm(a.quote):
-        problems.append("--quote：要照抄測試人員的回覆，不能是空白")
     if not env_still_gives(a.session, config.content_hash(common.read_session(a.session, "config.json"))):
         problems.append(LABELS["env_changed"])
     if os.path.exists(os.path.join(a.session, RECORD)) and not a.replace:
@@ -131,6 +129,7 @@ def reasons_not_to_approve(a):
 
 
 def do_approve(a):
+    quote = common.read_words()
     problems = reasons_not_to_approve(a)
     if problems:
         return common.fail(problems)
@@ -145,7 +144,7 @@ def do_approve(a):
         **current_state(a.session),
         "screen_sha256": common.sha256_file(os.path.join(a.session, plan_render.SCREEN)),
         "hosts": {"front": site["front_host"], "admin": site["admin_host"]},
-        "quote": a.quote,
+        "quote": quote,
         "approved_at": common.now_ts(),
     }
     # 到這裡都只有讀。確認紀錄在其他檔案之後才寫：前面任何一個寫不進去，原本有沒有確認都不變，排除後再執行一次就好
@@ -179,7 +178,6 @@ def main(argv=None):
     p.add_argument("--session", required=True, help="session_init.py 建立的資料夾")
     p.add_argument("--front-host", required=True, help="前台分頁網址裡的主機名")
     p.add_argument("--admin-host", required=True, help="後台分頁網址裡的主機名")
-    p.add_argument("--quote", required=True, help="測試人員的回覆，照抄")
     p.add_argument("--replace", action="store_true", help="取代先前的確認紀錄")
     p.set_defaults(do=do_approve)
     p = actions.add_parser("check", help="核對現在的狀態跟確認時相同")

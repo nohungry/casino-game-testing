@@ -23,11 +23,11 @@ class Append(unittest.TestCase):
             approve(self, s, home)
         return s, home
 
-    def cli(self, verb, *args, s=None):
-        return run("checks_append.py", verb, "--session", s or self.s, *args, env={"CHECKLIST_HOME": self.home}).returncode
+    def cli(self, verb, *args, s=None, stdin=None):
+        return run("checks_append.py", verb, "--session", s or self.s, *args, stdin=stdin, env={"CHECKLIST_HOME": self.home}).returncode
 
     def ruling(self, item, *args, provider="甲", quote="照測試人員說的", s=None):
-        return self.cli("ruling", "--item", item, "--provider", provider, "--quote", quote, *args, s=s)
+        return self.cli("ruling", "--item", item, "--provider", provider, *args, s=s, stdin=quote)
 
     G = staticmethod(lambda g: {"game": g, "entrance": None})
 
@@ -119,7 +119,7 @@ class Append(unittest.TestCase):
         lines = read_bytes(f).splitlines()
         self.assertEqual((len(lines), json.loads(lines[2])["seq"]), (3, 2))
         self.assertEqual(
-            [self.cli("void-line", "--line", n, "--quote", q) for n, q in (("1", "作廢"), ("9", "作廢"), ("2", ""), ("2", "當機留下的，作廢"))],
+            [self.cli("void-line", "--line", n, stdin=q) for n, q in (("1", "作廢"), ("9", "作廢"), ("2", ""), ("2", "當機留下的，作廢"))],
             [2, 2, 2, 0],
         )
 
@@ -129,6 +129,13 @@ class Append(unittest.TestCase):
         r = jsonl(self.s, "checks.jsonl")[1]
         self.assertEqual((r["type"], r["seq"], r["quote"], r["answer"]), ("ruling", 2, "這個算通過", None))
         self.assertEqual(r["based_on"], [{"seq": 1, "valid": True, "verdict": "fail", "answer": None}])
+
+    def test_words_are_stored_exactly_as_sent(self):
+        """金額、引號、反引號、換行都照原樣；只去掉 here-document 最後多出來的那個換行。"""
+        add_row(self, self.s, "case/1", verdict="fail")
+        words = "可以跳過，$100 以下的 `date` 不用管；\"這張\"與 '那張' 都算\n第二行\n"
+        self.assertEqual(self.ruling("case/1", "--verdict", "pass", quote=words + "\n"), 0)
+        self.assertEqual(jsonl(self.s, "checks.jsonl")[1]["quote"], words)
 
     def test_ruling_without_a_target_covers_the_item_and_its_cases(self):
         for x, t in (("遊戲入口圖#1", "G1"), ("遊戲入口圖#1", "G2"), ("case/2", "G1")):
@@ -160,6 +167,7 @@ class Append(unittest.TestCase):
             add_row(self, self.s, x)
         for name, item, args, kw in (
             ("empty_quote", "case/1", ["--verdict", "pass"], dict(quote="")),
+            ("quote_of_invisible_characters", "case/1", ["--verdict", "pass"], dict(quote="\u200b\n")),
             ("unknown_item", "case/9", ["--verdict", "pass"], {}),
             ("unknown_provider", "case/1", ["--verdict", "pass"], dict(provider="丙")),
             ("game_not_planned", self.IMG, ["--game", "G99", "--verdict", "pass"], {}),
@@ -193,8 +201,8 @@ class Append(unittest.TestCase):
         for name, text in (("broken", "{"), ("other_content", '{"schema": 1}')):
             with self.subTest(name):
                 write_text(os.path.join(self.home, "decisions.json"), text)
-                args = ("--item", "電子/測試內容/遊戲動畫#1", "--provider", "甲", "--game", "G1", "--verdict", "no_feature", "--quote", "沒有", "--remember")
-                r = run("checks_append.py", "ruling", "--session", self.s, *args, env={"CHECKLIST_HOME": self.home})
+                args = ("--item", "電子/測試內容/遊戲動畫#1", "--provider", "甲", "--game", "G1", "--verdict", "no_feature", "--remember")
+                r = run("checks_append.py", "ruling", "--session", self.s, *args, stdin="沒有", env={"CHECKLIST_HOME": self.home})
                 self.assertEqual(r.returncode, 2)
                 self.assertIn("decisions.json", last_json(r)["problems"][0])
                 self.assertEqual(len(jsonl(self.s, "checks.jsonl")), 1)
@@ -249,9 +257,9 @@ class Append(unittest.TestCase):
 
     def test_skip_needs_the_testers_words_and_a_known_item(self):
         item = "電子/測試內容/遊戲動畫#1"
-        self.assertEqual(self.cli("skip", "--item", item, "--provider", "丙", "--quote", "這次不用測"), 2)
+        self.assertEqual(self.cli("skip", "--item", item, "--provider", "丙", stdin="這次不用測"), 2)
         self.assertEqual(
-            [self.cli("skip", "--item", i, "--quote", q) for i, q in ((item, ""), ("case/9", "這次不用測"), (item, "這次不用測"))], [2, 2, 0]
+            [self.cli("skip", "--item", i, stdin=q) for i, q in ((item, ""), ("case/9", "這次不用測"), (item, "這次不用測"))], [2, 2, 0]
         )
         self.assertEqual([(x["type"], x["provider"]) for x in jsonl(self.s, "plan-changes.jsonl")], [("skip", None)])
 
@@ -297,7 +305,7 @@ class Append(unittest.TestCase):
     def test_a_damaged_line_of_the_other_logs_can_be_voided(self):
         for log in ("audit.jsonl", "plan-changes.jsonl"):
             append_bytes(os.path.join(self.s, log), b'{"type":')
-        void = lambda log, line: self.cli("void-line", "--log", log, "--line", line, "--quote", "當機留下的，作廢")
+        void = lambda log, line: self.cli("void-line", "--log", log, "--line", line, stdin="當機留下的，作廢")
         self.assertEqual([void("audit.jsonl", "1"), void("plan-changes.jsonl", "1")], [0, 0])
         self.assertEqual([void("audit.jsonl", "2"), void("plan.json", "1")], [2, 2])
         self.assertEqual([(x["log"], x["line"]) for x in jsonl(self.s, "checks.jsonl")], [("audit.jsonl", 1), ("plan-changes.jsonl", 1)])

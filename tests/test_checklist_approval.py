@@ -175,8 +175,8 @@ class Approval(unittest.TestCase):
     def show(self, s, home):
         return run("plan_render.py", "--session", s, env={"CHECKLIST_HOME": home})
 
-    def cli(self, verb, s, *args, home=None):
-        return run("plan_approve.py", verb, "--session", s, *args, env={"CHECKLIST_HOME": home} if home else None)
+    def cli(self, verb, s, *args, home=None, stdin="可以"):
+        return run("plan_approve.py", verb, "--session", s, *args, stdin=stdin, env={"CHECKLIST_HOME": home} if home else None)
 
     def test_check_passes_after_approval(self):
         s, _ = self.ok()
@@ -201,13 +201,13 @@ class Approval(unittest.TestCase):
         def damage(s, home):
             write_text(os.path.join(home, "lists-seen.json"), "{")
 
-        other = ("--front-host", "dev-other.example.com", "--admin-host", "dev-demo-admin.example.com", "--quote", "可以")
-        for name, args, needle, over, after in (
-            ("host_of_another_site", other, "主機名", {}, None),
-            ("empty_quote", (*self.H, "--quote", ""), "--quote", {}, None),
-            ("quote_of_an_invisible_character", (*self.H, "--quote", "\u200b"), "--quote", {}, None),
-            ("invalid_plan", (*self.H, "--quote", "可以"), "平台只能是 PC", {"platform": "MOBILE"}, None),
-            ("damaged_list_file", (*self.H, "--quote", "可以"), "lists-seen.json", {}, damage),
+        other = ("--front-host", "dev-other.example.com", "--admin-host", "dev-demo-admin.example.com")
+        for name, args, words, needle, over, after in (
+            ("host_of_another_site", other, "可以", "主機名", {}, None),
+            ("empty_quote", self.H, "", "原話", {}, None),
+            ("quote_of_an_invisible_character", self.H, "\u200b", "原話", {}, None),
+            ("invalid_plan", self.H, "可以", "平台只能是 PC", {"platform": "MOBILE"}, None),
+            ("damaged_list_file", self.H, "可以", "lists-seen.json", {}, damage),
         ):
             with self.subTest(name):
                 s, home = std_session(self)
@@ -217,7 +217,7 @@ class Approval(unittest.TestCase):
                     after(s, home)
                 files = lambda: sorted(os.listdir(s) + os.listdir(home))
                 before = files()
-                r = self.cli("approve", s, *args, home=home)
+                r = self.cli("approve", s, *args, home=home, stdin=words)
                 self.assertEqual((r.returncode, len(last_json(r)["problems"])), (2, 1))
                 self.assertIn(needle, last_json(r)["problems"][0])
                 self.assertEqual(files(), before)
@@ -227,7 +227,7 @@ class Approval(unittest.TestCase):
         mk_plan(s)
 
         def answer():
-            r = self.cli("approve", s, *self.H, "--quote", "可以", home=home)
+            r = self.cli("approve", s, *self.H, home=home)
             return r.returncode, ["確認畫面" in p for p in last_json(r).get("problems", [])]
 
         self.assertEqual(answer(), (2, [True]))  # never shown
@@ -245,7 +245,7 @@ class Approval(unittest.TestCase):
         os.remove(used)
         os.mkdir(used)  # cannot be replaced, like a file that is open in a spreadsheet program
         before = read_bytes(os.path.join(s, "plan-approval.json"))
-        again = lambda: self.cli("approve", s, *self.H, "--quote", "改好了，可以", "--replace", home=home)
+        again = lambda: self.cli("approve", s, *self.H, "--replace", home=home, stdin="改好了，可以")
         r = again()
         self.assertEqual(r.returncode, 2)
         self.assertIn("supplements.tsv", last_json(r)["problems"][0])
@@ -263,7 +263,7 @@ class Approval(unittest.TestCase):
         used = os.path.join(s, "plan-approval-history.jsonl")
         os.mkdir(used)  # 寫不進去
         before = read_bytes(os.path.join(home, "lists-seen.json"))
-        again = lambda: self.cli("approve", s, *self.H, "--quote", "可以", "--replace", home=home)
+        again = lambda: self.cli("approve", s, *self.H, "--replace", home=home)
         self.assertEqual((again().returncode, read_bytes(os.path.join(home, "lists-seen.json"))), (2, before))
         os.rmdir(used)
         self.assertEqual((again().returncode, len(jsonl(used))), (0, 1))
@@ -274,7 +274,7 @@ class Approval(unittest.TestCase):
         mk_plan(s)
         self.show(s, home)
         with mock.patch("build_snapshot.remember_lists", side_effect=PermissionError(13, "檔案正在使用中", "lists-seen.json")):
-            r = call("plan_approve.py", "approve", "--session", s, *self.H, "--quote", "可以", home=home)
+            r = call("plan_approve.py", "approve", "--session", s, *self.H, stdin="可以", home=home)
         self.assertEqual((r.returncode, last_json(r)["ok"]), (0, True))
         self.assertIn("沒有記下這次確認過的清單", r.stderr)
         self.assertEqual(self.cli("check", s, *self.H).returncode, 0)
@@ -286,7 +286,7 @@ class Approval(unittest.TestCase):
         p = load(s, "session.json")["env_path"]
         text = read_text(p)
         write_text(p, text.replace("member01", "member99"))
-        self.assertEqual(self.cli("approve", s, *self.H, "--quote", "可以", home=home).returncode, 2)
+        self.assertEqual(self.cli("approve", s, *self.H, home=home).returncode, 2)
         self.assertFalse(os.path.exists(os.path.join(s, "plan-approval.json")))
         s, _ = self.ok()
         os.remove(load(s, "session.json")["env_path"])
@@ -295,9 +295,8 @@ class Approval(unittest.TestCase):
     def test_second_approval_needs_replace_and_keeps_the_first(self):
         s, home = self.ok()
         self.show(s, home)
-        args = (*self.H, "--quote", "改好了，可以")
-        self.assertEqual(self.cli("approve", s, *args, home=home).returncode, 2)
-        self.assertEqual(self.cli("approve", s, *args, "--replace", home=home).returncode, 0)
+        self.assertEqual(self.cli("approve", s, *self.H, home=home, stdin="改好了，可以").returncode, 2)
+        self.assertEqual(self.cli("approve", s, *self.H, "--replace", home=home, stdin="改好了，可以").returncode, 0)
         self.assertEqual(jsonl(s, "plan-approval-history.jsonl")[0]["quote"], "可以")
 
     @unittest.skipUnless(os.name == "nt", "Windows 的路徑才不分大小寫")

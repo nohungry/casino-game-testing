@@ -5,11 +5,12 @@
 用法：
   python3 scripts/checklist/checks_append.py row        --session <資料夾> --file <一筆結果的 JSON 檔>
   python3 scripts/checklist/checks_append.py ruling     --session <資料夾> --item <識別碼> --provider <遊戲商> [--game <遊戲> | --entrance <入口>]
-                                                        (--verdict <結果> | --answer <答案>) --quote <原話> [--remember]
-  python3 scripts/checklist/checks_append.py skip       --session <資料夾> --item <識別碼> [--provider <遊戲商>] --quote <原話>
+                                                        (--verdict <結果> | --answer <答案>) [--remember]
+  python3 scripts/checklist/checks_append.py skip       --session <資料夾> --item <識別碼> [--provider <遊戲商>]
   python3 scripts/checklist/checks_append.py substitute --session <資料夾> --provider <遊戲商> --from <遊戲> --to <替補遊戲>
-  python3 scripts/checklist/checks_append.py void-line  --session <資料夾> [--log <紀錄檔>] --line <行號> --quote <原話>
+  python3 scripts/checklist/checks_append.py void-line  --session <資料夾> [--log <紀錄檔>] --line <行號>
 
+ruling、skip、void-line 要有測試人員的原話，照抄，由標準輸入送。
 每次寫入前都核對計畫的確認紀錄（plan_approve.approved）；確認後改過任何東西就不能寫。
 
 各動作：
@@ -243,7 +244,7 @@ def rows_behind(session, entry, a, target):
 
 
 def do_ruling(session, a):
-    require(a.quote.strip(), "--quote：要照抄測試人員的原話")
+    quote = common.read_words()
     entry = session.tested_entry(a.item)
     provider = session.provider_for(a.item, a.provider)
     verdict, answer = ruled_value(session, a)
@@ -256,9 +257,9 @@ def do_ruling(session, a):
     require(observed, f"{a.item} 還沒有任何附截圖的觀測（清單或計畫改過以前的不算），不能裁決；這次不測的話用 skip")
     if a.remember:  # 先記；寫不進去就連裁決都不寫。只記了決定、沒寫裁決時，再執行一次就好
         site = common.read_session(session.folder, "config.json")["site"]["label"]
-        remember_no_feature(decision_key(site, a.provider, session.index[a.item]["hash"]), a.quote)
+        remember_no_feature(decision_key(site, a.provider, session.index[a.item]["hash"]), quote)
     return session.append("ruling", entry, {
-        "item_id": a.item, "provider": a.provider, "target": target, "verdict": verdict, "answer": answer, "quote": a.quote,
+        "item_id": a.item, "provider": a.provider, "target": target, "verdict": verdict, "answer": answer, "quote": quote,
         "based_on": [as_ruled(row) for row in rows]})
 
 
@@ -266,11 +267,11 @@ def do_ruling(session, a):
 
 
 def do_skip(session, a):
-    require(a.quote.strip(), "--quote：要照抄測試人員的原話")
+    quote = common.read_words()
     require(a.item in session.index, f"清單裡沒有 {a.item}")
     if a.provider is not None:
         session.provider_for(a.item, a.provider)
-    common.append_jsonl(session.path(CHANGES), {"type": "skip", "ts": common.now_ts(), "item_id": a.item, "provider": a.provider, "quote": a.quote})
+    common.append_jsonl(session.path(CHANGES), {"type": "skip", "ts": common.now_ts(), "item_id": a.item, "provider": a.provider, "quote": quote})
     return {}
 
 
@@ -299,13 +300,13 @@ def do_substitute(session, a):
 
 
 def do_void_line(session, a):
-    require(a.quote.strip(), "--quote：要照抄測試人員的原話")
+    quote = common.read_words()
     line = next((line for line in common.jsonl_lines(session.path(a.log)) if line[0] == a.line), None)
     require(line, f"{a.log} 沒有第 {a.line} 行")
     _, raw, record = line
     require(record is None, f"{a.log} 第 {a.line} 行讀得出來，不能作廢")
     common.append_jsonl(session.path(CHECKS), {
-        "type": "void_line", "ts": common.now_ts(), "log": a.log, "line": a.line, "line_sha256": common.sha256_bytes(raw), "quote": a.quote})
+        "type": "void_line", "ts": common.now_ts(), "log": a.log, "line": a.line, "line_sha256": common.sha256_bytes(raw), "quote": quote})
     return {}
 
 
@@ -329,12 +330,10 @@ def build_parser():
     where.add_argument("--entrance", help="只裁決這個入口；不寫就是整項")
     p.add_argument("--verdict", help="結果")
     p.add_argument("--answer", help="事前確認的答案")
-    p.add_argument("--quote", required=True, help="測試人員的原話")
     p.add_argument("--remember", action="store_true", help="無此功能：以後同站同遊戲商不用再問")
     p = action("skip", do_skip, "測試人員決定這次不測某一項")
     p.add_argument("--item", required=True, help="清單的識別碼")
     p.add_argument("--provider", help="只有這間遊戲商不測；不寫就是全部")
-    p.add_argument("--quote", required=True, help="測試人員的原話")
     p = action("substitute", do_substitute, "打不開的遊戲換成替補")
     p.add_argument("--provider", required=True, help="遊戲商")
     p.add_argument("--from", dest="from_game", required=True, help="打不開的遊戲")
@@ -342,7 +341,6 @@ def build_parser():
     p = action("void-line", do_void_line, "作廢讀不出來的一行")
     p.add_argument("--log", choices=LOGS, default=CHECKS, help=f"哪一個紀錄檔（預設 {CHECKS}）")
     p.add_argument("--line", type=int, required=True, help="行號，從 1 起")
-    p.add_argument("--quote", required=True, help="測試人員的原話")
     return ap
 
 

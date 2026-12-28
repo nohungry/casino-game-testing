@@ -86,11 +86,11 @@ def run(script, *args, stdin=None, env=None):
     return subprocess.CompletedProcess(p.args, p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace"))
 
 
-def call(script, *args, home=None):
+def call(script, *args, stdin=None, home=None):
     """結果跟 run() 相同，但在同一個行程裡執行，快很多。只用來準備樣本；要驗證的那一次用 run()，才會測到編碼與命令列。"""
     module = importlib.import_module(script.removesuffix(".py"))
     out, err = io.StringIO(), io.StringIO()
-    with env_home(home or os.environ["CHECKLIST_HOME"]), mock.patch("common.setup_io"):
+    with env_home(home or os.environ["CHECKLIST_HOME"]), mock.patch("common.setup_io"), mock.patch("sys.stdin", io.StringIO(stdin or "")):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
                 code = module.main(list(args))
@@ -490,7 +490,7 @@ def approve(tc, session, home=None, quote="可以", replace=False):
     site = load(session, "config.json")["site"]
     hosts = ("--front-host", site["front_host"], "--admin-host", site["admin_host"])
     again = ("--replace",) if replace else ()
-    r = call("plan_approve.py", "approve", "--session", session, *hosts, "--quote", quote, *again, home=home)
+    r = call("plan_approve.py", "approve", "--session", session, *hosts, *again, stdin=quote, home=home)
     tc.assertEqual(r.returncode, 0, r.stderr)
 
 
