@@ -169,7 +169,7 @@
 | 任何結果 | 至少一個證據檔 |
 | 無此功能 | `observed.searched`：計畫列出的每一個地方都找過，每處寫 `place` 哪裡、`evidence` 第幾張截圖（從 0 起） |
 | 無法測試 | `reason_code`：下表的原因之一 |
-| 目視 | `observed.looked_at` 看了什麼、`observed.seen` 看到什麼；動畫類要三張不同時間的截圖 |
+| 目視 | `observed.looked_at` 看了什麼、`observed.seen` 看到什麼；動畫類要三張不同時間的截圖，通過的話內容不能全部相同 |
 | 文字比對 | `observed.a` 與 `observed.b`，各有 `where` 在哪裡看到、`text` 讀到的文字；都不能是空的，而且要是兩個不同的地方 |
 | 事前確認 | `observed.answer`：是、否，或那一格在表單裡出現過的值 |
 
@@ -274,7 +274,8 @@
 | `target` | 只裁決一款遊戲或一個入口；兩個都是 `null` 時裁決整項 |
 | `verdict`、`answer` | 測試人員決定的結果；事前確認是 `answered` 加上答案 |
 | `quote` | 測試人員的原話 |
-| `based_on[]` | 裁決當時依據的結果列：`seq`，以及當時的 `valid`、`verdict`、`answer`（同第 9 節）。至少一筆有截圖。之後多了結果列，或這幾筆的值變了，就要重新確認 |
+| `based_on[]` | 裁決當時依據的結果列：`seq`、當時的 `valid`、`verdict`、`answer`（同第 9 節），以及複查當時是不是不同意 `disagreed`。至少一筆有截圖。之後多了或少了結果列，或這幾筆的值變了，就要重新確認 |
+| `covers` | 裁決整項時，當時整項包含哪些部分：`<識別碼>`（它自己、判定它的 case）的 `basis_sha256` 與 `targets` 要測的遊戲或入口（`-` 是整間測一次）。之後變了就要重新確認。只裁決一款遊戲或一個入口時是 `null` |
 
 ### 作廢的行（`type` 是 `void_line`）
 
@@ -282,14 +283,14 @@
 
 ### decisions.json
 
-`no_feature.<站點>|<遊戲商>|<項目雜湊>`：`quote`、`at`。之後同站同遊戲商測到同一項沒有這個功能時，不用再問。
+`no_feature.<站點>|<遊戲商>|<項目雜湊>`：`quote`、`at`。之後同站同遊戲商測到同一項沒有這個功能時，不用再問。那一次只要有遊戲是通過或未通過，就照樣要問；測試人員對這一項有別的裁決時，這裡的紀錄會刪掉。
 
 ## 8. 計畫變更（plan-changes.jsonl）
 
 | `type` | 欄位 |
 |---|---|
-| `skip` 這次不測 | `item_id`、`provider`（`null` 是全部遊戲商）、`quote` |
-| `substitute` 換替補 | `provider`、`from` 打不開的遊戲、`to` 替補 |
+| `skip` 這次不測、`unskip` 改回要測 | `item_id`、`item_hash` 當時這一項內容的雜湊、`provider`（`null` 是全部遊戲商）、`quote`。以最新的一筆為準；清單改過、雜湊不同時不再適用 |
+| `substitute` 換替補 | `provider`、`from` 打不開的遊戲、`to` 替補。計畫改過以後，`from` 不再要測、或 `to` 不是計畫的替補時不再適用 |
 
 ## 9. 驗證結果（checks-validated.json）
 
@@ -298,9 +299,10 @@
 | 欄位 | 說明 |
 |---|---|
 | `rows[]` | 每一筆結果：`key`（項目、遊戲商、遊戲、入口）、`kind`、`evaluated` 有沒有算出結果、`valid` 算不算數、`verdict` 結果、`answer` 答案、`allowed` 事前確認可選的答案、`evidence` 證據檔、`problems` 不算數的原因、`flags` 註記、`needs_audit` 要不要複查、`row_sha256` 內容的雜湊。截圖後來被改過或不見的，有結果但不算數 |
+| `open` | 要重測的結果的編號：不算數，那個對象現在還要測，之後沒有算數的結果、也沒有裁決 |
 | `bad_lines`、`voided_lines` | 三個紀錄檔裡讀不出來的行；已經作廢的行。都有 `log`、`line` |
 | `rulings`、`stale_rulings` | 有效的裁決；計畫改過、不再適用的裁決 |
-| `counts` | 筆數：`rows`、`valid`、`rejected`、`late`、`bad_lines` |
+| `counts` | 筆數：`rows`、`valid`、`rejected`、`open`、`late`、`bad_lines` |
 
 `problems` 的代碼：
 
@@ -312,6 +314,7 @@
 | `reason_missing` | 沒有寫無法測試的原因 |
 | `observed_missing` | 沒有寫看了什麼、看到什麼 |
 | `motion_needs_three` | 動畫要三張不同時間的截圖 |
+| `motion_same_image` | 動畫的截圖內容都一樣，看不出有在動 |
 | `empty_side` | 比對的其中一邊沒有文字 |
 | `same_place` | 比對的兩邊寫的是同一個地方 |
 | `answer_not_allowed` | 答案不在可選的答案裡 |
@@ -319,7 +322,7 @@
 | `evidence_changed` | 證據檔在登記後被改過或不見了 |
 | `entry_changed` | 清單或計畫改過，這一項要重測 |
 
-`flags`：`ai_verdict_differs` 程式算的結果跟 AI 填的不同，用程式的；`late_write` 寫入時間比證據晚 30 分鐘以上。
+`flags`：`ai_verdict_differs` 程式算的結果跟 AI 填的不同，用程式的；`late_write` 寫入時間比證據晚 30 分鐘以上；`same_image` 截圖內容跟同一項、同一個對象前一次的觀測完全相同。
 
 ## 10. 複查
 
@@ -327,7 +330,7 @@
 
 `entries[]`：`audit_id` 包裡的編號、`provider`、`target`、`item`（`name`、`text`、`fail_when`、`search_places`）、`question`（`verdict` 判斷結果、`answer` 選答案）、`allowed` 可選的答案、`files` 截圖複本。一包最多 30 筆，混入的空白圖另計。
 
-`audit/.key-<編號>.json` 記著 `planted` 哪些是混入的、`real` 真的項目原本的結果（`expected`）；複查代理不能看。
+`audit/.key-<編號>.json` 記著 `planted` 哪些是混入的、`real` 真的項目原本的結果（`expected`）、`void` 這一包是不是作廢；複查代理不能看。混入的空白圖只有判讀成 `cannot_judge` 才算抓到，否則這一包就作廢，不能再比對。
 
 ### readings.json
 
@@ -359,12 +362,12 @@
 
 對象是一款遊戲、一個入口，或整間遊戲商。依序判斷，先符合的決定：
 
-1. 有裁決：照最新的裁決。裁決後又有新的結果列，或依據的那幾筆變了，就是待人工確認。
+1. 有裁決：照最新的裁決。裁決後又有新的結果列，或依據的那幾筆變了（包括複查後來不同意），就是待人工確認。
 2. 沒有算數的結果列：沒測。
-3. 先未通過、後通過：待人工確認。未通過只出現一次：沒測，要再測一次。事前確認前後答案不同：待人工確認。
+3. 先未通過、後通過：待人工確認。未通過只出現一次：沒測，要再測一次。一次無此功能、一次通過，或事前確認前後答案不同：待人工確認。
 4. 有一筆的截圖被改過或不見了，而且把它算進去結果會不同：待人工確認。
 5. 其他取最差的結果：未通過、無法測試、無此功能、通過。決定結果的那幾筆都要複查過；不同意是待人工確認，還沒複查是待複查。
-6. 第一次判定無此功能：待人工確認。
+6. 第一次判定無此功能：待人工確認。以前記住過、這一次也沒有任何遊戲通過或未通過，就不用再問。
 
 ### 合成一項的狀態
 
@@ -373,7 +376,7 @@
 - 只有一個對象、而且是無法測試時，也是待人工確認。
 - 全檢表的一項由自己的結果與 `derive_from` 的 case 合起來，規則相同。
 - 事前確認答「是」的功能，`governs` 列出的項目不能整間是無此功能，改為待人工確認。
-- 對整項的裁決優先於以上規則。之後它或它的 case 多了結果列、依據的那幾筆變了，或又對其中一部分做了不同的裁決，就是待人工確認。
+- 對整項的裁決優先於以上規則。之後要測的遊戲、入口或依據的 case 變了，它或它的 case 多了結果列、依據的那幾筆變了，或又對其中一部分做了不同的裁決，就是待人工確認。
 
 ### 原因
 
@@ -381,6 +384,7 @@
 |---|---|
 | `new_rows_after_ruling` | 裁決後又有新的紀錄 |
 | `ruled_rows_changed` | 裁決依據的紀錄後來變了 |
+| `ruled_scope_changed` | 裁決後，要測的遊戲、入口或依據的 case 變了 |
 | `newer_ruling_on_a_part` | 裁決整項之後，又對其中一部分做了不同的裁決 |
 | `ruled` | 測試人員裁決 |
 | `rows_rejected` | 紀錄被拒絕 |
@@ -388,6 +392,7 @@
 | `fail_then_pass` | 先未通過後通過 |
 | `fail_not_reproduced` | 未通過只出現一次，還沒重現 |
 | `answers_differ` | 前後答案不同 |
+| `no_feature_and_pass` | 一次說沒有這個功能，一次說通過 |
 | `lost_evidence_differs` | 有一筆截圖被改過或不見了，它的結果跟其他的不同 |
 | `auditor_disagrees` | 複查不同意 |
 | `first_no_feature` | 第一次判定無此功能 |

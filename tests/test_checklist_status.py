@@ -27,13 +27,13 @@ def A(sha, state="agree"):
     return {"row_sha256": sha, "state": state}
 
 
-def U(seq, verdict, answer=None, rows=None):
-    """裁決。rows 是裁決當時的結果列；沒給就是編號比它小的那幾筆、當時跟現在相同（由 state_of 填）。"""
-    return {"seq": seq, "verdict": verdict, "answer": answer, "quote": "…", "based_on": rows and [as_ruled(r) for r in rows]}
+def U(seq, verdict, answer=None, rows=None, disagreed=False):
+    """裁決。rows 是裁決當時的結果列；沒給就是編號比它小的那幾筆、當時跟現在相同（由 state_of 填）。disagreed 是當時複查已經不同意。"""
+    return {"seq": seq, "verdict": verdict, "answer": answer, "quote": "…", "based_on": rows and [as_ruled(r, disagreed) for r in rows]}
 
 
-def as_ruled(row):
-    return {key: row[key] for key in ("seq", "valid", "verdict", "answer")}
+def as_ruled(row, disagreed=False):
+    return {**{key: row[key] for key in ("seq", "valid", "verdict", "answer")}, "disagreed": disagreed}
 
 
 def state_of(rows, rulings, audits, remembered):
@@ -117,6 +117,12 @@ class TargetState(unittest.TestCase):
         ("ruled_row_is_judged_differently_now", [R(1, "fail")], [U(2, "pass", rows=[R(1, "pass")])], [], False, "pending_human", "ruled_rows_changed"),
         ("ruled_after_the_evidence_was_lost", [LOST(1, "fail")], [U(2, "pass", rows=[LOST(1, "fail")])], [], False, "pass", "ruled"),
         ("row_the_ruling_did_not_know", [R(1, "pass"), F(2)], [U(3, "pass", rows=[R(1, "pass")])], [], False, "pending_human", "new_rows_after_ruling"),
+        ("ruled_row_is_gone", [], [U(2, "pass", rows=[R(1, "pass")])], [], False, "pending_human", "ruled_rows_changed"),
+        ("review_disagrees_after_the_ruling", [R(1, "pass")], [U(2, "pass")], [A("h1", "disagree")], False, "pending_human", "ruled_rows_changed"),
+        ("ruled_after_the_review_disagreed", [R(1, "pass")], [U(2, "pass", rows=[R(1, "pass")], disagreed=True)], [A("h1", "disagree")], False, "pass", "ruled"),
+        ("review_agrees_after_the_ruling", [R(1, "pass")], [U(2, "fail")], [A("h1")], False, "fail", "ruled"),
+        ("no_feature_and_pass", [R(1, "no_feature"), R(2, "pass")], [], [A("h1"), A("h2")], True, "pending_human", "no_feature_and_pass"),
+        ("no_feature_then_two_fails", [R(1, "no_feature"), F(2), F(3)], [], [], True, "fail", None),
     ]
 
     def test_cases(self):
@@ -314,6 +320,41 @@ class Build(unittest.TestCase):
         rule("case/2", "--verdict", "pass")
         self.assertEqual(item(), asked)
 
+    def test_ruling_on_the_whole_item_is_asked_again_when_it_covers_something_else(self):
+        """裁決整項以後，換了它自己的測法、依據的 case、主要入口或要測的遊戲：新的部分沒有人看過。"""
+        method = lambda source: {"source": source, "text": "看畫面"}
+        by_case, own = edit("廠商入口圖#1", method=method("case")), edit("廠商入口圖#1", own_test=True, method=method("supplement"))
+        entrance = edit("case/1", scope="entrance")
+        turn = lambda providers: [{**p, "entrances": [{**e, "main": not e["main"]} for e in p["entrances"]]} for p in providers]
+        others = self.games_as(("G6", "main"), *[(g, "main") for g in MAIN[1:]], ("G1", "backup"), ("G7", "backup"), ("G8", "second_member"))
+        asked = ("pending_human", "ruled_scope_changed")
+        for name, item, row_on, before, after, want in (
+            ("tests_itself_now", self.FIRST, "case/1", dict(entries=by_case), dict(entries=own), asked),
+            ("another_case", self.FIRST, "case/1", {}, dict(entries=edit("廠商入口圖#1", derive_from=["case/2"])), asked),
+            ("another_main_entrance", "case/1", "case/1", dict(entries=entrance), dict(entries=entrance, providers=turn), asked),
+            ("another_game", self.ANIM, "遊戲動畫#1", {}, dict(providers=others), asked),
+            ("a_case_it_uses_is_judged_differently", self.FIRST, "case/1", {}, dict(entries=edit("case/1", expect="別的預期")), asked),
+            ("something_else_changed", self.ANIM, "遊戲動畫#1", {}, dict(entries=edit("case/1", expect="別的預期")), ("pass", "ruled")),
+        ):
+            with self.subTest(name):
+                s, home = self.fresh(**before)
+                add_row(self, s, row_on)
+                self.rule(item, "--verdict", "pass", s=s, home=home)
+                state = lambda: (lambda p: {**p["checklist"], **p["cases"]}[item])(self.st(s, home))
+                self.assertEqual((state()["state"], state()["reason"]), ("pass", "ruled"))
+                self.replan(s, home, **after)
+                self.assertEqual((state()["state"], state()["reason"]), want)
+
+    def test_ruling_on_the_whole_item_is_asked_again_after_a_substitute(self):
+        s, home = self.fresh()
+        self.games("遊戲動畫#1", ("G1",), s)
+        self.rule(self.ANIM, "--verdict", "pass", s=s, home=home)
+        self.replace_g1(s, home)
+        x = self.st(s, home)["checklist"][self.ANIM]
+        self.assertEqual((x["state"], x["reason"]), ("pending_human", "ruled_scope_changed"))
+        self.rule(self.ANIM, "--verdict", "pass", s=s, home=home)
+        self.assertEqual(self.st(s, home)["checklist"][self.ANIM]["state"], "pass")
+
     def test_ruled_cannot_test_settles_the_case_and_the_item_it_answers(self):
         states = lambda: (lambda p: (p["cases"]["case/1"]["state"], p["cases"]["case/1"]["reason"], p["checklist"][self.FIRST]["state"]))(self.st())
         add_row(self, self.s, "case/1", **self.CT)
@@ -348,6 +389,34 @@ class Build(unittest.TestCase):
             (sorted(p["cases"]["case/2"]["targets"]), p["cases"]["case/2"]["state"], p["sampled"]["substitutes"]),
             (list(used), "pass", [{"from": "G1", "to": "G6"}]),
         )
+
+    def replan(self, s, home, **plan):
+        mk_plan(s, **plan)
+        approve(self, s, home, replace=True)
+
+    @staticmethod
+    def games_as(*roles):
+        """計畫裡的遊戲改成這些（名稱, 角色）。"""
+        return lambda providers: [{**p, "games": [{"name": name, "role": role} for name, role in roles]} for p in providers]
+
+    def replace_g1(self, s, home, to="G6"):
+        for _ in range(3):
+            self.games("遊戲入口圖#1", ("G1",), s, verdict="fail")
+        self.cli("substitute", "--provider", "甲", "--from", "G1", "--to", to, s=s, home=home)
+
+    def test_substitute_that_the_plan_no_longer_has_is_not_used(self):
+        """換過替補以後改計畫：替補不在計畫裡就用回原本那一款，可以再換；原本那一款不測了，替補也不用測。"""
+        tested = lambda: (lambda p: (sorted(p["checklist"][self.ANIM]["targets"]), p["sampled"]["substitutes"]))(self.st(s, home))
+        s, home = self.fresh()
+        self.replace_g1(s, home)
+        self.assertEqual(tested(), (["G2", "G3", "G4", "G5", "G6"], [{"from": "G1", "to": "G6"}]))
+        main = [(g, "main") for g in MAIN]
+        self.replan(s, home, providers=self.games_as(*main, ("G7", "backup"), ("G8", "second_member")))
+        self.assertEqual(tested(), (list(MAIN), []))
+        self.cli("substitute", "--provider", "甲", "--from", "G1", "--to", "G7", s=s, home=home)  # 三次打不開的紀錄還在
+        self.assertEqual(tested(), (["G2", "G3", "G4", "G5", "G7"], [{"from": "G1", "to": "G7"}]))
+        self.replan(s, home, providers=self.games_as(*main[1:], ("G8", "main"), ("G7", "backup"), ("G1", "second_member")))
+        self.assertEqual(tested(), (["G2", "G3", "G4", "G5", "G8"], []))
 
     def test_rows_on_games_that_do_not_count_are_listed(self):
         s, home = self.fresh()
@@ -421,6 +490,19 @@ class Build(unittest.TestCase):
                 review_all(self, s2)
                 self.assertEqual(self.st(s2, home, kw.get("provider", "甲"))["checklist"][self.NAME]["state"], want)
 
+    def test_a_remembered_no_feature_is_not_used_once_the_feature_was_seen(self):
+        s, home = self.fresh()
+        self.games("遊戲動畫#1", MAIN, s, **self.NF)
+        self.rule(self.ANIM, "--verdict", "no_feature", "--remember", s=s, home=home)
+        s, _ = self.fresh(home=home)
+        self.games("遊戲動畫#1", MAIN, s, **self.NF)
+        review_all(self, s)
+        anim = lambda: (lambda x: (x["state"], x["reason"], sorted({t["reason"] for t in x["targets"].values()}, key=str)))(self.st(s, home)["checklist"][self.ANIM])
+        self.assertEqual(anim(), ("no_feature", None, [None]))
+        self.games("遊戲動畫#1", ("G1",), s)
+        review_all(self, s)
+        self.assertEqual(anim(), ("pending_human", "no_feature_and_pass", ["first_no_feature", "no_feature_and_pass"]))
+
     def test_rows_of_one_provider_do_not_count_for_another(self):
         s, home = self.fresh(dict(LOOK_ONLY, providers=[("甲", "電子"), ("乙", "電子")]))
         fill_all(self, s, providers=("甲",))
@@ -489,6 +571,27 @@ class Build(unittest.TestCase):
         self.cli("skip", "--item", "case/1", stdin="這次不用測")
         x = self.st()["checklist"][self.FIRST]
         self.assertEqual((x["state"], x["parts"]), ("excluded", {"own": None, "cases": {"case/1": "excluded"}}))
+
+    def test_a_skip_does_not_move_to_another_test(self):
+        """case 只有編號：清單改過，同一個編號變成別的測試時，先前的「不測」不能算在新的上面。"""
+        s, home = self.full(skip=("case/1",))
+        self.cli("skip", "--item", "case/1", stdin="這次不用測", s=s, home=home)
+        self.assertEqual(self.st(s, home)["completion"], "complete_with_exclusions")
+        recapture_cases(self, s, cases_rows([("遊戲入口", "遊戲商入口", "電腦版", "檢查大廳的退出按鈕", "可以回到首頁"), CASES[1]]))
+        self.replan(s, home)
+        p = self.st(s, home)
+        self.assertEqual((p["completion"], p["cases"]["case/1"]["state"], p["checklist"][self.FIRST]["state"]), ("incomplete", "not_tested", "not_tested"))
+
+    def test_a_skip_can_be_taken_back(self):
+        s, home = self.fresh(dict(providers=[("甲", "電子"), ("乙", "電子")]))
+        states = lambda: [self.st(s, home, name)["checklist"][self.ANIM]["state"] for name in ("甲", "乙")]
+        self.cli("skip", "--item", self.ANIM, stdin="這次不用測", s=s, home=home)
+        self.assertEqual(states(), ["excluded", "excluded"])
+        self.cli("unskip", "--item", self.ANIM, "--provider", "甲", stdin="甲還是要測", s=s, home=home)
+        self.assertEqual(states(), ["not_tested", "excluded"])
+        self.cli("skip", "--item", self.ANIM, "--provider", "甲", stdin="算了，不測", s=s, home=home)
+        self.cli("unskip", "--item", self.ANIM, "--provider", "乙", stdin="乙要測", s=s, home=home)
+        self.assertEqual(states(), ["excluded", "not_tested"])
 
     def test_newest_ruling_on_an_item_wins(self):
         self.games("遊戲入口圖#1", MAIN[:1])

@@ -16,6 +16,7 @@ STATE_LABELS = {"answered": "已回答", "not_tested": "沒測", "unaudited": "�
 REASON_LABELS = {
     "new_rows_after_ruling": "裁決後又有新的紀錄",
     "ruled_rows_changed": "裁決依據的紀錄後來變了",
+    "ruled_scope_changed": "裁決後，要測的遊戲、入口或依據的 case 變了",
     "newer_ruling_on_a_part": "裁決整項之後，又對其中一部分做了不同的裁決",
     "ruled": "測試人員裁決",
     "rows_rejected": "紀錄被拒絕",
@@ -23,6 +24,7 @@ REASON_LABELS = {
     "fail_then_pass": "先未通過後通過",
     "fail_not_reproduced": "未通過只出現一次，還沒重現",
     "answers_differ": "前後答案不同",
+    "no_feature_and_pass": "一次說沒有這個功能，一次說通過",
     "lost_evidence_differs": "有一筆截圖被改過或不見了，它的結果跟其他的不同",
     "auditor_disagrees": "複查不同意",
     "first_no_feature": "第一次判定無此功能",
@@ -37,17 +39,18 @@ WORST_FIRST = ("fail", "cannot_test", "no_feature", "pass", "answered")
 FIRST_MATCH = ("fail", "pending_human", "unaudited", "not_tested", "pass")
 
 
-def as_ruled(row):
-    """一筆結果列現在的值。裁決時跟著記下來，之後不同就要重新確認。"""
-    return {key: row[key] for key in ("seq", "valid", "verdict", "answer")}
+def as_ruled(row, audits):
+    """一筆結果列現在的值，以及複查是不是不同意。裁決時跟著記下來，之後不同就要重新確認。"""
+    disagreed = any(audit["row_sha256"] == row["row_sha256"] and audit["state"] == "disagree" for audit in audits)
+    return {**{key: row[key] for key in ("seq", "valid", "verdict", "answer")}, "disagreed": disagreed}
 
 
-def reopened(ruling, rows):
-    """裁決要重新確認的原因；不用就是 None。rows 是現在的結果列：多了，或是當時那幾筆現在的值不同，都要重新確認。"""
-    then = {row["seq"]: row for row in ruling["based_on"]}
-    if any(row["seq"] not in then for row in rows):
+def reopened(ruling, rows, audits):
+    """裁決要重新確認的原因；不用就是 None。rows 是現在的結果列：多了、少了，或是當時那幾筆現在的值不同，都要重新確認。"""
+    then, now = ({row["seq"]: row for row in found} for found in (ruling["based_on"], [as_ruled(row, audits) for row in rows]))
+    if set(now) - set(then):
         return "new_rows_after_ruling"
-    return "ruled_rows_changed" if any(as_ruled(row) != then[row["seq"]] for row in rows) else None
+    return "ruled_rows_changed" if now != then else None
 
 
 def _verdict_of(rows):
@@ -57,6 +60,8 @@ def _verdict_of(rows):
         return None, "fail_then_pass"
     if verdicts.count("fail") == 1:
         return None, "fail_not_reproduced"
+    if "fail" not in verdicts and {"pass", "no_feature"} <= set(verdicts):
+        return None, "no_feature_and_pass"
     verdict = next(v for v in WORST_FIRST if v in verdicts)
     if verdict == "answered" and len({row["answer"] for row in rows}) > 1:
         return None, "answers_differ"
@@ -70,7 +75,8 @@ def target_state(rows, rulings, audits, remembered):
     remembered 是測試人員以前決定過「這間遊戲商沒有這個功能」。依序判斷，先符合的決定：
       1. 有裁決：照最新的裁決。裁決之後情況變了（reopened），就要重新確認。
       2. 沒有算數的結果列：沒測。
-      3. 先未通過、後通過：待人工確認。未通過只有一次：還沒重現，算沒測。答案前後不同：待人工確認。
+      3. 先未通過、後通過：待人工確認。未通過只有一次：還沒重現，算沒測。
+         一次無此功能、一次通過，或答案前後不同：待人工確認。
       4. 有結果、但截圖後來被改過或不見的那幾筆不算數；把它們算進去結果會不同時，待人工確認。
       5. 其他取最差的結果，而且決定結果的那幾筆都要複查過：不同意就待人工確認，還沒複查就待複查。
       6. 第一次判定無此功能：待人工確認。
@@ -82,7 +88,7 @@ def target_state(rows, rulings, audits, remembered):
 
     if rulings:
         newest = max(rulings, key=lambda ruling: ruling["seq"])
-        why = reopened(newest, rows)
+        why = reopened(newest, rows, audits)
         return state("pending_human", why) if why else state(newest["verdict"], "ruled", newest["answer"])
     counted = [row for row in rows if row["valid"] and row["evaluated"]]
     if not counted:

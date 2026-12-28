@@ -12,20 +12,22 @@ import kinds  # noqa: E402
 
 
 def ev(n, t0=1_700_000_000):
-    return [{"path": f"evidence/{i}.png", "mtime_epoch": t0 + i} for i in range(n)]
+    return [{"path": f"evidence/{i}.png", "mtime_epoch": t0 + i, "sha256": f"{i:064x}"} for i in range(n)]
 
 
-V = {"kind": "visual", "verdict": "pass", "observed": {"looked_at": "入口", "seen": "圖正常"}, "evidence": ev(1)}
+STILL = [{**e, "sha256": "0" * 64} for e in ev(3)]  # 時間不同、內容完全一樣的三張
+V = {"kind": "visual", "provider": "甲", "verdict": "pass", "observed": {"looked_at": "入口", "seen": "圖正常"}, "evidence": ev(1)}
 E = {"kind": "visual", "motion": False, "search_places": ["遊戲選單"], "allowed": ["是", "否"]}
 M, X, P = {**E, "motion": True}, {**E, "kind": "text_match"}, {**E, "kind": "precheck"}
 T = lambda a, b, v="pass", where=("前台", "後台"): {
     "kind": "text_match",
+    "provider": "甲",
     "verdict": v,
     "evidence": ev(1),
     "observed": {"a": {"where": where[0], "text": a}, "b": {"where": where[1], "text": b}},
 }
 SEARCHED = {"searched": [{"place": "遊戲選單", "evidence": 0}]}
-Q = lambda answer: {"kind": "precheck", "verdict": "answered", "observed": {"answer": answer}, "evidence": ev(1)}
+Q = lambda answer: {"kind": "precheck", "provider": "甲", "verdict": "answered", "observed": {"answer": answer}, "evidence": ev(1)}
 
 SAMPLES = {  # kind -> {"green": [(row, entry, verdict)], "red": [(row, entry, problem)]}
     "visual": {
@@ -35,12 +37,17 @@ SAMPLES = {  # kind -> {"green": [(row, entry, verdict)], "red": [(row, entry, p
             ({**V, "verdict": "no_feature", "observed": SEARCHED}, M, "no_feature"),
             ({**V, "verdict": "no_feature", "observed": {"searched": [{"place": " 遊戲\u200b選單 ", "evidence": 0}]}}, E, "no_feature"),
             ({**V, "verdict": "cannot_test", "observed": {}, "reason_code": "environment_down"}, M, "cannot_test"),
+            ({**V, "verdict": "fail", "evidence": STILL}, M, "fail"),  # 沒有在動，就是未通過
+            *[({**V, "verdict": "no_feature", "observed": {"searched": [{"place": place, "evidence": 0}]}}, {**E, "search_places": ["{遊戲商}的選單"]}, "no_feature")
+              for place in ("甲的選單", "{遊戲商}的選單")],
         ],
         "red": [
             ({**V, "evidence": []}, E, "evidence_missing"),
             ({**V, "observed": {"looked_at": "入口", "seen": ""}}, E, "observed_missing"),
             ({**V, "evidence": ev(2)}, M, "motion_needs_three"),
             ({**V, "evidence": [ev(1)[0]] * 3}, M, "motion_needs_three"),
+            ({**V, "evidence": STILL}, M, "motion_same_image"),
+            ({**V, "verdict": "no_feature", "observed": {"searched": [{"place": "乙的選單", "evidence": 0}]}}, {**E, "search_places": ["{遊戲商}的選單"]}, "search_incomplete"),
             ({**V, "verdict": "no_feature", "observed": {**V["observed"], "searched": []}}, E, "search_incomplete"),
             ({**V, "verdict": "cannot_test"}, E, "reason_missing"),
             ({**V, "verdict": "no_feature", "observed": {"searched": [{"place": "遊戲選單", "evidence": 1}]}}, E, "search_incomplete"),

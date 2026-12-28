@@ -7,7 +7,7 @@
   python3 scripts/checklist/status.py --list [--root reports]        列出每一次測試的資料夾、有沒有確認、完成度，新的在前面
 
 一項的狀態怎麼決定見 states.py。這裡處理的是：
-  - 要測哪些對象：逐款遊戲的項目看主要遊戲（打不開的換成替補）；「開啟遊戲」的項目另外保留原本打不開的那一款；
+  - 要測哪些對象（targets.py）：逐款遊戲的項目看主要遊戲（打不開的換成替補）；「開啟遊戲」的項目另外保留原本打不開的那一款；
     逐個入口的項目只看主要入口，其他入口另外列出、不影響結果。
   - 測試人員指定不測、計畫不測、對整項的裁決。
   - 全檢表的項目由自己的結果與 derive_from 的 case 合起來判定。
@@ -29,11 +29,11 @@ import checks_append
 import checks_validate
 import common
 import plan_approve
-from checks_append import NO_TARGET
 from common import Refused
 from plan_validate import names_with_role
 from states import (  # noqa: F401（其他程式由這裡取用）
     OPEN, REASON_LABELS, RESULTS, STATE_LABELS, STATES, as_ruled, combine, reopened, roll_up, target_state)
+from targets import NO_TARGET, ProviderTargets, target_name
 
 OUTPUT = "status.json"
 
@@ -65,12 +65,10 @@ class ProviderStatus:
 
     def __init__(self, data, provider):
         self.data, self.provider, self.name = data, provider, provider["name"]
-        self.items = [i for i in data.index if build_snapshot.applies(data.snapshot, i, provider)]
+        self.targets = ProviderTargets(data, provider)
+        self.items = self.targets.items
         self.rows = [row for row in data.checks["rows"] if row["key"][1] == self.name]
         self.rulings = [ruling for ruling in data.checks["rulings"] if ruling["provider"] == self.name]
-        self.substitutes = [{"from": change["from"], "to": change["to"]} for change in data.changes
-                            if change["type"] == "substitute" and change["provider"] == self.name]
-        self.main_entrance = next((e["id"] for e in provider["entrances"] if e["main"]), None)
         self.states, self.other_games, self.other_entrances = {}, {}, {}
         for item_id in sorted(self.items, key=self.is_checklist_item):  # 先算 case 與事前確認，全檢表的項目要用到
             self.states[item_id] = self.checklist_item(item_id) if self.is_checklist_item(item_id) else self.case_or_precheck(item_id)
@@ -78,20 +76,12 @@ class ProviderStatus:
     def is_checklist_item(self, item_id):
         return self.data.index[item_id]["section"] == "item"
 
-    # ---- 要測的對象 ----
+    # ---- 各個對象 ----
 
-    def games_to_test(self, keep_replaced):
-        """主要遊戲，打不開的換成替補；keep_replaced 時原本那一款也留著。"""
-        games = names_with_role(self.provider, "main")
-        for change in self.substitutes:
-            position = games.index(change["from"]) if change["from"] in games else len(games)
-            games[position:position if keep_replaced else position + 1] = [change["to"]]
-        return games
-
-    def targets_of(self, entry):
-        if entry["scope"] == "game":
-            return [(game, None) for game in self.games_to_test(keep_replaced=entry["is_launch"])]
-        return [(None, self.main_entrance)] if entry["scope"] == "entrance" else [(None, None)]
+    def no_feature_remembered(self, item_id):
+        """測試人員以前決定過沒有這個功能。這一次有算數的通過或未通過，就表示現在有了，不能再照以前的。"""
+        seen = any(row["valid"] and row["key"][0] == item_id and row["verdict"] in ("pass", "fail") for row in self.rows)
+        return not seen and checks_append.decision_key(self.data.site, self.name, self.data.index[item_id]["hash"]) in self.data.no_feature
 
     def state_at(self, item_id, game, entrance):
         """一項在一個對象上的狀態。整間測一次的項目，對整項的裁決就是對這個對象的裁決。"""
@@ -99,13 +89,12 @@ class ProviderStatus:
         for_whole_item = target == NO_TARGET and self.data.entries[item_id]["scope"] != "provider"
         rows = [row for row in self.rows if row["key"] == [item_id, self.name, game, entrance]]
         rulings = [r for r in self.rulings if r["item_id"] == item_id and r["target"] == target and not for_whole_item]
-        key = checks_append.decision_key(self.data.site, self.name, self.data.index[item_id]["hash"])
-        return target_state(rows, rulings, self.data.audits, key in self.data.no_feature)
+        return target_state(rows, rulings, self.data.audits, self.no_feature_remembered(item_id))
 
     def from_targets(self, item_id):
         """由各個對象的狀態得出一項的（狀態, 原因, 答案, 各對象的狀態）。"""
         entry = self.data.entries[item_id]
-        targets = {game or entrance or "-": self.state_at(item_id, game, entrance) for game, entrance in self.targets_of(entry)}
+        targets = {target_name(*target): self.state_at(item_id, *target) for target in self.targets.of(entry)}
         self.note_others(item_id, targets)
         shown = {name: brief(found) for name, found in targets.items()}
         if len(targets) == 1:
@@ -129,18 +118,18 @@ class ProviderStatus:
     def excluded(self, item_id):
         """測試人員指定不測：測試中決定的，或計畫確認時就決定的。"""
         entry = self.data.entries[item_id]
-        during = any(c["type"] == "skip" and c["item_id"] == item_id and c["provider"] in (None, self.name) for c in self.data.changes)
-        return during or (not entry["will_test"] and entry["skip_reason"] == "tester_excluded")
+        return bool(self.targets.skip_of(item_id)) or (not entry["will_test"] and entry["skip_reason"] == "tester_excluded")
 
     def ruled_as_a_whole(self, item_id):
-        """對整項的裁決；沒有就是 None。之後它（或它的 case）的結果列變了，或對其中一部分做了不同的裁決，都要重新確認。"""
+        """對整項的裁決；沒有就是 None。之後整項包含的部分變了、它（或它的 case）的結果列變了，或對其中一部分做了不同的裁決，都要重新確認。"""
         items = {item_id, *(self.data.entries[item_id]["derive_from"] if self.is_checklist_item(item_id) else [])}
         rulings = [ruling for ruling in self.rulings if ruling["item_id"] in items]
         whole = [ruling for ruling in rulings if ruling["item_id"] == item_id and ruling["target"] == NO_TARGET]
         if not whole:
             return None
         newest = max(whole, key=lambda ruling: ruling["seq"])
-        reason = reopened(newest, [row for row in self.rows if row["key"][0] in items])
+        same_scope = newest["covers"] == self.targets.covers(item_id)
+        reason = reopened(newest, [row for row in self.rows if row["key"][0] in items], self.data.audits) if same_scope else "ruled_scope_changed"
         if not reason and any(ruling["seq"] > newest["seq"] and ruling["verdict"] != newest["verdict"] for ruling in rulings):
             reason = "newer_ruling_on_a_part"
         return ("pending_human", reason, None) if reason else (newest["verdict"], "ruled", newest["answer"])
@@ -226,7 +215,7 @@ class ProviderStatus:
             "other_entrances": self.other_entrances,
             "sampled": {
                 "main": names_with_role(self.provider, "main"),
-                "substitutes": self.substitutes,
+                "substitutes": self.targets.substitutes,
                 "total_games": self.provider["total_games"],
             },
         }

@@ -20,7 +20,7 @@ class Docs(unittest.TestCase):
         skill = self.read(*self.SKILL)
         have = {f for f in os.listdir(CK) if f.endswith((".py", ".js"))}
         named = set(re.findall(r"scripts/checklist/([a-z_]+\.(?:py|js))", skill))
-        self.assertEqual(have - named, {"common.py", "kinds.py", "sheet_parse.py", "shapes.py", "states.py"})  # 不是命令列程式
+        self.assertEqual(have - named, {"common.py", "kinds.py", "sheet_parse.py", "shapes.py", "states.py", "targets.py"})  # 不是命令列程式
         self.assertEqual(named - have, set())
 
     def test_every_command_line_in_the_skill_is_accepted(self):
@@ -43,9 +43,9 @@ class Docs(unittest.TestCase):
         bare = {value for command in commands for value in re.findall(r"<[^<>\n]+>", re.sub(r"'[^']*'", "", command))}
         self.assertEqual(bare, {"<i>", "<那一段的 sha256>", "<全部內容的 sha256>", "<readerSha256>", "<count>", "<gid>", "<結果>", "<輸出的 package>",
                                 "<checks.jsonl|plan-changes.jsonl|audit.jsonl>", "<行號>"})  # 數字、雜湊、固定的字
-        needs_words = re.compile(r"plan_approve\.py approve|checks_append\.py (ruling|skip|void-line)")
+        needs_words = re.compile(r"plan_approve\.py approve|checks_append\.py (ruling|skip|unskip|void-line)")
         found = [line for line in lines if needs_words.search(line)]
-        self.assertEqual({needs_words.search(line)[0].split()[1] for line in found}, {"approve", "ruling", "skip", "void-line"})
+        self.assertEqual({needs_words.search(line)[0].split()[1] for line in found}, {"approve", "ruling", "skip", "unskip", "void-line"})
         self.assertEqual([line for line in found if not line.endswith("<<'QUOTE'")], [])
         self.assertEqual(len(re.findall(r"(?m)^ *QUOTE$", skill)), len(found))
 
@@ -115,11 +115,13 @@ class EveryField(unittest.TestCase):
         for _ in range(3):
             self.add(session, self.LAUNCH, verdict="fail")
         write("substitute", "--from", "G1", "--to", "G6")
-        write("skip", "--item", "電子/測試內容/遊戲動畫#1", stdin="這次不測")
+        for action in ("skip", "unskip"):
+            write(action, "--item", "電子/測試內容/遊戲動畫#1", stdin="照說的")
         fill_all(self, session, skip=("廠商名稱#1",))
         searched = {"searched": [{"place": "遊戲選單", "evidence": 0}]}
         self.add(session, "廠商名稱#1", verdict="no_feature", observed=searched)
         write("ruling", "--item", "電子/測試內容/廠商名稱#1", "--verdict", "no_feature", "--remember", stdin="沒有")
+        write("skip", "--item", "電子/測試內容/遊戲動畫#1", stdin="照說的")
         checks = os.path.join(session, "checks.jsonl")
         append_text(checks, '{"type": "ro\n')  # 讀不出來的行：一行作廢，另一行留著
         last = str(len(read_text(checks).splitlines()))

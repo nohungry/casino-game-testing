@@ -8,11 +8,13 @@
 
 prepare：把還沒複查的結果做成一包 audit/package-<編號>/。要複查的是由 AI 判定的結果、無此功能、無法測試、事前確認。
   - 包裡只有項目的文字與截圖的複本，沒有原本的結果、觀測、備註；檔名重新編過，看不出原本叫什麼。
-  - 混入幾個只有空白圖的項目：判讀成通過，就表示沒有真的看圖。哪些是混入的記在包外面的 audit/.key-<編號>.json。
+  - 混入幾個只有空白圖的項目：判讀不是「看不出來」，就表示沒有真的看圖。哪些是混入的記在包外面的 audit/.key-<編號>.json。
+  - 截圖先全部讀好才建立資料夾，package.json 最後寫：讀不到截圖時不會留下做到一半的一包。
   - 一包最多 ROWS_PER_PACKAGE 筆，left 是還剩幾筆；要重複 prepare 與 compare，直到 package 是 null。
 
 compare：讀複查代理寫的 readings.json，跟原本的結果比對，寫進 audit.jsonl。
-  - 漏判讀、同一項判讀兩次、寫了包裡沒有的項目、判讀的字不對、混入的空白圖沒抓出來，整包都不算，什麼都不寫。
+  - 漏判讀、同一項判讀兩次、寫了包裡沒有的項目、判讀的字不對，整包都不算，什麼都不寫；改好 readings.json 可以再比對一次。
+  - 混入的空白圖沒抓出來，這一包就作廢（記在 .key-<編號>.json 的 void），之後改 readings.json 也不能再用。
   - 不同意的只記錄，不改原本的結果；之後列入待人工確認。
 
 最後一行輸出：prepare 是 {"ok", "package", "dir", "entries", "planted", "left"}；compare 是 {"ok", "agree", "disagree"}，
@@ -37,6 +39,7 @@ PLANTED = 2
 CANNOT_JUDGE = "cannot_judge"
 LABELS = {
     "already_compared": "這一包已經比對過",
+    "package_void": "這一包先前沒有抓出混入的空白圖，已經作廢，要重新做一包、換一個代理",
     "reading_missing": "有項目沒有判讀",
     "reading_unknown": "判讀了包裡沒有的項目",
     "reading_duplicate": "同一個項目判讀了不只一次",
@@ -68,14 +71,13 @@ def key_path(session, number):
 
 
 class Package:
-    """一包複查：項目的文字、截圖的複本。"""
+    """一包複查：項目的文字、截圖的複本。先全部放在記憶體，save() 才寫出來。"""
 
     def __init__(self, session, number):
-        self.session, self.number, self.folder = session, number, package_folder(session, number)
+        self.number, self.folder = number, package_folder(session, number)
         self.plan = {entry["id"]: entry for entry in common.read_session(session, "plan.json")["entries"]}
         self.index = build_snapshot.index_items(common.read_session(session, "lists", "test-list.json"))
-        self.entries = []
-        os.makedirs(os.path.join(self.folder, "files"))
+        self.entries, self.files = [], {}
 
     def add(self, row, purpose, files):
         """加入一個項目，回傳它在包裡的編號。files 是（副檔名, 內容）的清單。編號看不出是真的還是混入的。"""
@@ -83,8 +85,7 @@ class Package:
         names = []
         for i, (extension, data) in enumerate(files):
             names.append(f"files/{audit_id}-{i}{extension}")
-            with open(os.path.join(self.folder, names[-1]), "wb") as f:
-                f.write(data)
+            self.files[names[-1]] = data
         item_id, provider, game, entrance = row["key"]
         self.entries.append({
             "audit_id": audit_id,
@@ -102,7 +103,13 @@ class Package:
         name, text, fail_when, *places = (common.fill_name(t, provider) for t in (item["name"], item["text"], entry["fail_when"], *entry["search_places"]))
         return {"name": name, "text": text, "fail_when": fail_when, "search_places": places}
 
-    def save(self):
+    def save(self, key_file, key):
+        """寫出截圖的複本、包外面的對照，最後才寫 package.json。"""
+        os.makedirs(os.path.join(self.folder, "files"))
+        for name, data in self.files.items():
+            with open(os.path.join(self.folder, name), "wb") as f:
+                f.write(data)
+        common.write_json_atomic(key_file, key)
         self.entries.sort(key=lambda entry: entry["audit_id"])  # 真的與混入的混在一起
         content = {"schema": 1, "package": self.number, "entries": self.entries}
         common.write_json_atomic(os.path.join(self.folder, "package.json"), content)
@@ -136,8 +143,7 @@ def do_prepare(a):
         audit_id = package.add(row, "real", evidence_files(a.session, row))
         real[audit_id] = {"seq": row["seq"], "row_sha256": row["row_sha256"], "expected": expected_reading(row)}
     planted = [package.add(row, "planted", [(".png", blank_image())]) for row in sorted(rows, key=lambda row: row["row_sha256"])[:PLANTED]]
-    package.save()
-    common.write_json_atomic(key_path(a.session, number), {"package": number, "real": real, "planted": planted})
+    package.save(key_path(a.session, number), {"package": number, "real": real, "planted": planted, "void": False})
     common.emit({"ok": True, "package": number, "dir": f"audit/package-{number}", "entries": len(package.entries), "planted": len(planted),
                  "left": len(waiting) - len(rows)})
     return common.EXIT_OK
@@ -156,9 +162,9 @@ def is_reading_of(entry, reading):
             and reading["reading"] in allowed_readings(entry) and common.norm(reading["seen"]) != "")
 
 
-def looks_fine(entry, reading):
-    """判讀的結果是「看得到、沒問題」。空白圖不可能得到這種判讀。"""
-    return reading.get("reading") in (entry["allowed"] if entry["question"] == "answer" else ["pass"])
+def sees_something(entry, reading):
+    """判讀出一個結果。空白圖什麼都看不到，得到任何結果都不對，只能是 cannot_judge。"""
+    return reading.get("reading") in allowed_readings(entry) and reading["reading"] != CANNOT_JUDGE
 
 
 def reading_problems(entries, planted, readings):
@@ -173,7 +179,7 @@ def reading_problems(entries, planted, readings):
     known = [(entries[reading["audit_id"]], reading) for reading in readings if reading["audit_id"] in entries]
     if not all(is_reading_of(entry, reading) for entry, reading in known):
         yield "reading_invalid"
-    if any(looks_fine(entry, reading) for entry, reading in known if entry["audit_id"] in planted):
+    if any(sees_something(entry, reading) for entry, reading in known if entry["audit_id"] in planted):
         yield "planted_not_caught"
 
 
@@ -181,12 +187,15 @@ def do_compare(a):
     folder, log = package_folder(a.session, a.package), os.path.join(a.session, AUDITS)
     entries = {entry["audit_id"]: entry for entry in common.read_json(os.path.join(folder, "package.json"))["entries"]}
     key = common.read_json(key_path(a.session, a.package))
+    closed = "already_compared" if any(line["package"] == a.package for line in common.read_jsonl(log)[0]) else "package_void" if key["void"] else None
+    if closed:
+        return common.fail([closed], common.EXIT_FAIL, LABELS)
     written = common.read_json(os.path.join(folder, READINGS))
     if not is_list_of({"audit_id": is_text})(written):
         return common.fail([f"{READINGS} 要是清單，每一筆都有 audit_id、reading、seen、reason 四個文字欄位"])
     problems = list(reading_problems(entries, key["planted"], written))
-    if any(line["package"] == a.package for line in common.read_jsonl(log)[0]):
-        problems.append("already_compared")
+    if "planted_not_caught" in problems:
+        common.write_json_atomic(key_path(a.session, a.package), {**key, "void": True})
     if problems:
         return common.fail(problems, common.EXIT_FAIL, LABELS)
     readings = {reading["audit_id"]: reading for reading in written}

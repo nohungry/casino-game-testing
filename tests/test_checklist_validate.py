@@ -66,9 +66,43 @@ class Validate(unittest.TestCase):
         s, home = std_session(self)
         mk_plan(s, entries=edit("case/1", search_places=["{遊戲商}大廳"]))
         approve(self, s, home)
-        for place in ("甲大廳", "乙大廳"):
+        for place in ("甲大廳", "乙大廳", "{遊戲商}大廳"):
             add_row(self, s, "case/1", verdict="no_feature", observed={"searched": [{"place": place, "evidence": 0}]})
-        self.assertEqual([r["problems"] for r in self.result(s)[1]["rows"]], [[], ["search_incomplete"]])
+        self.assertEqual([r["problems"] for r in self.result(s)[1]["rows"]], [[], ["search_incomplete"], []])
+
+    def test_only_what_still_has_to_be_tested_again_is_a_problem(self):
+        """不算數的紀錄會一直留著；重測好、指定不測、不用再測的遊戲，就不用再處理。"""
+        image = "電子/測試內容/遊戲入口圖#1"
+        found = lambda: (lambda rc, j: (rc, j["open"], j["counts"]["rejected"], j["counts"]["open"]))(*self.result())
+        bad = lambda suffix, **over: self.assertEqual(add_row(self, self.s, suffix, evidence=[], **over).returncode, 0)
+        add_row(self, self.s, "case/1")
+        bad("case/1")
+        self.assertEqual(found(), (1, [2], 1, 1))  # 先前那一筆算數，但後來這次沒有記好
+        add_row(self, self.s, "case/1")
+        self.assertEqual(found(), (0, [], 1, 0))
+        bad("遊戲動畫#1", target={"game": "G7", "entrance": None})  # 替補，還沒用到
+        self.assertEqual(found(), (0, [], 2, 0))
+        bad("遊戲動畫#1")
+        self.assertEqual(found(), (1, [5], 3, 1))
+        r = run("checks_validate.py", "--session", self.s)
+        self.assertIn("遊戲動畫#1（甲，G1）", r.stderr)
+        self.assertNotIn("case/1", r.stderr)
+        for _ in range(3):
+            add_row(self, self.s, image, verdict="fail")
+        self.assertEqual(run("checks_append.py", "substitute", "--session", self.s, "--provider", "甲", "--from", "G1", "--to", "G6").returncode, 0)
+        self.assertEqual(found(), (0, [], 3, 0))  # G1 換掉了
+        bad("廠商名稱#1")
+        self.assertEqual(found()[:2], (1, [9]))
+        self.assertEqual(run("checks_append.py", "skip", "--session", self.s, "--item", "電子/測試內容/廠商名稱#1", stdin="這次不用測").returncode, 0)
+        self.assertEqual(found()[:2], (0, []))
+
+    def test_the_same_picture_in_two_observations_is_flagged(self):
+        """重測後畫面一樣，截圖內容也可能完全相同：仍然算數，但要讓測試人員知道。"""
+        same = lambda: [evidence(self.s, content=PNG + b"broken image")]
+        for suffix, over in (("case/1", {}), ("case/1", {}), ("case/2", {}), ("case/2", dict(target={"game": "G2", "entrance": None}))):
+            self.assertEqual(add_row(self, self.s, suffix, verdict="fail", evidence=same(), **over).returncode, 0)
+        rc, j = self.result()
+        self.assertEqual((rc, [r["flags"] for r in j["rows"]]), (0, [[], ["same_image"], [], []]))
 
     def test_evidence_replaced_after_writing_is_rejected(self):
         add_row(self, self.s, "case/1")
@@ -126,11 +160,13 @@ class Validate(unittest.TestCase):
         approve(self, self.s, self.home, quote="改成逐款", replace=True)
         rc, j = self.result()
         self.assertEqual(
-            (rc, j["rows"][0]["valid"], j["rows"][0]["problems"], j["rulings"], len(j["stale_rulings"])), (1, False, ["entry_changed"], [], 1)
+            (rc, j["rows"][0]["valid"], j["rows"][0]["problems"], j["rulings"], len(j["stale_rulings"])), (0, False, ["entry_changed"], [], 1)
         )
+        self.assertEqual(j["open"], [])  # 現在逐款測，整間測一次的那一筆不用重測
         mk_plan(self.s, entries=edit("case/1", kind="text_match"))
         approve(self, self.s, self.home, quote="改成比對文字", replace=True)
-        self.assertEqual(self.result()[1]["rows"][0]["problems"], ["entry_changed"])
+        rc, j = self.result()
+        self.assertEqual((rc, j["rows"][0]["problems"], j["open"]), (1, ["entry_changed"], [1]))
 
     def test_what_makes_an_item_have_to_be_tested_again(self):
         """改了怎麼判斷，先前的結果與裁決就不算數；改別的地方不影響。"""

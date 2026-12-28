@@ -128,7 +128,7 @@ class Append(unittest.TestCase):
         self.assertEqual(self.ruling("case/1", "--verdict", "pass", quote="這個算通過"), 0)
         r = jsonl(self.s, "checks.jsonl")[1]
         self.assertEqual((r["type"], r["seq"], r["quote"], r["answer"]), ("ruling", 2, "這個算通過", None))
-        self.assertEqual(r["based_on"], [{"seq": 1, "valid": True, "verdict": "fail", "answer": None}])
+        self.assertEqual(r["based_on"], [{"seq": 1, "valid": True, "verdict": "fail", "answer": None, "disagreed": False}])
 
     def test_words_are_stored_exactly_as_sent(self):
         """金額、引號、反引號、換行都照原樣；只去掉 here-document 最後多出來的那個換行。"""
@@ -145,6 +145,14 @@ class Append(unittest.TestCase):
         a, b = jsonl(self.s, "checks.jsonl")[-2:]
         self.assertEqual((a["target"], b["target"]), (self.G(None), self.G("G2")))
         self.assertEqual([[x["seq"] for x in r["based_on"]] for r in (a, b)], [[1, 2, 3], [2]])
+        main = ["G1", "G2", "G3", "G4", "G5"]
+        self.assertEqual(({part: x["targets"] for part, x in a["covers"].items()}, b["covers"]), ({self.IMG: main, "case/2": main}, None))
+
+    def test_ruling_knows_that_the_review_disagreed(self):
+        add_row(self, self.s, "case/1")
+        review_all(self, self.s, real="fail")
+        self.assertEqual(self.ruling("case/1", "--verdict", "pass"), 0)
+        self.assertIs(jsonl(self.s, "checks.jsonl")[1]["based_on"][0]["disagreed"], True)
 
     def test_ruling_needs_an_observation_with_evidence_of_the_current_plan(self):
         rule = lambda: self.ruling("case/1", "--verdict", "pass")
@@ -179,6 +187,7 @@ class Append(unittest.TestCase):
             ("answer_on_an_item", "case/1", ["--answer", "是"], {}),
             ("answer_not_allowed", self.PRE, ["--answer", "也許"], {}),
             ("remember_a_pass", "case/1", ["--verdict", "pass", "--remember"], {}),
+            ("remember_a_single_game", self.IMG, ["--game", "G1", "--verdict", "no_feature", "--remember"], {}),
         ):
             with self.subTest(name):
                 self.assertEqual(self.ruling(item, *args, **kw), 2)
@@ -187,7 +196,7 @@ class Append(unittest.TestCase):
 
     def test_only_a_remembered_no_feature_goes_to_home(self):
         add_row(self, self.s, "遊戲動畫#1")
-        args = ("電子/測試內容/遊戲動畫#1", "--game", "G1", "--verdict", "no_feature")
+        args = ("電子/測試內容/遊戲動畫#1", "--verdict", "no_feature")
         f = os.path.join(self.home, "decisions.json")
         self.assertEqual(self.ruling(*args), 0)
         self.assertFalse(os.path.exists(f))
@@ -196,12 +205,22 @@ class Append(unittest.TestCase):
         self.assertEqual(len(keys), 1)
         self.assertTrue(keys[0].startswith("示範站|甲|"))
 
+    def test_another_ruling_takes_the_remembered_no_feature_back(self):
+        anim, f = "電子/測試內容/遊戲動畫#1", os.path.join(self.home, "decisions.json")
+        for name, args, left in (("the_same_result", ("--game", "G1", "--verdict", "no_feature"), 1), ("one_game_has_it", ("--game", "G1", "--verdict", "pass"), 0),
+                                 ("the_whole_item", ("--verdict", "fail"), 0)):
+            with self.subTest(name):
+                add_row(self, self.s, "遊戲動畫#1")
+                self.assertEqual(self.ruling(anim, "--verdict", "no_feature", "--remember"), 0)
+                self.assertEqual(self.ruling(anim, *args), 0)
+                self.assertEqual(len(load(f)["no_feature"]), left)
+
     def test_remember_writes_nothing_when_the_decisions_cannot_be_read(self):
         add_row(self, self.s, "遊戲動畫#1")
         for name, text in (("broken", "{"), ("other_content", '{"schema": 1}')):
             with self.subTest(name):
                 write_text(os.path.join(self.home, "decisions.json"), text)
-                args = ("--item", "電子/測試內容/遊戲動畫#1", "--provider", "甲", "--game", "G1", "--verdict", "no_feature", "--remember")
+                args = ("--item", "電子/測試內容/遊戲動畫#1", "--provider", "甲", "--verdict", "no_feature", "--remember")
                 r = run("checks_append.py", "ruling", "--session", self.s, *args, stdin="沒有", env={"CHECKLIST_HOME": self.home})
                 self.assertEqual(r.returncode, 2)
                 self.assertIn("decisions.json", last_json(r)["problems"][0])
@@ -262,6 +281,25 @@ class Append(unittest.TestCase):
             [self.cli("skip", "--item", i, stdin=q) for i, q in ((item, ""), ("case/9", "這次不用測"), (item, "這次不用測"))], [2, 2, 0]
         )
         self.assertEqual([(x["type"], x["provider"]) for x in jsonl(self.s, "plan-changes.jsonl")], [("skip", None)])
+
+    def test_nothing_is_written_for_an_item_the_tester_left_out(self):
+        """指定不測以後寫的結果與裁決不會算，所以不收；改回要測才能寫。"""
+        write = lambda: (add_row(self, self.s, "case/1").returncode, self.ruling("case/1", "--verdict", "pass"))
+        self.assertEqual(write(), (0, 0))
+        self.assertEqual(self.cli("skip", "--item", "case/1", stdin="這次不用測"), 0)
+        self.assertEqual((write(), len(jsonl(self.s, "checks.jsonl"))), ((2, 2), 2))
+        r = add_row(self, self.s, "case/1")
+        self.assertIn("這次不用測", last_json(r)["problems"][0])
+        self.assertEqual(self.cli("unskip", "--item", "case/1", stdin="還是要測"), 0)
+        self.assertEqual(write(), (0, 0))
+
+    def test_only_a_decision_in_force_can_be_taken_back(self):
+        item = "電子/測試內容/遊戲動畫#1"
+        back = lambda *args, item=item, words="還是要測": self.cli("unskip", "--item", item, *args, stdin=words)
+        self.assertEqual(back(), 2)  # 沒有決定過不測
+        self.assertEqual(self.cli("skip", "--item", item, stdin="這次不用測"), 0)
+        self.assertEqual([back(words=""), back(item="case/9"), back("--provider", "丙"), back(), back()], [2, 2, 2, 0, 2])
+        self.assertEqual([x["type"] for x in jsonl(self.s, "plan-changes.jsonl")], ["skip", "unskip"])
 
     def test_substitute_only_after_three_failed_launches_and_in_order(self):
         s, _ = self.fresh()  # 計畫裡「開啟遊戲」的項目是遊戲入口圖

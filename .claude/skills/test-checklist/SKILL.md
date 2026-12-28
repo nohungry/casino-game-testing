@@ -193,6 +193,7 @@ AI 可以做什麼，以 `CLAUDE.md`「按清單測試的額外授權」為準�
 - **未通過**：重新操作一次、重新截圖，再寫一筆。只出現一次不算數。兩次結果不同時照實寫，由測試人員決定。
 - **遊戲打不開**：開啟遊戲的項目寫未通過，試滿三次，每次一筆。仍然打不開就執行 `python3 scripts/checklist/checks_append.py substitute --session '<S>' --provider '<遊戲商>' --from '<遊戲>' --to '<替補>'`，其他項目改用替補測。替補照計畫的順序；用完了就問測試人員。新遊戲商沒有替補：寫滿三次就換下一款遊戲，這款的其他項目留在沒測。
 - **載入 60 秒沒反應**：照 `CLAUDE.md`「卡住換新分頁」，開新分頁從大廳網址重來。算一次打不開。
+- **遊戲打開是一片空白**：同一筆附兩張截圖，點進去之前的大廳（看得到是哪款遊戲）與空白的畫面。只有一張空白圖，複查看不出是哪個畫面。
 - **沒有這個功能**：計畫列的每個地方都看過、都有截圖，`verdict` 寫 `no_feature`，`observed.searched` 逐一寫 `place` 與 `evidence`（第幾張截圖，從 0 起）。沒找完就不要寫。
 - **無法測試**：只限 `docs/checklist-run.md` 列的原因，填 `reason_code`。網路或站點不通時，先確認別間遊戲商也這樣，再寫 `environment_down`。
 - **找不到、讀不到、不確定**：不寫結果，讓它留在沒測。
@@ -200,11 +201,11 @@ AI 可以做什麼，以 `CLAUDE.md`「按清單測試的額外授權」為準�
 
 ### 5. 一間遊戲商測完：核對與複查
 
-1. `python3 scripts/checklist/checks_validate.py --session '<S>'`。有不算數的結果，照原因重測一次。
+1. `python3 scripts/checklist/checks_validate.py --session '<S>'`。`open` 是不算數、還沒處理的結果，照列出的原因各重測一次。
 2. 複查。一包裝不下全部，**重複到 `package` 是 `null`**：
    1. `python3 scripts/checklist/audit.py prepare --session '<S>'`
    2. 派發 `checklist-auditor`，提示只給 `<S>/<輸出的 dir>` 這個資料夾的絕對路徑，不要說原本的結果，也不要說裡面混了什麼。
-   3. `python3 scripts/checklist/audit.py compare --session '<S>' --package <輸出的 package>`。這一包不算時，重新 `prepare`，換一個新的代理。連續兩包不算就停下，告訴測試人員。
+   3. `python3 scripts/checklist/audit.py compare --session '<S>' --package <輸出的 package>`。說「作廢」時，重新 `prepare`，換一個新的代理；其他原因是判讀寫得不完整，請同一個代理補好 `readings.json` 再比對一次。連續兩包不算就停下，告訴測試人員。
 3. `python3 scripts/checklist/summary.py --session '<S>'`
 
 代理清單裡沒有 `checklist-auditor` 時，請測試人員重新啟動 Claude Code。不要用別的代理代替，也不要自己判讀。
@@ -223,7 +224,7 @@ AI 可以做什麼，以 `CLAUDE.md`「按清單測試的額外授權」為準�
 
    - 裁決整項時不寫 `--game`；只裁決一款遊戲寫 `--game '<遊戲>'`，一個入口寫 `--entrance '<入口>'`。
    - 事前確認用 `--answer '<答案>'`，不用 `--verdict`。
-   - 測試人員確認這間遊戲商沒有這個功能時加 `--remember`，下次同站同遊戲商就不用再問。
+   - 測試人員確認這間遊戲商整個沒有這個功能時，裁決整項並加 `--remember`，下次同站同遊戲商就不用再問。
 4. 再執行一次 `summary.py`，說出最後的完成度。
 
 沒有任何截圖的項目不能裁決，只能測，或由測試人員指定不測。
@@ -239,6 +240,14 @@ AI 可以做什麼，以 `CLAUDE.md`「按清單測試的額外授權」為準�
   ```
 
   跳過的是 case 時，先看計畫裡哪些全檢表項目的 `derive_from` 有它，告訴測試人員這些也會跟著不測。
+- **指定不測的又說要測**：先寫入，才能再寫它的結果或裁決；只有一間要測時加 `--provider '<遊戲商>'`。計畫裡就不測的不能這樣改，要改計畫。
+
+  ```bash
+  python3 scripts/checklist/checks_append.py unskip --session '<S>' --item '<識別碼>' <<'QUOTE'
+  <原話>
+  QUOTE
+  ```
+
 - **要改測法或多測一項**：改 `plan.json`，從 `plan` 的步驟 9 重來，重新確認（`--replace`）。改過的項目要重測，其他的結果繼續算數。
 - **清單改了**：要照新的清單測，就重新 `plan`，會是新的資料夾。
 - **紀錄有讀不出來的行**（多半是當機時寫到一半）：說出是哪個檔案的第幾行。測試人員同意後照下面作廢，那一行原本記的事要重做一次。

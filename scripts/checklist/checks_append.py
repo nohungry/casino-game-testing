@@ -7,19 +7,20 @@
   python3 scripts/checklist/checks_append.py ruling     --session <資料夾> --item <識別碼> --provider <遊戲商> [--game <遊戲> | --entrance <入口>]
                                                         (--verdict <結果> | --answer <答案>) [--remember]
   python3 scripts/checklist/checks_append.py skip       --session <資料夾> --item <識別碼> [--provider <遊戲商>]
+  python3 scripts/checklist/checks_append.py unskip     --session <資料夾> --item <識別碼> [--provider <遊戲商>]
   python3 scripts/checklist/checks_append.py substitute --session <資料夾> --provider <遊戲商> --from <遊戲> --to <替補遊戲>
   python3 scripts/checklist/checks_append.py void-line  --session <資料夾> [--log <紀錄檔>] --line <行號>
 
-ruling、skip、void-line 要有測試人員的原話，照抄，由標準輸入送。
+ruling、skip、unskip、void-line 要有測試人員的原話，照抄，由標準輸入送。
 每次寫入前都核對計畫的確認紀錄（plan_approve.approved）；確認後改過任何東西就不能寫。
 
 各動作：
   - row：一次觀測的結果，每測完一項就寫，不累積。時間與編號由程式給。證據檔要是 evidence/ 裡、這次測試產生的截圖；
     同一張截圖不能當成同一項的第二次觀測。由 case 判定的項目沒有自己的結果列。
   - ruling：測試人員的裁決。沒有任何觀測的不能裁決。不指定遊戲或入口時，裁決的是整項。事前確認裁決的是答案。
-    當時依據的結果列一起記下來，之後有變化就要重新確認。
-    --remember 只用在「無此功能」：以後同站同遊戲商不用再問，記在共用資料夾的 decisions.json。
-  - skip：測試人員中途決定這次不測某一項。
+    當時依據的結果列、整項包含哪些部分，一起記下來；之後有變化就要重新確認。
+    --remember 只用在整項「無此功能」：以後同站同遊戲商不用再問，記在共用資料夾的 decisions.json。之後對這一項有別的裁決，就不再記著。
+  - skip：測試人員中途決定這次不測某一項。之後就不能寫它的結果與裁決；unskip 改回要測。
   - substitute：一款遊戲三次都打不開（算數的未通過），換下一款替補；替補要照計畫的順序用。
   - void-line：紀錄檔有一行因為當機寫到一半、讀不出來。測試人員同意後作廢，才不會一直擋著完成。
 
@@ -34,15 +35,15 @@ import checks_validate
 import common
 import kinds
 import plan_approve
-from checks_validate import CHANGES, CHECKS, LOGS
+from checks_validate import AUDITS, CHANGES, CHECKS, LOGS
 from common import Refused
-from plan_validate import SOURCES, names_with_role
+from plan_validate import SOURCES
 from shapes import has_shape, is_count, is_evidence_path, is_list_of, is_text, is_text_or_none, is_texts, one_of
 from states import as_ruled
+from targets import NO_TARGET, ProviderTargets, answered_by_cases, basis_of
 
 DECISIONS = "decisions.json"
 LAUNCH_FAILURES = 3  # 打不開幾次才能換替補
-NO_TARGET = {"game": None, "entrance": None}  # 整間遊戲商測一次的對象；裁決整項時也是
 # 截圖檔固定的開頭，依副檔名
 IMAGE_STARTS = {".png": b"\x89PNG\r\n\x1a\n", ".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff", ".webp": b"RIFF"}
 
@@ -107,6 +108,13 @@ def remember_no_feature(key, quote):
     common.write_json_atomic(os.path.join(common.home_dir(), DECISIONS), decisions)
 
 
+def forget_no_feature(key):
+    """測試人員後來說的不是「沒有這個功能」，以前記住的就不再適用。"""
+    decisions = read_decisions()
+    if decisions["no_feature"].pop(key, None):
+        common.write_json_atomic(os.path.join(common.home_dir(), DECISIONS), decisions)
+
+
 class Session:
     """寫入前要核對的東西：計畫、清單、已經寫過的紀錄。"""
 
@@ -120,6 +128,7 @@ class Session:
         records = common.read_jsonl(self.path(CHECKS))[0]
         self.rows = [record for record in records if record["type"] == "row"]
         self.next_seq = max((record.get("seq", 0) for record in records), default=0) + 1
+        self.changes = common.read_jsonl(self.path(CHANGES))[0]
 
     def path(self, name):
         return os.path.join(self.folder, name)
@@ -137,8 +146,15 @@ class Session:
         require(build_snapshot.applies(self.snapshot, item_id, provider), f"{item_id} 不適用「{name}」")
         return provider
 
-    def answered_by_cases(self, entry):
-        return self.index[entry["id"]]["section"] == "item" and not entry["own_test"]
+    def targets(self, provider):
+        """這間遊戲商現在要測的對象（targets.py）。"""
+        return ProviderTargets(self, self.providers[provider])
+
+    def refuse_skipped(self, item_id, provider):
+        """指定不測的項目，寫了結果或裁決也不會算，所以不收。"""
+        skip = self.targets(provider).skip_of(item_id)
+        if skip:
+            raise Refused(f"測試人員決定過這次不測 {item_id}：「{common.norm(skip['quote'])}」；測試人員說要測的話，先用 unskip")
 
     def checked_rows(self, provider):
         """這間遊戲商的結果列，算過算不算數、結果是什麼（checks_validate 的格式）。"""
@@ -146,9 +162,14 @@ class Session:
 
     def append(self, kind, entry, content):
         """在 checks.jsonl 加一筆結果或裁決，附上編號、時間、這一項現在的內容與判斷方式。"""
-        basis = {"scope": entry["scope"], "basis_sha256": checks_validate.basis_of(self.index[entry["id"]], entry)}
+        basis = {"scope": entry["scope"], "basis_sha256": basis_of(self.index[entry["id"]], entry)}
         common.append_jsonl(self.path(CHECKS), {"type": kind, "seq": self.next_seq, "ts": common.now_ts(), **basis, **content})
         return {"seq": self.next_seq}
+
+    def change(self, kind, **content):
+        """在 plan-changes.jsonl 加一筆。"""
+        common.append_jsonl(self.path(CHANGES), {"type": kind, "ts": common.now_ts(), **content})
+        return {}
 
 
 def check_target(entry, provider, target):
@@ -205,9 +226,10 @@ def do_row(session, a):
     require(has_shape(row, ROW_SHAPE), f"{a.file} 缺少欄位，或欄位的型態不對（欄位見 docs/checklist-run.md）")
     row = {**{key: row[key] for key in ROW_SHAPE}, "target": {key: row["target"][key] for key in NO_TARGET}}  # 其他的鍵不管
     entry = session.tested_entry(row["item_id"])
-    if session.answered_by_cases(entry):
+    if answered_by_cases(session.index[entry["id"]], entry):
         raise Refused(f"{row['item_id']} 由 case 判定，請把結果記在 {'、'.join(entry['derive_from'])}")
     provider = session.provider_for(row["item_id"], row["provider"])
+    session.refuse_skipped(row["item_id"], row["provider"])
     require(row["platform"] == "PC", "platform 只能是 PC")
     require(row["kind"] == entry["kind"], f"檢查種類跟計畫不同，計畫是 {entry['kind']}")
     allowed = ("answered",) if entry["kind"] == "precheck" else kinds.VERDICTS
@@ -247,23 +269,33 @@ def do_ruling(session, a):
     quote = common.read_words()
     entry = session.tested_entry(a.item)
     provider = session.provider_for(a.item, a.provider)
+    session.refuse_skipped(a.item, a.provider)
     verdict, answer = ruled_value(session, a)
-    require(not a.remember or verdict == "no_feature", "--remember 只能用在 no_feature")
     target = {"game": a.game, "entrance": a.entrance}
-    if target != NO_TARGET:
+    whole = target == NO_TARGET
+    require(not a.remember or (whole and verdict == "no_feature"), "--remember 只能用在整項的 no_feature，不能只指定一款遊戲或一個入口")
+    if not whole:
         check_target(entry, provider, target)
     rows = rows_behind(session, entry, a, target)
     observed = any(row["evidence"] and "entry_changed" not in row["problems"] for row in rows)
     require(observed, f"{a.item} 還沒有任何附截圖的觀測（清單或計畫改過以前的不算），不能裁決；這次不測的話用 skip")
-    if a.remember:  # 先記；寫不進去就連裁決都不寫。只記了決定、沒寫裁決時，再執行一次就好
-        site = common.read_session(session.folder, "config.json")["site"]["label"]
-        remember_no_feature(decision_key(site, a.provider, session.index[a.item]["hash"]), quote)
+    key = decision_key(common.read_session(session.folder, "config.json")["site"]["label"], a.provider, session.index[a.item]["hash"])
+    if a.remember:  # 先改記住的決定；寫不進去就連裁決都不寫。只改了決定、沒寫裁決時，再執行一次就好
+        remember_no_feature(key, quote)
+    elif verdict != "no_feature":
+        forget_no_feature(key)
+    audits = common.read_jsonl(session.path(AUDITS))[0]
     return session.append("ruling", entry, {
         "item_id": a.item, "provider": a.provider, "target": target, "verdict": verdict, "answer": answer, "quote": quote,
-        "based_on": [as_ruled(row) for row in rows]})
+        "covers": session.targets(a.provider).covers(a.item) if whole else None, "based_on": [as_ruled(row, audits) for row in rows]})
 
 
 # ---- 少測、替補、作廢 ----
+
+
+def about_item(session, a, quote):
+    """不測或要測的紀錄內容。case 只有編號，所以連內容的雜湊一起記：清單改過，這個決定就不適用。"""
+    return {"item_id": a.item, "item_hash": session.index[a.item]["hash"], "provider": a.provider, "quote": quote}
 
 
 def do_skip(session, a):
@@ -271,8 +303,17 @@ def do_skip(session, a):
     require(a.item in session.index, f"清單裡沒有 {a.item}")
     if a.provider is not None:
         session.provider_for(a.item, a.provider)
-    common.append_jsonl(session.path(CHANGES), {"type": "skip", "ts": common.now_ts(), "item_id": a.item, "provider": a.provider, "quote": quote})
-    return {}
+    return session.change("skip", **about_item(session, a, quote))
+
+
+def do_unskip(session, a):
+    quote = common.read_words()
+    session.tested_entry(a.item)  # 計畫裡就不測的，要改計畫、重新確認
+    if a.provider is not None:
+        session.provider_for(a.item, a.provider)
+    names = session.providers if a.provider is None else [a.provider]
+    require(any(session.targets(name).skip_of(a.item) for name in names), f"{a.item} 現在沒有「這次不測」的決定，不用改")
+    return session.change("unskip", **about_item(session, a, quote))
 
 
 def launch_failures(session, provider, game):
@@ -282,21 +323,17 @@ def launch_failures(session, provider, game):
 
 
 def do_substitute(session, a):
-    provider = session.providers.get(a.provider)
-    require(provider, f"計畫沒有遊戲商「{a.provider}」")
-    replaced = {change["from"]: change["to"] for change in common.read_jsonl(session.path(CHANGES))[0]
-                if change["type"] == "substitute" and change["provider"] == a.provider}
-    used = list(replaced.values())
-    require(a.from_game in names_with_role(provider, "main") + used, f"「{a.from_game}」不是這次要測的主要遊戲")
+    require(a.provider in session.providers, f"計畫沒有遊戲商「{a.provider}」")
+    targets = session.targets(a.provider)
+    replaced = {change["from"]: change["to"] for change in targets.substitutes}
     require(a.from_game not in replaced, f"「{a.from_game}」已經換成「{replaced.get(a.from_game)}」；替補也打不開的話，--from 寫替補的名稱")
+    require(a.from_game in targets.games(), f"「{a.from_game}」不是這次要測的主要遊戲")
     times = launch_failures(session, a.provider, a.from_game)
     require(times >= LAUNCH_FAILURES, f"「{a.from_game}」開啟遊戲未通過 {times} 次，要 {LAUNCH_FAILURES} 次才能換替補")
-    left = [game for game in names_with_role(provider, "backup") if game not in used]
+    left = targets.unused_backups()
     require(left, "計畫的替補遊戲都用完了，請問測試人員要換哪一款")
     require(a.to_game == left[0], f"替補要照計畫的順序用，下一款是「{left[0]}」")
-    change = {"type": "substitute", "ts": common.now_ts(), "provider": a.provider, "from": a.from_game, "to": a.to_game}
-    common.append_jsonl(session.path(CHANGES), change)
-    return {}
+    return session.change("substitute", **{"provider": a.provider, "from": a.from_game, "to": a.to_game})
 
 
 def do_void_line(session, a):
@@ -331,9 +368,10 @@ def build_parser():
     p.add_argument("--verdict", help="結果")
     p.add_argument("--answer", help="事前確認的答案")
     p.add_argument("--remember", action="store_true", help="無此功能：以後同站同遊戲商不用再問")
-    p = action("skip", do_skip, "測試人員決定這次不測某一項")
-    p.add_argument("--item", required=True, help="清單的識別碼")
-    p.add_argument("--provider", help="只有這間遊戲商不測；不寫就是全部")
+    for name, do, text in (("skip", do_skip, "測試人員決定這次不測某一項"), ("unskip", do_unskip, "測試人員決定改回要測")):
+        p = action(name, do, text)
+        p.add_argument("--item", required=True, help="清單的識別碼")
+        p.add_argument("--provider", help="只有這間遊戲商；不寫就是全部")
     p = action("substitute", do_substitute, "打不開的遊戲換成替補")
     p.add_argument("--provider", required=True, help="遊戲商")
     p.add_argument("--from", dest="from_game", required=True, help="打不開的遊戲")

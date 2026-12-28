@@ -5,7 +5,7 @@
 judge() 是唯一決定一筆結果列值多少的地方。能由程式算的種類（judge 是 program），結果由程式算，AI 填的不算數。
 欄位與代碼的說明寫在 docs/checklist-run.md；那份文件裡的種類表要跟 KINDS 相同（測試會核對）。
 """
-from common import norm
+from common import fill_name, norm
 
 STAGE_AVAILABLE = 1  # 做到第幾段；更後面的種類與能力一律還不能用
 
@@ -50,6 +50,7 @@ PROBLEM_LABELS = {
     "reason_missing": "沒有寫無法測試的原因",
     "observed_missing": "沒有寫看了什麼、看到什麼",
     "motion_needs_three": "動畫要三張不同時間的截圖",
+    "motion_same_image": "動畫的截圖內容都一樣，看不出有在動",
     "empty_side": "比對的其中一邊沒有文字",
     "same_place": "比對的兩邊寫的是同一個地方",
     "answer_not_allowed": "答案不在可選的答案裡",
@@ -74,11 +75,12 @@ def allowed_answers(precheck_item):
 
 
 def _judge_no_feature(row, entry):
-    """計畫列出的地方都找過，而且每一處都有截圖。"""
+    """計畫列出的地方都找過，而且每一處都有截圖。{遊戲商} 換成名稱再比，兩種寫法都可以。"""
     files = len(row["evidence"])
-    searched = {norm(s.get("place")) for s in row["observed"].get("searched") or []
+    named = lambda place: norm(fill_name(place or "", row["provider"]))
+    searched = {named(s.get("place")) for s in row["observed"].get("searched") or []
                 if type(s.get("evidence")) is int and 0 <= s["evidence"] < files}
-    if any(norm(place) not in searched for place in entry["search_places"]):
+    if any(named(place) not in searched for place in entry["search_places"]):
         raise NotCounted("search_incomplete")
     return "no_feature"
 
@@ -96,6 +98,8 @@ def _judge_visual(row, entry):
         raise NotCounted("observed_missing")
     if entry["motion"] and len({e["mtime_epoch"] for e in row["evidence"]}) < 3:
         raise NotCounted("motion_needs_three")
+    if entry["motion"] and row["verdict"] == "pass" and len({e["sha256"] for e in row["evidence"]}) < 2:
+        raise NotCounted("motion_same_image")
     return row["verdict"]
 
 

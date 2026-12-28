@@ -8,12 +8,13 @@
 每次都從 checks.jsonl 重算，寫成 checks-validated.json。一筆結果不算數的情況（代碼見 kinds.PROBLEM_LABELS）：
   - 必要的內容不齊（kinds.judge）；
   - 證據檔在寫入之後被改過或不見了；
-  - 清單或計畫改過，這一項要測的內容或判斷方式跟寫入時不同（basis_of）。裁決也一樣，不再適用的列在 stale_rulings。
+  - 清單或計畫改過，這一項要測的內容或判斷方式跟寫入時不同（targets.basis_of）。裁決也一樣，不再適用的列在 stale_rulings。
+不算數的紀錄會一直留著；還要處理的只有 open 列出的：那個對象還要測，之後沒有算數的結果，也沒有裁決。
 三個逐行紀錄檔裡讀不出來的行列在 bad_lines；測試人員同意作廢的列在 voided_lines。
-寫入時間比證據晚很多的加註 late_write，報告會列出，但仍然算數。
+寫入時間比證據晚很多的加註 late_write，截圖內容跟同一項前一次觀測完全相同的加註 same_image；報告會列出，但仍然算數。
 
-最後一行輸出 {"ok", "counts"}。
-退出碼：0 每一筆都算數；1 有不算數的結果，或有讀不出來的行（檔案照樣寫）；2 計畫或清單讀不到。
+最後一行輸出 {"ok", "counts", "open"}。
+退出碼：0 沒有要處理的；1 有要重測的結果，或有讀不出來的行（檔案照樣寫）；2 計畫或清單讀不到。
 """
 import os
 import sys
@@ -21,17 +22,11 @@ import sys
 import build_snapshot
 import common
 import kinds
+from targets import NO_TARGET, WHOLE_PROVIDER, ProviderTargets, basis_of, target_name
 
 CHECKS, CHANGES, AUDITS = "checks.jsonl", "plan-changes.jsonl", "audit.jsonl"
 LOGS = (CHECKS, CHANGES, AUDITS)  # 逐行紀錄檔，寫過的行不改不刪
 OUTPUT = "checks-validated.json"
-JUDGED_BY = ("kind", "scope", "expect", "fail_when", "motion")  # 計畫裡決定怎麼判斷的欄位；做法另外取 method 的文字
-
-
-def basis_of(item, entry):
-    """這一項測什麼、怎麼判斷，算成一個雜湊。寫進每一筆結果與裁決；之後清單或計畫改過就會不同，那一筆不再算數。"""
-    basis = {key: entry[key] for key in JUDGED_BY}
-    return common.sha256_text(common.canon_sorted({**basis, "method": entry["method"]["text"], "item": item["hash"]}))
 
 
 def precheck_questions(snapshot):
@@ -41,10 +36,13 @@ def precheck_questions(snapshot):
 class Validator:
     def __init__(self, session):
         self.session = session
-        self.entries = {entry["id"]: entry for entry in common.read_session(session, "plan.json")["entries"]}
-        snapshot = common.read_session(session, "lists", "test-list.json")
-        self.index = build_snapshot.index_items(snapshot)
-        self.questions = precheck_questions(snapshot)
+        plan = common.read_session(session, "plan.json")
+        self.entries = {entry["id"]: entry for entry in plan["entries"]}
+        self.snapshot = common.read_session(session, "lists", "test-list.json")
+        self.index = build_snapshot.index_items(self.snapshot)
+        self.questions = precheck_questions(self.snapshot)
+        self.changes = common.read_jsonl(os.path.join(session, CHANGES))[0]
+        self.targets = {provider["name"]: ProviderTargets(self, provider) for provider in plan["providers"]}
 
     def still_planned(self, record):
         """這筆結果或裁決寫入時測的內容，跟現在的清單與計畫是不是相同。"""
@@ -58,9 +56,7 @@ class Validator:
     def judge(self, row, allowed):
         if not self.still_planned(row):
             return {"problems": ["entry_changed"], "evaluated": False, "verdict": None}
-        entry = self.entries[row["item_id"]]
-        places = [common.fill_name(place, row["provider"]) for place in entry["search_places"]]
-        return kinds.judge(row, {**entry, "search_places": places, "allowed": allowed})
+        return kinds.judge(row, {**self.entries[row["item_id"]], "allowed": allowed})
 
     def check(self, row):
         """一筆結果列的檢查結果。evaluated 是有算出結果；證據檔後來被改過或不見的，有結果但不算數。"""
@@ -92,6 +88,30 @@ class Validator:
             "needs_audit": not problems and by_ai,
         }
 
+    def still_needed(self, row):
+        """這筆結果的對象，現在是不是還要有結果。"""
+        item_id, provider, game, entrance = row["key"]
+        return provider in self.targets and self.targets[provider].needs(item_id, game, entrance)
+
+
+def settled_later(row, rows, rulings):
+    """這筆結果之後，同一個對象有算數的結果，或有裁決（對這個對象的，或對整項的）。"""
+    item_id, provider, game, entrance = row["key"]
+    about_it = ({"game": game, "entrance": entrance}, NO_TARGET)
+    return (any(later["valid"] and later["key"] == row["key"] and later["seq"] > row["seq"] for later in rows)
+            or any(ruling["seq"] > row["seq"] and (ruling["item_id"], ruling["provider"]) == (item_id, provider) and ruling["target"] in about_it
+                   for ruling in rulings))
+
+
+def flag_same_images(records, rows):
+    """同一項同一個對象的兩次觀測，截圖內容完全相同時加註。重新操作後畫面一樣也會這樣，所以不擋，由測試人員看。"""
+    used = {}
+    for record, row in zip(records, rows):
+        earlier, images = used.setdefault(tuple(row["key"]), set()), {file["sha256"] for file in record["evidence"]}
+        if images & earlier:
+            row["flags"].append("same_image")
+        earlier |= images
+
 
 def unreadable_lines(session, voids):
     """三個紀錄檔裡讀不出來的行：還沒處理的、測試人員同意作廢的。作廢紀錄要跟那一行的內容相符。"""
@@ -116,7 +136,9 @@ def validate(session):
     records = common.read_jsonl(path)[0]
     of_type = {name: [record for record in records if record["type"] == name] for name in ("row", "ruling", "void_line")}
     rows = [validator.check(row) for row in of_type["row"]]
+    flag_same_images(of_type["row"], rows)
     in_force = [ruling for ruling in of_type["ruling"] if validator.still_planned(ruling)]
+    to_redo = [row["seq"] for row in rows if not row["valid"] and validator.still_needed(row) and not settled_later(row, rows, in_force)]
     bad_lines, voided_lines = unreadable_lines(session, of_type["void_line"])
     return {
         "schema": 1,
@@ -125,12 +147,14 @@ def validate(session):
         "bad_lines": bad_lines,
         "voided_lines": voided_lines,
         "rows": rows,
+        "open": to_redo,
         "rulings": in_force,
         "stale_rulings": [ruling for ruling in of_type["ruling"] if ruling not in in_force],
         "counts": {
             "rows": len(rows),
             "valid": sum(row["valid"] for row in rows),
             "rejected": sum(not row["valid"] for row in rows),
+            "open": len(to_redo),
             "late": sum("late_write" in row["flags"] for row in rows),
             "bad_lines": len(bad_lines),
         },
@@ -148,12 +172,14 @@ def main(argv=None):
     except (OSError, ValueError, KeyError, TypeError) as e:
         return common.fail([f"--session：讀不到 {a.session} 裡的計畫、清單或結果（{type(e).__name__}）"])
     for row in result["rows"]:
-        for code in row["problems"]:
-            print(f"第 {row['seq']} 筆 {row['key'][0]}：{kinds.PROBLEM_LABELS[code]}", file=sys.stderr)
+        if row["seq"] in result["open"]:
+            item_id, provider, *target = row["key"]
+            where = "，".join(name for name in (provider, target_name(*target)) if name != WHOLE_PROVIDER)
+            print(f"第 {row['seq']} 筆 {item_id}（{where}）：{'、'.join(kinds.PROBLEM_LABELS[code] for code in row['problems'])}", file=sys.stderr)
     for bad in result["bad_lines"]:
         print(f"{bad['log']} 第 {bad['line']} 行讀不出來", file=sys.stderr)
-    ok = not result["counts"]["rejected"] and not result["bad_lines"]
-    common.emit({"ok": ok, "counts": result["counts"]})
+    ok = not result["open"] and not result["bad_lines"]
+    common.emit({"ok": ok, "counts": result["counts"], "open": result["open"]})
     return common.EXIT_OK if ok else common.EXIT_FAIL
 
 

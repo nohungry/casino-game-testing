@@ -180,6 +180,80 @@ class Summary(unittest.TestCase):
                 text = self.make(extra=extra, after=after)[1]
                 self.has(text.split("## 待人工確認\n")[1].split("測試人員的裁決")[0], *needles)
 
+    def test_what_a_reopened_ruling_covered_then_and_now(self):
+        def ruled(s):
+            add_row(self, s, "遊戲動畫#1", target=self.G("G1"))
+            self.cli(s, "ruling", "--item", self.ANIM, "--provider", "甲", "--verdict", "pass", stdin="動畫算通過")
+            self.times(3, "遊戲入口圖#1", target=self.G("G1"), verdict="fail")(s)
+            self.cli(s, "substitute", "--provider", "甲", "--from", "G1", "--to", "G6")
+
+        decide = lambda text: text.split("## 待人工確認\n")[1].split("測試人員的裁決")[0]
+        self.has(decide(self.make(extra=ruled)[1]), self.ANIM, "動畫算通過", "遊戲動畫：裁決時是 G1、G2、G3、G4、G5，現在是 G2、G3、G4、G5、G6")
+
+        def by_case(s):
+            add_row(self, s, "case/1")
+            self.cli(s, "ruling", "--item", "電子/測試內容/廠商入口圖#1", "--provider", "甲", "--verdict", "pass", stdin="入口算通過")
+
+        def another_case(s):
+            mk_plan(s, entries=edit("廠商入口圖#1", derive_from=["case/2"]))
+            approve(self, s, quote="換一個 case", replace=True)
+
+        def judged_differently(s):
+            mk_plan(s, entries=edit("case/1", expect="別的預期"))
+            approve(self, s, quote="改了預期", replace=True)
+
+        text = decide(self.make(extra=by_case, after=another_case)[1])
+        self.has(text, "入口算通過", "case 1 看甲的遊戲商入口：裁決時算在內，現在不算", "case 2 看 甲 底下每款遊戲：裁決時不算在內，現在要算")
+        self.has(decide(self.make(extra=by_case, after=judged_differently)[1]), "入口算通過", "case 1 看甲的遊戲商入口：做法或判斷方式改過")
+
+    def test_the_review_after_a_ruling_is_shown(self):
+        def ruled(s):
+            add_row(self, s, "case/1")
+            self.cli(s, "ruling", "--item", "case/1", "--provider", "甲", "--verdict", "pass", stdin="這張算通過")
+
+        text = self.make(extra=ruled, review="fail")[1].split("## 待人工確認\n")[1].split("測試人員的裁決")[0]
+        self.has(text, "case/1", "這張算通過", "複查：未通過；看到…")
+
+    def test_everything_said_about_leaving_an_item_out_is_listed(self):
+        """說過不測、後來又說要測；或清單改過、那句話不再適用：都要看得到。"""
+        def extra(s):
+            self.cli(s, "skip", "--item", self.ANIM, stdin="動畫這次不用測")
+            self.cli(s, "unskip", "--item", self.ANIM, stdin="動畫還是要測")
+            self.cli(s, "skip", "--item", "case/1", stdin="入口這次不用測")
+
+        def another_case(s):
+            recapture_cases(self, s, cases_rows([("遊戲入口", "遊戲商入口", "電腦版", "檢查大廳的退出按鈕", "可以回到首頁"), CASES[1]]))
+            mk_plan(s)
+            approve(self, s, quote="清單改過", replace=True)
+
+        said = lambda text: text.split("請核對原話")[1].split("## ")[0].splitlines()
+        lines = said(self.make(extra=extra)[1])
+        self.has(next(line for line in lines if "動畫這次不用測" in line), "遊戲動畫", "後來", "動畫還是要測")
+        self.assertNotIn("不再適用", next(line for line in lines if "case 1" in line and "廠商入口圖" not in line))
+        lines = said(self.make(extra=extra, after=another_case)[1])
+        self.has(next(line for line in lines if "入口這次不用測" in line), "case/1", "清單改過，不再適用")
+
+    def test_substitutes_that_no_longer_fit_the_plan_are_named(self):
+        def extra(s):
+            self.times(3, "遊戲入口圖#1", target=self.G("G1"), verdict="fail")(s)
+            self.cli(s, "substitute", "--provider", "甲", "--from", "G1", "--to", "G6")
+
+        def without_g6(s):
+            mk_plan(s, providers=lambda ps: [{**ps[0], "games": [game for game in ps[0]["games"] if game["name"] != "G6"]}])
+            approve(self, s, quote="G6 下架了", replace=True)
+
+        line = next(line for line in self.make(extra=extra, after=without_g6)[1].splitlines() if "遊戲抽測" in line)
+        self.has(line, "計畫改過、不再使用的替補：G1→G6")
+        self.assertNotIn("　替補：", line)
+
+    def test_the_same_picture_twice_is_at_the_top(self):
+        def extra(s):
+            for _ in range(2):
+                add_row(self, s, "遊戲入口圖#1", target=self.G("G2"), verdict="fail", evidence=[evidence(s, content=PNG + b"same")])
+
+        head = self.make(extra=extra)[1].split("全檢表")[0]
+        self.has(head, "跟前一次觀測的截圖內容完全相同：", "遊戲入口圖（G2）：evidence/")
+
     def test_signals_seen_in_both_states_are_not_listed(self):
         def extra(s):
             add_row(self, s, "廠商名稱#1")

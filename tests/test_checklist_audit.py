@@ -107,12 +107,15 @@ class Audit(unittest.TestCase):
     def test_red_samples_record_nothing(self):
         for name, kw in (
             ("planted_not_caught", dict(planted="pass")),
+            ("planted_not_caught", dict(planted="fail")),
+            ("planted_not_caught", dict(planted="no_feature")),
+            ("planted_not_caught", dict(planted="cannot_test")),
             ("reading_missing", dict(drop="first")),
             ("reading_invalid", dict(real="looks fine")),
             ("reading_invalid", dict(seen="")),
             ("reading_unknown", dict(extra=[{"audit_id": "0" * 12, "reading": "pass", "seen": "看到…", "reason": ""}])),
         ):
-            with self.subTest(name, kw=sorted(kw)):
+            with self.subTest(name, **{key: str(value) for key, value in kw.items()}):
                 d, pkg, key = self.prepare()
                 kw = {"drop": pkg["entries"][0]["audit_id"]} if kw.get("drop") else kw
                 r = self.answer(d, pkg, key, **kw)
@@ -120,10 +123,29 @@ class Audit(unittest.TestCase):
                 self.assertIn(name, last_json(r)["problems"])
                 self.assertEqual(self.log(), [])
 
+    def test_a_void_package_stays_void(self):
+        """沒抓出混入的空白圖以後，把那幾筆判讀改掉再比對一次，不能就算數。"""
+        d, pkg, key = self.prepare()
+        self.assertEqual(last_json(self.answer(d, pkg, key, planted="pass"))["problems"], ["planted_not_caught"])
+        r = self.answer(d, pkg, key)
+        self.assertEqual((r.returncode, last_json(r)["problems"], self.log()), (1, ["package_void"], []))
+        self.assertEqual(self.answer(*self.prepare()).returncode, 0)  # 新的一包不受影響
+
+    def test_a_mistake_in_writing_does_not_make_the_package_void(self):
+        d, pkg, key = self.prepare()
+        self.assertEqual(self.answer(d, pkg, key, drop=list(key["real"])[0]).returncode, 1)
+        self.assertEqual(self.answer(d, pkg, key).returncode, 0)
+
+    def test_nothing_is_left_behind_when_a_screenshot_cannot_be_read(self):
+        with mock.patch("audit.evidence_files", side_effect=PermissionError(13, "檔案正在使用中")):
+            self.assertEqual(call("audit.py", "prepare", "--session", self.s).returncode, 2)
+        self.assertEqual(os.listdir(os.path.join(self.s, "audit")), [])
+        self.assertEqual(self.prepare()[1]["package"], 1)
+
     def test_two_readings_of_one_entry_are_never_merged(self):
         for name, which, reading, codes in (
             ("real_entry", "real", "fail", {"reading_duplicate"}),
-            ("planted_entry", "planted", "pass", {"reading_duplicate", "planted_not_caught"}),
+            ("planted_entry", "planted", "no_feature", {"reading_duplicate", "planted_not_caught"}),
         ):
             for first in (True, False):
                 with self.subTest(name, first=first):
@@ -209,6 +231,12 @@ class Audit(unittest.TestCase):
         head = read_text(os.path.join(ROOT, ".claude", "agents", "checklist-auditor.md")).split("---")[1].splitlines()
         self.assertIn("tools: Read, Write", head)
         self.assertTrue(any(l.startswith("description: ") and len(l) > 20 for l in head))
+
+    def test_agent_file_says_blank_pictures_are_never_a_result(self):
+        """混入的空白圖只有 cannot_judge 才算抓到，代理要知道；即使那一項的未通過情況寫著空白。"""
+        line = next(l for l in read_text(os.path.join(ROOT, ".claude", "agents", "checklist-auditor.md")).splitlines() if "全部" in l and "空白" in l)
+        self.assertIn("`cannot_judge`", line)
+        self.assertIn("`fail_when`", line)
 
 
 if __name__ == "__main__":
