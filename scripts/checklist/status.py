@@ -237,7 +237,10 @@ def count_states(states):
 
 def build(session):
     """status.json 的內容。"""
-    data = Data(session)
+    return build_from(Data(session))
+
+
+def build_from(data):
     return {
         "schema": 1,
         "generated_at": common.now_ts(),

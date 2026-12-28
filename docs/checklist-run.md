@@ -144,7 +144,7 @@
 | 代碼 | 說明 |
 |---|---|
 | `no_method` | 沒有測法 |
-| `capability_off` | 能力未開啟：這一版還做不到 |
+| `capability_off` | 這一版還不能測 |
 | `no_account` | 缺帳號 |
 | `tester_excluded` | 測試人員指定不測，要附原話 |
 
@@ -288,3 +288,77 @@
 | `state` | `agree` 同意、`disagree` 不同意 |
 | `reading`、`seen`、`reason` | 複查代理的判讀 |
 | `package`、`planted`、`ts` | 第幾包、混入幾個樣本、時間 |
+
+## 11. 狀態
+
+`status.py` 每次從紀錄重新算，不手寫。
+
+| 代碼 | 名稱 | 說明 |
+|---|---|---|
+| `pass`、`fail`、`no_feature`、`cannot_test` | 通過、未通過、無此功能、無法測試 | 已經有結果 |
+| `answered` | 已回答 | 事前確認有答案 |
+| `not_tested` | 沒測 | 沒有算數的結果，或不會測 |
+| `unaudited` | 待複查 | 有結果，複查代理還沒看 |
+| `pending_human` | 待人工確認 | 要測試人員決定 |
+| `excluded` | 指定不測 | 測試人員指定這次不測 |
+
+### 一項在一個對象上的狀態
+
+對象是一款遊戲、一個入口，或整間遊戲商。依序判斷，先符合的決定：
+
+1. 有裁決：照最新的裁決。裁決後又有新的結果列，就是待人工確認。
+2. 沒有算數的結果列：沒測。
+3. 先未通過、後通過：待人工確認。未通過只出現一次：沒測，要再測一次。事前確認前後答案不同：待人工確認。
+4. 其他取最差的結果：未通過、無法測試、無此功能、通過。決定結果的那幾筆都要複查過；不同意是待人工確認，還沒複查是待複查。
+5. 第一次判定無此功能：待人工確認。
+
+### 合成一項的狀態
+
+- 逐款遊戲的項目看每款主要遊戲，換過替補的看替補；`is_launch` 的項目另外保留原本打不開的那一款。逐個入口的項目只看主要入口。
+- 有任何一個是未通過、待人工確認、待複查、沒測，就是它（照這個順序）；其餘有一個通過就是通過；全部無此功能才是無此功能；全部無法測試時待人工確認。
+- 只有一個對象、而且是無法測試時，也是待人工確認。
+- 全檢表的一項由自己的結果與 `derive_from` 的 case 合起來，規則相同。
+- 事前確認答「是」的功能，`governs` 列出的項目不能整間是無此功能，改為待人工確認。
+
+### 原因
+
+| 代碼 | 說明 |
+|---|---|
+| `new_rows_after_ruling` | 裁決後又有新的紀錄 |
+| `ruled` | 測試人員裁決 |
+| `rows_rejected` | 紀錄被拒絕 |
+| `no_valid_row` | 還沒有紀錄 |
+| `fail_then_pass` | 先未通過後通過 |
+| `fail_not_reproduced` | 未通過只出現一次，還沒重現 |
+| `answers_differ` | 前後答案不同 |
+| `auditor_disagrees` | 複查不同意 |
+| `first_no_feature` | 第一次判定無此功能 |
+| `cannot_test_unconfirmed` | 無法測試，待確認 |
+| `all_cannot_test` | 每款遊戲都無法測試 |
+| `precheck_says_exists` | 事前確認說有這個功能 |
+| `no_plan_entry` | 計畫裡沒有這一項 |
+
+不會測的項目，原因是第 3 節的代碼。
+
+## 12. 完成度（status.json）
+
+| 代碼 | 說明 |
+|---|---|
+| `complete` | 每一項都有結果 |
+| `complete_with_exclusions` | 除了指定不測的，每一項都有結果 |
+| `incomplete` | 其餘；計畫在確認後被改過、紀錄有讀不出來的行，也是這一種 |
+
+`providers.<遊戲商>`：
+
+| 欄位 | 說明 |
+|---|---|
+| `type`、`completion` | 遊戲商類型、完成度 |
+| `reasons` | `not_tested`、`unaudited`、`pending_human` 各幾項；`rejected_rows` 被拒絕的紀錄、`late_writes` 事後補登、`bad_lines` 讀不出來的行；`approval` 確認紀錄不符的代碼 |
+| `counts` | 全檢表 `checklist`、test case `cases`、事前確認 `prechecks` 各狀態的項數 |
+| `checklist`、`cases`、`prechecks` | 每一項的 `state`、`reason`、`targets`（各對象的狀態與結果列編號）；事前確認另有 `answer`，全檢表另有 `parts`（`own` 自己的狀態、`cases` 各 case 的狀態） |
+| `other_entrances` | 主要入口以外的入口，有結果的才列；不影響完成度 |
+| `sampled` | `main` 計畫的主要遊戲、`substitutes` 換過的替補、`total_games` 大廳的遊戲數 |
+
+`inputs` 是計算時各檔案的雜湊。`status.py --list` 列出每一次測試的資料夾、遊戲商、有沒有確認、完成度。
+
+報告 `summary-<遊戲商>.md` 由 `summary.py` 從上面的檔案產生。

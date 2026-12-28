@@ -35,7 +35,7 @@ CANNOT_TEST_REASONS = {
 }
 SKIP_REASONS = {
     "no_method": "沒有測法",
-    "capability_off": "能力未開啟",
+    "capability_off": "這一版還不能測",
     "no_account": "缺帳號",
     "tester_excluded": "測試人員指定不測",
 }
