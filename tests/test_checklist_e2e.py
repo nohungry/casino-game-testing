@@ -1,0 +1,184 @@
+# -*- coding: utf-8 -*-
+"""整條流程：從一本表單到三間遊戲商的報告。
+
+照 .claude/skills/test-checklist/SKILL.md 的順序，每一支程式都用命令列執行；資料全部是編造的。
+甲、乙是電子（表單沒有清單，讀公版），丙是捕魚（沒有 test case，全檢表由 csv 讀入）。
+"""
+
+import csv
+import os, sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from checklist_samples import *  # noqa: E402,F403
+
+
+class EndToEnd(unittest.TestCase):
+    HOSTS = ("--front-host", "dev-demo.example.com", "--admin-host", "dev-demo-admin.example.com")
+    PROVIDERS = {"甲": "電子", "乙": "電子", "丙": "捕魚"}
+
+    def setUp(self):
+        self.root, self.home = temp_dir(self), temp_dir(self)
+        self.session = None
+
+    # ---- 執行程式 ----
+
+    def go(self, script, *args, **kw):
+        folder = ("--session", self.session) if self.session and script != "sheet_capture.py" else ()
+        return run(script, *args, *folder, env={"CHECKLIST_HOME": self.home}, **kw)
+
+    def ok(self, script, *args, **kw):
+        r = self.go(script, *args, **kw)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return last_json(r)
+
+    def capture(self, action, entry, *args, **kw):
+        self.ok("sheet_capture.py", action, "--dir", self.raw, "--name", entry["key"], *args, **kw)
+
+    def report(self, provider):
+        return read_text(os.path.join(self.session, f"summary-{provider}.md"))
+
+    def status(self, provider):
+        return load(self.session, "status.json")["providers"][provider]
+
+    # ---- plan ----
+
+    def start(self):
+        env = write_env(self, GOOD_ENV)
+        self.session = self.ok("session_init.py", "--env", env, "--book", GOOD_BOOK, "--mode", "regression", "--root", self.root)["session"]
+        an_hour_ago = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 3600))  # 樣本的截圖時間不會比它早
+        rewrite(self.session, lambda content: content.update(created_at=an_hour_ago), "session.json")
+        self.raw = os.path.join(self.session, "lists", "raw")
+        self.ok("host_check.py", *self.HOSTS)
+        self.assertEqual(self.go("host_check.py", "--front-host", "dev-other.example.com", *self.HOSTS[2:]).returncode, 1)
+
+    def choose_tabs(self):
+        put_index(self, self.raw, "index-book", "BOOKPROV0001", "表單", [{"name": "Buglist", "gid": "14"}])
+        put_index(self, self.raw, "index-template", "BOOKTMPL0001", "公版", TMPL)
+        named = [arg for name, type_name in self.PROVIDERS.items() for arg in ("--provider", f"{name}:{type_name}")]
+        tabs = self.ok("book_tabs.py", *named)
+        self.assertEqual(tabs["to_create"], ["全檢表：電子", "全檢表：捕魚", "測試案例：甲", "測試案例：乙", "投注紀錄"])
+        self.assertEqual((list(tabs["cases"]), tabs["to_compare"]), (["甲", "乙"], []))
+        self.to_capture = {entry["key"]: entry for entry in tabs["to_capture"]}
+        self.assertEqual(list(self.to_capture), ["checklist-電子", "checklist-捕魚", "cases-甲", "cases-乙"])
+
+    def read_in_pieces(self, entry, rows):
+        """瀏覽器讀到的內容分段抄過來；後面的段先送，結尾多一個換行。"""
+        text = sheet_payload(rows, book_id=entry["book_id"], gid=entry["gid"])
+        pieces = [text[i : i + 100] for i in range(0, len(text), 100)]
+        for i, piece in reversed(list(enumerate(pieces))):
+            self.capture("piece", entry, "--index", str(i), "--sha256", sha256(piece), stdin=piece + "\n")
+        self.capture("put", entry, "--sha256", sha256(text), "--reader-sha256", reader_hash(), "--pieces", str(len(pieces)))
+
+    def read_from_csv(self, entry, rows):
+        path = os.path.join(self.root, "download.csv")
+        with open(path, "w", encoding="utf-8-sig", newline="") as f:
+            csv.writer(f).writerows(rows)
+        self.capture("put-csv", entry, "--file", path, "--book-id", entry["book_id"], "--gid", entry["gid"])
+
+    def read_lists(self):
+        columns = [(name, platform) for name in ("甲", "乙") for platform in ("PC", "MOBILE")]
+        self.read_in_pieces(self.to_capture["checklist-電子"], checklist_rows(ITEMS, providers=columns))
+        self.read_from_csv(self.to_capture["checklist-捕魚"], checklist_rows(ITEMS, providers=(("丙", "PC"), ("丙", "MOBILE"))))
+        for key in ("cases-甲", "cases-乙"):
+            entry = self.to_capture[key]
+            put_capture(self, self.raw, key, cases_rows(CASES), book_id=entry["book_id"], gid=entry["gid"])
+        self.ok("build_snapshot.py")
+
+    def write_plan(self):
+        for name in self.PROVIDERS:
+            lobby = {"provider": name, "games": [f"G{i}" for i in range(1, 9)], "captured_at": "2026-12-28 10:00:00"}
+            write_json(os.path.join(self.session, "evidence", f"games-{name}.json"), lobby)
+        self.assertEqual(self.ok("plan_cache.py", "suggest")["known"], {})
+        self.plan = mk_plan(self.session)
+        self.ok("plan_validate.py")
+
+    def confirm_plan(self):
+        r = self.go("plan_render.py")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for text in (
+            "目前缺：全檢表：電子、全檢表：捕魚、測試案例：甲、測試案例：乙、投注紀錄",
+            "甲：讀公版，「樣板商」換成「甲」共 3 處",
+            "乙：讀公版，「樣板商」換成「乙」共 3 處",
+            "捕魚：由 csv 讀入",
+            "比對前台顯示的各間遊戲商名稱",
+            "比對前台顯示的丙名稱",
+        ):
+            with self.subTest(text):
+                self.assertIn(text, r.stdout)
+        self.assertNotIn("{遊戲商}", r.stdout)
+        self.ok("plan_approve.py", "approve", *self.HOSTS, "--quote", "可以")
+        self.ok("plan_cache.py", "store")
+        known = self.ok("plan_cache.py", "suggest")["known"]
+        self.assertEqual(set(known), {entry["id"] for entry in self.plan["entries"] if entry["will_test"]})
+
+    # ---- run ----
+
+    def add(self, suffix, code=0, **over):
+        r = add_row(self, self.session, suffix, **over)
+        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+        return last_json(r)
+
+    def check_first_provider(self):
+        """只測甲：case 1 未通過兩次，其他通過。乙、丙一項都沒測。"""
+        self.ok("plan_approve.py", "check", *self.HOSTS)
+        fill_all(self, self.session, providers=("甲",), skip=("case/1",))
+        self.add("case/1", provider="甲", verdict="fail")
+        self.add("case/1", provider="甲", verdict="fail")
+        self.add("捕魚/測試內容/廠商名稱#1", code=2, provider="甲")  # 捕魚的項目不能記在電子遊戲商
+
+    def review(self):
+        self.ok("checks_validate.py")
+        self.assertEqual(review_all(self, self.session), 1)
+        self.assertIsNone(self.ok("audit.py", "prepare")["package"])
+
+    def check_reports(self):
+        self.assertEqual(self.ok("summary.py")["files"], ["summary-甲.md", "summary-乙.md", "summary-丙.md"])
+        first, second, third = map(self.status, self.PROVIDERS)
+        self.assertEqual([each["completion"] for each in (first, second, third)], ["incomplete"] * 3)
+        self.assertEqual(first["counts"]["checklist"], {"fail": 1, "pass": 3, "not_tested": 1})
+        self.assertEqual(first["counts"]["cases"], {"fail": 1, "pass": 1, "not_tested": 1})
+        states = {item["state"] for part in ("checklist", "cases", "prechecks") for item in second[part].values()}
+        self.assertEqual(states, {"not_tested"})
+        self.assertEqual((set(third["counts"]["checklist"]), third["counts"]["cases"]), ({"not_tested"}, {}))
+
+        self.assertIn("case 1 看甲的遊戲商入口", self.report("甲"))
+        self.assertIn("廠商入口圖", self.report("甲"))
+        self.assertIn("case 1 看乙的遊戲商入口", self.report("乙"))
+        for name in self.PROVIDERS:
+            for text in ("樣板商", "{遊戲商}"):
+                self.assertNotIn(text, self.report(name))
+
+    def rule(self):
+        quote = "入口圖已確認正常"
+        self.ok("checks_append.py", "ruling", "--item", "case/1", "--provider", "甲", "--verdict", "pass", "--quote", quote)
+        self.ok("summary.py")
+        self.assertEqual(self.status("甲")["counts"]["checklist"], {"pass": 4, "not_tested": 1})
+        self.assertIn(quote, self.report("甲"))
+        self.assertNotIn(quote, self.report("乙"))
+
+    def change_the_plan_after_approval(self):
+        name = "電子/測試內容/廠商名稱#1"
+        self.ok("plan_approve.py", "check", *self.HOSTS)
+        self.add(name, provider="甲")
+        lines = len(jsonl(self.session, "checks.jsonl"))
+        rewrite(self.session, lambda plan: plan["entries"][0].update(expect="改了"), "plan.json")
+        self.assertEqual(self.add(name, code=2, provider="甲")["problems"], ["plan_changed"])
+        self.assertEqual(len(jsonl(self.session, "checks.jsonl")), lines)
+        self.ok("summary.py")
+        self.assertIn("計畫在確認後被改過", self.report("甲"))
+
+    def test_from_one_workbook_to_three_summaries(self):
+        self.start()
+        self.choose_tabs()
+        self.read_lists()
+        self.write_plan()
+        self.confirm_plan()
+        self.check_first_provider()
+        self.review()
+        self.check_reports()
+        self.rule()
+        self.change_the_plan_after_approval()
+
+
+if __name__ == "__main__":
+    unittest.main()
