@@ -26,12 +26,14 @@ AI 可以做什麼，以 `CLAUDE.md`「按清單測試的額外授權」為準�
 - `--env`：設定檔，預設 `.env`。
 - 少了表單連結、遊戲商或類型，先問，不要猜。
 
-**`run` 與 `status` 用哪個資料夾**：這次對話裡 `plan` 建立的那個。沒有的話執行 `python3 scripts/checklist/status.py --list`，已確認、還沒完成的只有一個就用它，有好幾個就問測試人員。一個都沒有時，列出還沒確認、還沒完成的，問要接著做哪一個，不要自己挑，也不要另外建一個：
+**`run` 與 `status` 用哪個資料夾**：這次對話裡 `plan` 建立的那個。沒有的話執行 `python3 scripts/checklist/status.py --list`，看 `approved` 是 `true`、而且 `can_do` 有遊戲商不是 0 的（還有事可以做）：只有一個就用它，有好幾個就問測試人員。一個都沒有時，列出還沒確認的，問要接著做哪一個，不要自己挑，也不要另外建一個：
 
 - 有計畫的（`providers` 有內容）：從 `plan` 的步驟 9 接著做。確認過、後來改過計畫的，`approve` 要加 `--replace`，先前的結果留著。
 - 還沒有計畫的：從 `plan` 的步驟 2 接著做。
 
-動手前先說出資料夾、遊戲商、建立時間。
+`completion` 是 `incomplete`、`can_do` 是 0 的，只剩這一版不能測的項目，不用再跑；要看結果用 `status`。
+
+動手前先說出資料夾、遊戲商、建立時間。同一個資料夾，同一時間只在一個對話裡做：測試人員說別的視窗也在跑這一次，就停下。
 
 下面用 `<S>` 代表那個資料夾的絕對路徑。每支程式的最後一行是一個 JSON，`ok` 是 `false` 時照它說的處理，不要繞過。
 
@@ -187,7 +189,7 @@ AI 可以做什麼，以 `CLAUDE.md`「按清單測試的額外授權」為準�
    ```json
    {"item_id": "<識別碼>", "provider": "<遊戲商>", "platform": "PC", "target": {"game": "<遊戲>", "entrance": null},
     "kind": "visual", "verdict": "pass", "observed": {"looked_at": "<看了哪裡>", "seen": "<看到什麼>"},
-    "evidence": ["evidence/<檔名>.png"], "method": "supplement", "reason_code": null, "note": ""}
+    "evidence": ["evidence/<檔名>.png"], "reason_code": null, "note": ""}
    ```
 3. `python3 scripts/checklist/checks_append.py row --session '<S>' --file '<S>/row.json'`
 

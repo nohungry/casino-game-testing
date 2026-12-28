@@ -95,7 +95,7 @@ class Summary(unittest.TestCase):
             "手機版",
             "結果還沒填進表單",
             "遊戲抽測 5／8 款：G1、G2、G3、G4、G5",
-            "第二個會員的遊戲 G8 沒有測",
+            "計畫給第二個會員的遊戲是 G8",
             "沒有核對後台這段時間有沒有這個會員的注單",
             "這一版還不能測（下注、報表、改設定）：2 項",
             "複查的對照樣本是空白圖",
@@ -114,6 +114,7 @@ class Summary(unittest.TestCase):
             "只由 AI 看畫面判定：",
             "文字比對只出現過一致",
             "複查只出現過同意",
+            "沒有用第二個會員測（這一版不換帳號）；計畫給第二個會員的遊戲是 G8",
         )
 
     def test_case_text_shows_this_provider_not_the_template_name(self):
@@ -216,6 +217,119 @@ class Summary(unittest.TestCase):
             with self.subTest(name):
                 text = self.make(extra=extra, **plan)[1]
                 self.has(text.split("## 待人工確認\n")[1].split("測試人員的裁決")[0], *needles)
+
+    TWO_QUESTIONS = dict(prechecks=(("是否有大廳", "說明"), ("是否有動畫", "說明")))
+
+    def test_only_the_question_that_says_it_exists_is_shown(self):
+        """兩個事前確認都管同一項：還沒回答的、答「否」的、指定不測的，不能讓報告做不出來，也不會被說成有。"""
+        governs = lambda entries: edit("是否有動畫#1", governs=[self.ANIM])(edit("是否有大廳#1", governs=[self.ANIM])(entries))
+
+        def nothing_found(s):
+            add_row(self, s, "是否有大廳#1", evidence=[evidence(s, name="lobby.png")])
+            add_row(self, s, "是否有大廳#1", evidence=[])  # 沒有截圖，不算數
+            for g in ("G1", "G2", "G3", "G4", "G5"):
+                add_row(self, s, "遊戲動畫#1", target=self.G(g), **self.NO_FEATURE)
+                self.cli(s, "ruling", "--item", self.ANIM, "--provider", "甲", "--game", g, "--verdict", "no_feature", stdin="沒有動畫")
+
+        for name, more in (("not_answered", lambda s: None), ("says_no", self.times(1, "是否有動畫#1", observed={"answer": "否"})),
+                           ("left_out", lambda s: self.cli(s, "skip", "--item", "電子/事前確認/是否有動畫#1", stdin="這題不用"))):
+            with self.subTest(name):
+                text = self.make(self.TWO_QUESTIONS, extra=lambda s: (nothing_found(s), more(s)), entries=governs)[1]
+                part = text.split("## 待人工確認\n")[1].split("## ")[0]
+                self.has(part, self.ANIM, "事前確認說有這個功能", "是否有大廳：是（evidence/lobby.png）")
+                self.assertNotIn("是否有動畫", part)
+
+    def test_a_question_deleted_from_the_plan_does_not_stop_the_report(self):
+        def extra(s):
+            add_row(self, s, "是否有大廳#1")
+            for g in ("G1", "G2", "G3", "G4", "G5"):
+                add_row(self, s, "遊戲動畫#1", target=self.G(g), **self.NO_FEATURE)
+                self.cli(s, "ruling", "--item", self.ANIM, "--provider", "甲", "--game", g, "--verdict", "no_feature", stdin="沒有動畫")
+
+        without = lambda s: rewrite(s, lambda p: p.update(entries=[e for e in p["entries"] if not e["id"].endswith("是否有動畫#1")]), "plan.json")
+        text = self.make(self.TWO_QUESTIONS, extra=extra, after=without, entries=edit("是否有大廳#1", governs=[self.ANIM]))[1]
+        self.has(text, "是否有大廳：是", "計畫裡沒有這一項")
+
+    def test_a_ruling_that_no_longer_fits_the_answer_is_shown_with_it(self):
+        def extra(s):
+            add_row(self, s, "遊戲動畫#1", target=self.G("G1"), **self.NO_FEATURE)
+            self.cli(s, "ruling", "--item", self.ANIM, "--provider", "甲", "--verdict", "no_feature", stdin="整間都沒有動畫")
+            add_row(self, s, "是否有大廳#1")
+
+        text = self.make(extra=extra, entries=edit("是否有大廳#1", governs=[self.ANIM]))[1]
+        self.has(text.split("## 待人工確認\n")[1].split("## ")[0], "先前的裁決：「整間都沒有動畫」", "是否有大廳：是（evidence/", "沒測：G2、G3、G4、G5")
+
+    CRASH = dict(verdict="fail", observed={"looked_at": "動畫", "seen": "當掉"})
+
+    def test_a_failure_seen_before_the_decision_stays_in_the_report(self):
+        """未通過以後，測試人員說不測、裁決通過，或說沒有這個功能：看到過什麼還是要列出來。"""
+        def failed_twice(s):
+            self.times(2, "遊戲動畫#1", target=self.G("G2"), **self.CRASH)(s)
+            self.times(1, "遊戲動畫#1", target=self.G("G1"))(s)
+
+        by = lambda verb, *args, words="照我說的": lambda s: (failed_twice(s), self.cli(s, verb, "--item", self.ANIM, *args, stdin=words))
+        ruling = lambda *args: by("ruling", "--provider", "甲", *args)
+        for name, extra, line in (
+            ("skipped", by("skip"), "- 遊戲動畫：測試中不測「照我說的」"),
+            ("whole_item", ruling("--verdict", "pass"), "- 遊戲動畫：通過「照我說的」"),
+            ("one_game", ruling("--game", "G2", "--verdict", "pass"), "- 遊戲動畫（G2）：通過「照我說的」"),
+            ("no_feature", ruling("--game", "G2", "--verdict", "no_feature"), "- 遊戲動畫（G2）：無此功能「照我說的」"),
+        ):
+            with self.subTest(name):
+                part = self.make(extra=extra)[1].split("請核對原話")[1].split("\n## ")[0].splitlines()
+                after, = [part[i + 1] for i, text in enumerate(part) if text == line]
+                self.assertRegex(after, r"^  - 決定之前看到的未通過：(G2：)?動畫：當掉（evidence/.+）$")
+        for name, extra in (("ruled_fail", ruling("--verdict", "fail")), ("another_game", ruling("--game", "G1", "--verdict", "pass"))):
+            with self.subTest(name):
+                self.assertNotIn("決定之前看到的未通過", self.make(extra=extra)[1])
+
+    def test_what_the_tester_should_see_before_ruling_on_the_item_again(self):
+        def extra(s):
+            self.times(2, "遊戲動畫#1", target=self.G("G2"), **self.CRASH)(s)
+            add_row(self, s, "遊戲動畫#1", target=self.G("G3"), **self.CT)
+            self.cli(s, "ruling", "--item", self.ANIM, "--provider", "甲", "--verdict", "pass", stdin="動畫算通過")
+            add_row(self, s, "遊戲動畫#1", target=self.G("G1"))
+
+        text = self.make(extra=extra)[1]
+        self.has(text.split("## 待人工確認\n")[1].split("## ")[0], "動畫算通過", "之後的紀錄：通過", "G2：未通過；動畫：當掉（evidence/", "無法測試：G3", "沒測：G4、G5")
+
+    def test_games_that_could_not_be_tested_are_named_while_the_item_is_open(self):
+        def extra(s):
+            self.times(1, "遊戲動畫#1", target=self.G("G1"), **self.CT)(s)
+            self.times(1, "遊戲動畫#1", target=self.G("G4"))(s)
+            self.times(1, "遊戲動畫#1", target=self.G("G5"), **self.NO_FEATURE)(s)
+
+        text = self.make(extra=extra)[1]
+        self.assertIn("- 待人工確認，另有遊戲沒有結果：遊戲動畫（G1：無法測試）\n", text.split("## 這次沒有涵蓋")[1])
+        every = lambda s: [add_row(self, s, "case/2", target=self.G(g), **self.CT) for g in ("G1", "G2", "G3", "G4", "G5")]
+        self.assertNotIn("另有遊戲沒有結果", self.make(extra=every)[1])  # 待人工確認那裡已經逐款列出
+
+    def test_its_own_check_hidden_behind_a_passing_case_is_named(self):
+        """以前決定過沒有這個功能、這次自己的檢查也沒有，但是 case 通過：算通過，要說出來。"""
+        home = temp_dir(self)
+        s, _ = std_session(self, home=home)
+        key = "示範站|甲|" + next(item["hash"] for item in snap(s)["checklists"]["電子"]["items"] if item["id"] == self.NAME)
+        write_json(os.path.join(home, "decisions.json"), {"schema": 1, "no_feature": {key: {"quote": "這間沒有名稱", "at": "2026-12-01 09:30:00"}}})
+        both = lambda s: (add_row(self, s, "廠商名稱#1", **self.NO_FEATURE), add_row(self, s, "case/1"))
+        text = self.make(dict(home=home), extra=both, entries=edit("廠商名稱#1", derive_from=["case/1"]))[1]
+        self.assertIn("- 通過，但這一項自己的檢查是無此功能，以前決定過「這間沒有名稱」（2026-12-01 09:30:00）：廠商名稱\n", text.split("## 這次沒有涵蓋")[1])
+
+    def test_a_rejected_result_shows_what_was_claimed_and_seen(self):
+        def extra(s):
+            add_row(self, s, "遊戲動畫#1", target=self.G("G1"), verdict="fail", observed={"looked_at": "", "seen": "完全不動"})
+            add_row(self, s, "是否有大廳#1", observed={"answer": "也許"})
+
+        head = self.make(extra=extra)[1].split("全檢表")[0]
+        self.assertRegex(head, r"完成度：未完成（.*、要重測的紀錄 2 筆）")
+        line = next(line for line in head.splitlines() if "遊戲動畫（G1）" in line)
+        self.assertRegex(line, "沒有寫看了什麼、看到什麼；填的是未通過；：完全不動（evidence/.+）$")
+        self.assertIn("答案不在可選的答案裡；答案：也許（evidence/", head)
+
+    def test_a_result_that_differs_from_the_comparison_is_at_the_top(self):
+        same = {"a": {"where": "前台", "text": "甲"}, "b": {"where": "後台", "text": "甲"}}
+        head = self.make(extra=self.times(1, "廠商名稱#1", verdict="fail", observed=same, note="兩邊看起來不同"))[1].split("全檢表")[0]
+        self.has(head, "AI 填的結果跟程式比對的不同，以程式的為準：\n  - 廠商名稱：AI 填未通過，程式比對是通過；前台「甲」；後台「甲」；備註：兩邊看起來不同")
+        self.assertNotIn("以程式的為準", self.make(extra=self.times(1, "廠商名稱#1"))[1])
 
     def test_what_reopens_a_ruling_is_shown_with_the_ruling(self):
         def lost(s):
@@ -504,7 +618,7 @@ class Summary(unittest.TestCase):
         with open(files[1], "rb"):
             r = run("summary.py", "--session", got[0])
         self.assertEqual(r.returncode, 2)
-        self.has(r.stderr, "寫不進", "summary-乙.md", "關掉後再執行一次")
+        self.has(r.stderr, "寫不進", "summary-乙.md", "被別的程式開著就先關掉")
         self.assertEqual([read_bytes(path) for path in files], before)
         self.assertEqual([name for name in os.listdir(got[0]) if name.startswith(".tmp-")], [])
         self.assertEqual(run("summary.py", "--session", got[0]).returncode, 0)

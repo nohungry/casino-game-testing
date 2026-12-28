@@ -7,9 +7,11 @@
   - 標準輸出的最後一行是一個含有 ok 的 JSON 物件：成功用 emit()，不成功用 fail()。
   - JSON 檔用 write_json_atomic()、文字檔用 write_text_atomic() 整份寫入，要一起換掉的幾個檔案用 write_texts_atomic()；
     逐行紀錄檔（jsonl）只用 append_jsonl() 往後加，不改寫舊的行。
+  - 先讀、核對、再寫的，整段放在 locked() 裡：兩支程式同時寫，會互相蓋掉而沒有人知道。
 退出碼：0（EXIT_OK）成功；1（EXIT_FAIL）檢查沒過；2（EXIT_USAGE）輸入不對，沒有寫入任何東西。
 """
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -17,6 +19,11 @@ import re
 import sys
 import tempfile
 import time
+
+try:
+    import msvcrt
+except ImportError:  # 不是 Windows
+    import fcntl
 
 EXIT_OK, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
 TYPES = ("電子", "真人", "小遊戲", "捕魚", "體育", "彩票")
@@ -160,12 +167,60 @@ def read_session(session, *parts):
     return read_json(os.path.join(session, *parts))
 
 
+LOCK = ".lock"
+LOCK_SECONDS = 30
+
+
+def _lock(f):
+    """鎖住檔案；別的程式鎖著時丟 PermissionError 或 BlockingIOError。用作業系統的鎖：程式結束（當機也是）就放開，不會留下要人清掉的。"""
+    if os.name == "nt":
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _unlock(f):
+    if os.name == "nt":
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        fcntl.flock(f, fcntl.LOCK_UN)
+
+
+@contextlib.contextmanager
+def locked(folder, seconds=LOCK_SECONDS):
+    """with 的範圍裡，同一個資料夾只有一支程式在寫。別的程式還沒寫完就等它，超過 seconds 秒丟 Refused。同一支程式不能對同一個資料夾鎖兩次。"""
+    give_up = time.monotonic() + seconds
+    with open(os.path.join(folder, LOCK), "ab") as f:
+        while True:
+            try:
+                _lock(f)
+                break
+            except (PermissionError, BlockingIOError):
+                if time.monotonic() > give_up:
+                    raise Refused(f"另一支程式正在寫 {absolute(folder)}，等了 {seconds} 秒還沒寫完；什麼都沒有寫，請再執行一次") from None
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            _unlock(f)
+
+
+@contextlib.contextmanager
+def locked_home():
+    """同 locked()，鎖的是共用資料夾；還沒有這個資料夾就先建立。"""
+    os.makedirs(home_dir(), exist_ok=True)
+    with locked(home_dir()):
+        yield
+
+
 def write_texts_atomic(texts):
     """寫入 {路徑: 內容}：全部先寫到同一個資料夾的暫存檔，再照順序改名。磁碟滿了，或有一個被別的程式開著時，每一個檔案都維持原本的內容。
 
     資料夾不存在就建立：共用資料夾（home_dir）在第一次使用的電腦上還不存在。
     """
-    written = {}
+    written, path = {}, ""
     try:
         for path, text in texts.items():
             folder = os.path.dirname(os.path.abspath(path))
@@ -177,9 +232,11 @@ def write_texts_atomic(texts):
             os.replace(path, path)  # 改成自己的名字，內容不變；Windows 上被別的程式開著的檔案會在這裡失敗，這時一個都還沒換掉
         for path, tmp in written.items():
             os.replace(tmp, path)
-    except BaseException:
+    except BaseException as e:
         for tmp in filter(os.path.exists, written.values()):
             os.unlink(tmp)
+        if isinstance(e, OSError) and not e.filename:  # 磁碟滿了：錯誤裡沒有寫是哪一個檔案
+            raise OSError(e.errno, e.strerror, path) from e
         raise
 
 
@@ -198,7 +255,7 @@ def write_json_atomic(path, obj):
 
 def cannot_write(e):
     """寫入失敗（OSError）給使用者看的說明。"""
-    return f"寫不進 {absolute(e.filename2 or e.filename or '')}（{e.strerror}）；被別的程式開著的話，關掉後再執行一次"
+    return f"寫不進 {absolute(e.filename2 or e.filename)}（{e.strerror}）；被別的程式開著就先關掉，磁碟滿了就先清出空間，再執行一次"
 
 
 def _has_unfinished_line(path):

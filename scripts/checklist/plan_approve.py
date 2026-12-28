@@ -130,6 +130,11 @@ def reasons_not_to_approve(a):
 
 def do_approve(a):
     quote = common.read_words()
+    with common.locked(a.session):
+        return approve(a, quote)
+
+
+def approve(a, quote):
     problems = reasons_not_to_approve(a)
     if problems:
         return common.fail(problems)

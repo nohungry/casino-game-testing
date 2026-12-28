@@ -6,7 +6,7 @@
   python3 scripts/checklist/summary.py --session <測試階段資料夾>
 
 寫出 status.json 與 summary-<遊戲商>.md。報告依序是：
-  完成度（含產生時間、事後補登、前後截圖相同、被拒絕的紀錄）、各狀態的項數、未通過、沒測、待複查、待人工確認、無此功能與無法測試、
+  完成度（含產生時間、事後補登、前後截圖相同、AI 填的結果跟比對不同、被拒絕的紀錄）、各狀態的項數、未通過、沒測、待複查、待人工確認、無此功能與無法測試、
   測試人員的裁決與指定不測、不影響結果的其他遊戲與入口、這次沒有涵蓋。
 沒有內容的章節不寫；「這次沒有涵蓋」每次都寫，全部通過時也一樣。
 
@@ -28,7 +28,8 @@ from audit import CANNOT_JUDGE
 from plan_validate import names_with_role
 from targets import WHOLE_PROVIDER, ProviderTargets
 
-NO_RESULT = ("no_feature", "cannot_test", *status.OPEN)  # 一款遊戲是這幾種時，等於沒有測到結果
+SETTLED_WITHOUT_RESULT = ("no_feature", "cannot_test")
+NO_RESULT = (*SETTLED_WITHOUT_RESULT, *status.OPEN)  # 一款遊戲是這幾種時，等於沒有測到結果
 
 # 換行、定位、控制字元與連續的空白，合成一個空格；全形空格是報告自己用的分隔，留著
 GAPS = re.compile(r"(?:[^\S\u3000]|[\x00-\x1f\x7f-\x9f])+")
@@ -167,13 +168,15 @@ class Report:
     # ---- 各章節：每個都回傳一行一行的文字，沒有內容就是空的 ----
 
     def overview(self):
-        """完成度，以及不能只看完成度的事：確認紀錄不符、事後補登、前後兩次的截圖相同、被拒絕的紀錄。"""
+        """完成度，以及不能只看完成度的事：確認紀錄不符、事後補登、前後兩次的截圖相同、AI 填的結果跟程式比對的不同、被拒絕的紀錄。"""
         reasons, bad_lines = self.found["reasons"], [line_name(line) for line in self.data.checks["bad_lines"]]
         lines = [bullet(self.approval_problem())] if reasons["approval"] else []
         if self.found["completion"] == "incomplete":
             counts = [f"沒測 {reasons['not_tested']}", f"待複查 {reasons['unaudited']}", f"待人工確認 {reasons['pending_human']}"]
             if reasons["failed_unfinished"]:
                 counts.append(f"未通過但還沒測完 {reasons['failed_unfinished']}")
+            if reasons["to_redo"]:
+                counts.append(f"要重測的紀錄 {reasons['to_redo']} 筆")
             if bad_lines:
                 counts.append(f"紀錄損壞 {len(bad_lines)} 行{in_brackets(bad_lines)}")
             lines.append(bullet(f"完成度：未完成（{join(counts)}）"))
@@ -183,11 +186,21 @@ class Report:
         late = [f"{self.row_label(row)}：證據 {max(file['mtime'] for file in row['record']['evidence'])}，寫入 {row['record']['ts']}"
                 for row in self.rows if "late_write" in row["flags"]]
         same = [f"{self.row_label(row)}：{join(row['evidence'])}" for row in self.rows if "same_image" in row["flags"]]
-        rejected = [f"{self.row_label(row)}：{join(kinds.PROBLEM_LABELS[code] for code in row['problems'])}" for row in self.rows if not row["valid"]]
-        for heading, found in (("事後補登：", late), ("跟前一次觀測的截圖內容完全相同：", same), ("被拒絕的列：", rejected)):
+        corrected = [f"{self.row_label(row)}：AI 填{self.state_labels[row['record']['verdict']]}，程式比對是{self.result_text(row)}；{observed_text(row['record'])}"
+                     for row in self.rows if "ai_verdict_differs" in row["flags"]]
+        rejected = [f"{self.row_label(row)}：{self.refused_text(row)}" for row in self.rows if not row["valid"]]
+        for heading, found in (("事後補登：", late), ("跟前一次觀測的截圖內容完全相同：", same),
+                               ("AI 填的結果跟程式比對的不同，以程式的為準：", corrected), ("被拒絕的列：", rejected)):
             if found:
                 lines += [bullet(heading), *(bullet(text, 1) for text in found)]
         return lines
+
+    def refused_text(self, row):
+        """一筆不算數的結果：為什麼，以及 AI 當時填了什麼、看到什麼。看到未通過、只是沒寫完整的，也要看得到。"""
+        claimed = row["record"]["verdict"]
+        why = join(kinds.PROBLEM_LABELS[code] for code in row["problems"])
+        filled_in = f"填的是{self.state_labels[claimed]}；" if claimed in kinds.VERDICTS else ""  # 事前確認的答案本來就會寫出來
+        return f"{why}；{filled_in}{observed_text(row['record'])}{in_brackets(row['evidence'])}"
 
     def approval_problem(self):
         codes = self.found["reasons"]["approval"]
@@ -248,14 +261,34 @@ class Report:
     def decisions(self):
         """測試人員說過的每一句話，以及它造成什麼結果；給測試人員核對有沒有抄錯。"""
         lines = [bullet(f"計畫確認：「{self.approval['quote']}」")] if self.approval else []
-        lines += [bullet(self.ruling_text(ruling)) for ruling in self.own_rulings(self.data.checks["rulings"])]
+        for ruling in self.own_rulings(self.data.checks["rulings"]):
+            lines += [bullet(self.ruling_text(ruling)), *self.failures_before(ruling)]
         for ruling in self.own_rulings(self.data.checks["stale_rulings"]):
             lines.append(bullet(f"{self.label(ruling['item_id'])}：計畫改過，這個裁決不再適用「{ruling['quote']}」"))
-        lines += [bullet(self.said_during_the_test(item_id)) for item_id in dict.fromkeys(change["item_id"] for change in self.targets.skips)]
+        for item_id in dict.fromkeys(change["item_id"] for change in self.targets.skips):
+            lines.append(bullet(self.said_during_the_test(item_id)))
+            lines += self.failures_on(item_id, None, self.rows_of(item_id)) if self.targets.skip_of(item_id) else []
         for item_id, _ in self.in_state("excluded"):
             lines += self.exclusion(item_id)
         lines += [bullet(f"{line_name(line)}作廢「{line['quote']}」") for line in self.data.checks["voided_lines"]]
         return lines
+
+    def failures_before(self, ruling):
+        """最新的裁決不是未通過時，裁決之前看到的未通過。"""
+        item_id, name = ruling["item_id"], target_name(ruling["target"])
+        if ruling["verdict"] == "fail" or ruling is not self.newest_ruling(item_id, name):
+            return []
+        return self.failures_on(item_id, name, [row for row in self.rows_of(item_id) if row["seq"] < ruling["seq"]])
+
+    def failures_on(self, item_id, name, rows):
+        """rows 裡看到的未通過，每款遊戲（或入口）列最新的一筆；name 是只看哪一款，None 是整項。不影響結果的遊戲列在另外的章節。"""
+        newest = {}
+        for row in rows:
+            seen_on = target_name(row["record"]["target"])
+            counted = seen_on == name if name else (seen_on or WHOLE_PROVIDER) in self.items[item_id]["targets"]
+            if row["valid"] and row["verdict"] == "fail" and counted:
+                newest[seen_on] = row
+        return [bullet(f"決定之前看到的未通過：{f'{seen_on}：' if seen_on else ''}{row_text(row)}", 1) for seen_on, row in newest.items()]
 
     def ruling_text(self, ruling):
         name = target_name(ruling["target"])
@@ -294,10 +327,12 @@ class Report:
             return ["測試人員裁決"]
         cases = self.cases_in(item, item["state"])
         found = [f"見 {self.labels(cases)}"] if cases else []
-        if reasons:  # 沒有裁決也成立的，只有以前決定過「這間遊戲商沒有這個功能」
-            earlier = self.data.no_feature[checks_append.decision_key(self.data.site, self.name, self.data.index[item_id]["hash"])]
-            found.append(f"以前決定過「{earlier['quote']}」（{earlier['at']}）")
-        return found
+        return found + ([self.decided_earlier(item_id)] if reasons else [])  # 沒有裁決也成立的，只有以前決定過的
+
+    def decided_earlier(self, item_id):
+        """以前決定過「這間遊戲商沒有這個功能」的原話與時間。"""
+        earlier = self.data.no_feature[checks_append.decision_key(self.data.site, self.name, self.data.index[item_id]["hash"])]
+        return f"以前決定過「{earlier['quote']}」（{earlier['at']}）"
 
     def others(self):
         """被換掉的、替補、第二個會員的遊戲，以及主要入口以外的入口：有測到的都列出，未通過的附上看到什麼。"""
@@ -375,8 +410,18 @@ class Report:
                 lines += [f"{what}：{self.result_text(row)}；{row_text(row)}", *(self.objections(row) if now["disagreed"] else [])]
         return lines + [f"當時依據的第 {number} 筆紀錄不見了" for number in then]
 
-    def after_item_ruling(self, item_id, _item):
-        return self.after_ruling(self.newest_ruling(item_id), self.rows_of(item_id, *self.answered_by(item_id)))
+    def rows_with_cases(self, item_id):
+        return self.rows_of(item_id, *self.answered_by(item_id))
+
+    def not_passed(self, item_id, item):
+        """現在還不是通過的遊戲或入口；未通過的附上看到什麼。再對整項決定一次之前，這些都要看得到。"""
+        failing = [(name, self.shown_failure(item_id, item, [name])) for name in self.targets_in(item, "fail")]
+        others = [(state, self.targets_in(item, state)) for state in NO_RESULT]
+        return [*(f"{name}：未通過" + (f"；{row_text(row)}" if row else "") for name, row in failing),
+                *(f"{self.state_labels[state]}：{join(names)}" for state, names in others if names)]
+
+    def after_item_ruling(self, item_id, item):
+        return self.after_ruling(self.newest_ruling(item_id), self.rows_with_cases(item_id)) + self.not_passed(item_id, item)
 
     def another_scope(self, item_id, item):
         """對整項的裁決當時包含哪些部分、現在包含哪些，只列不同的；再加上之後的紀錄。"""
@@ -392,10 +437,10 @@ class Report:
                 lines.append(f"{self.label(part)}：裁決時是 {names(then[part])}，現在是 {names(now[part])}")
             elif then[part] != now[part]:
                 lines.append(f"{self.label(part)}：做法或判斷方式改過")
-        ruled, *later = self.after_item_ruling(item_id, item)
-        return [ruled, *lines, *later]
+        ruled, *later = self.after_ruling(self.newest_ruling(item_id), self.rows_with_cases(item_id))
+        return [ruled, *lines, *later, *self.not_passed(item_id, item)]
 
-    def rulings_on_parts(self, item_id, _item):
+    def rulings_on_parts(self, item_id, item):
         """對整項的裁決，以及之後對其中一款遊戲、一個入口或一個 case 的裁決，和那一部分的紀錄。"""
         whole = self.newest_ruling(item_id)
         lines = [f"整項的裁決：{self.state_labels[whole['verdict']]}「{whole['quote']}」"]
@@ -404,7 +449,7 @@ class Report:
                 name = target_name(ruling["target"])
                 rows = [row for row in self.rows_of(ruling["item_id"]) if name in (None, target_name(row["record"]["target"]))]
                 lines += [f"之後的裁決：{self.ruling_text(ruling)}", *(f"紀錄：{self.result_text(row)}；{row_text(row)}" for row in rows)]
-        return lines
+        return lines + self.not_passed(item_id, item)
 
     def untestable(self, _item_id, item):
         """每一款遊戲為什麼沒有結果。"""
@@ -412,9 +457,15 @@ class Report:
         return [(f"{target_name(row['record']['target'])}：" if target_name(row["record"]["target"]) else "") + row_text(row)
                 for row in self.rows_numbered(numbers) if row["valid"]]
 
-    def says_exists(self, item_id, _item):
-        questions = [question for question in self.found["prechecks"] if item_id in self.entries[question]["governs"]]
-        return [f"{self.label(question)}：{self.items[question]['answer']}{in_brackets(self.rows_of(question)[-1]['evidence'])}" for question in questions]
+    def says_exists(self, item_id, item):
+        """先前對整項的裁決，以及答「是」的事前確認。"""
+        ruling = self.newest_ruling(item_id)
+        lines = [f"先前的裁決：「{ruling['quote']}」"] if ruling else []
+        for question, found in self.found["prechecks"].items():
+            if found["answer"] == "是" and question in self.entries and item_id in self.entries[question]["governs"]:
+                rows = [row for row in self.rows_of(question) if row["valid"]]
+                lines.append(f"{self.label(question)}：是{in_brackets(rows[-1]['evidence'] if rows else [])}")
+        return lines + self.not_passed(item_id, item)
 
     REOPENED = ("new_rows_after_ruling", "ruled_rows_changed")  # 裁決要重新確認；可能是對整項的，也可能是對一款遊戲或一個入口的
     # 要對整項決定的原因，以及要列出什麼；其他原因逐款遊戲（或入口）決定
@@ -439,7 +490,7 @@ class Report:
             "手機版",
             "結果還沒填進表單（這一版不寫入表單）",
             self.games_line(),
-            f"第二個會員的遊戲 {join(names_with_role(self.provider, 'second_member'))} 沒有測（這一版不換帳號）",
+            f"沒有用第二個會員測（這一版不換帳號）；計畫給第二個會員的遊戲是 {join(names_with_role(self.provider, 'second_member'))}",
             "沒有核對後台這段時間有沒有這個會員的注單（這一版不讀投注報表）",
             f"只由 AI 看畫面判定：{len(by_eye)} 項",
             f"補測做法：{len(supplements)} 項",
@@ -481,15 +532,18 @@ class Report:
         return line
 
     def games_without_result(self):
-        """已經有結果的項目裡，沒有測到結果的遊戲。還沒測完的不在這裡，列在沒測、待複查、待人工確認。"""
+        """沒有測到結果的遊戲。還沒測完的不在這裡，列在沒測、待複查、待人工確認；要對整項決定的也不在，待人工確認那裡逐款列了。"""
         found = []
         for item_id, item in self.items.items():
-            if item["state"] not in kinds.VERDICTS:
+            if item["state"] == "excluded" or (item["state"] == "pending_human" and item["reason"] in self.WHOLE_ITEM):
                 continue
-            others = [state for state in NO_RESULT if state != item["state"]]
+            state, open_now = self.state_labels[item["state"]], item["state"] in status.OPEN
+            others = [other for other in (SETTLED_WITHOUT_RESULT if open_now else NO_RESULT) if other != item["state"]]
             games = [f"{name}：{self.state_labels[item['targets'][name]['state']]}" for name in self.targets_in(item, *others) if name not in item["unfinished"]]
             if games:
-                found.append(f"{self.state_labels[item['state']]}但有遊戲沒有結果：{self.label(item_id)}{in_brackets(games)}")
+                found.append(f"{state}{'，另' if open_now else '但'}有遊戲沒有結果：{self.label(item_id)}{in_brackets(games)}")
+            if item["state"] == "pass" and item["targets"].get(WHOLE_PROVIDER, {}).get("state") == "no_feature":
+                found.append(f"通過，但這一項自己的檢查是無此功能，{self.decided_earlier(item_id)}：{self.label(item_id)}")
         return found
 
     def one_sided_signals(self):

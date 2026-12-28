@@ -215,7 +215,7 @@ class Approval(unittest.TestCase):
                 self.show(s, home)
                 if after:
                     after(s, home)
-                files = lambda: sorted(os.listdir(s) + os.listdir(home))
+                files = lambda: sorted(name for name in os.listdir(s) + os.listdir(home) if name != ".lock")
                 before = files()
                 r = self.cli("approve", s, *args, home=home, stdin=words)
                 self.assertEqual((r.returncode, len(last_json(r)["problems"])), (2, 1))

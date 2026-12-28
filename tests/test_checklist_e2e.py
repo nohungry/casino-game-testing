@@ -141,12 +141,17 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("## 待複查", self.report("甲"))
 
     def review(self):
-        """代理只看截圖與項目的文字；它對 case 2 的 G3 看法不同。"""
+        """分成兩包：case 1 的第二次觀測在第二包。文字比對的那一筆不用複查。"""
+        rows = {row["seq"]: row for row in jsonl(self.session, "checks.jsonl")}
+        self.assertEqual([self.review_package(rows) for _ in range(2)], [(len(rows) - 2, 1, 1), (1, 0, 0)])
+        self.assertIsNone(self.ok("audit.py", "prepare")["package"])
+
+    def review_package(self, rows):
+        """複查一包，回傳真的項目幾筆、還剩幾筆、看法不同幾筆。代理只看截圖與項目的文字；它對 case 2 的 G3 看法不同。"""
         prepared = self.ok("audit.py", "prepare")
         folder = os.path.join(self.session, "audit", f"package-{prepared['package']}")
         entries, key = load(folder, "package.json")["entries"], load(self.session, "audit", f".key-{prepared['package']}.json")
-        rows = {row["seq"]: row for row in jsonl(self.session, "checks.jsonl")}
-        self.assertEqual((len(key["real"]), len(key["planted"]), prepared["left"]), (len(rows) - 1, 2, 0))  # 文字比對的那一筆不用複查
+        self.assertEqual(len(key["planted"]), min(2, len(key["real"])))
         readings = []
         for entry in entries:
             audit_id, real = entry["audit_id"], key["real"].get(entry["audit_id"])
@@ -161,8 +166,8 @@ class EndToEnd(unittest.TestCase):
             readings.append({"audit_id": audit_id, "reading": reading, "seen": "圖是別款的" if differs else "看到…", "reason": ""})
         write_json(os.path.join(folder, "readings.json"), readings)
         compared = self.ok("audit.py", "compare", "--package", str(prepared["package"]))
-        self.assertEqual((compared["agree"], compared["disagree"]), (len(rows) - 2, 1))
-        self.assertIsNone(self.ok("audit.py", "prepare")["package"])
+        self.assertEqual(compared["agree"] + compared["disagree"], len(key["real"]))
+        return len(key["real"]), prepared["left"], compared["disagree"]
 
     def check_reports(self):
         self.assertEqual(self.ok("summary.py")["files"], ["summary-甲.md", "summary-乙.md", "summary-丙.md"])

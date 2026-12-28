@@ -9,6 +9,7 @@
 prepare：把還沒複查的結果做成一包 audit/package-<編號>/。要複查的是由 AI 判定的結果、無此功能、無法測試、事前確認。
   - 包裡只有項目的文字與截圖的複本，沒有原本的結果、觀測、備註；檔名重新編過，看不出原本叫什麼。
   - 混入幾個只有空白圖的項目：判讀不是「看不出來」，就表示沒有真的看圖。哪些是混入的記在包外面的 audit/.key-<編號>.json。
+  - 同一項、同一個對象的第二次觀測放到下一包：重測過的多半是未通過，放在一起就猜得到原本的結果。
   - 截圖先全部讀好才建立資料夾，package.json 最後寫：讀不到截圖時不會留下做到一半的一包。
   - 一包最多 ROWS_PER_PACKAGE 筆，left 是還剩幾筆；要重複 prepare 與 compare，直到 package 是 null。
 
@@ -31,6 +32,7 @@ import checks_validate
 import common
 import kinds
 from checks_validate import AUDITS
+from common import Refused
 from shapes import has_shape, is_list_of, is_text
 
 READINGS = "readings.json"
@@ -133,7 +135,10 @@ def do_prepare(a):
     if not waiting:
         common.emit({"ok": True, "package": None})
         return common.EXIT_OK
-    rows = waiting[:ROWS_PER_PACKAGE]
+    first = {}
+    for row in waiting:
+        first.setdefault(tuple(row["key"]), row)
+    rows = list(first.values())[:ROWS_PER_PACKAGE]
     number = 1
     while os.path.exists(package_folder(a.session, number)):
         number += 1
@@ -223,7 +228,10 @@ def main(argv=None):
     p.set_defaults(do=do_compare)
     a = ap.parse_args(argv)
     try:
-        return a.do(a)
+        with common.locked(a.session):
+            return a.do(a)
+    except Refused as e:
+        return common.fail(list(e.args))
     except (OSError, ValueError, KeyError, TypeError) as e:
         return common.fail([f"讀不到需要的檔案，或內容不對（{type(e).__name__}：{e}）"])
 

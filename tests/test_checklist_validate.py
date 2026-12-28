@@ -203,6 +203,15 @@ class Validate(unittest.TestCase):
         self.assertEqual([r["valid"] for r in self.result()[1]["rows"]], [False, True, True])
         self.assertNotEqual(self.result()[1]["rows"][2]["row_sha256"], before)
 
+    def test_a_rejected_row_of_an_item_now_left_to_its_case_is_not_open(self):
+        add_row(self, self.s, "遊戲動畫#1", target={"game": "G1", "entrance": None}, evidence=[])
+        rc, j = self.result()
+        self.assertEqual((rc, j["open"]), (1, [1]))
+        mk_plan(self.s, entries=edit("遊戲動畫#1", own_test=False, derive_from=["case/2"], method={"source": "case", "text": "照 test case"}))
+        approve(self, self.s, self.home, quote="看 case 就好", replace=True)
+        rc, j = self.result()
+        self.assertEqual((rc, j["open"], j["counts"]["rejected"]), (0, [], 1))
+
     def test_row_hash_ignores_sequence_and_time(self):
         when = time.time() - 60
 

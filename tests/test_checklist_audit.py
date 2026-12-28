@@ -52,6 +52,18 @@ class Audit(unittest.TestCase):
     def log(self, s=None):
         return jsonl(s or self.s, "audit.jsonl")
 
+    def test_a_second_observation_of_the_same_game_goes_into_the_next_package(self):
+        """重測過的多半是未通過；同一包裡看得到兩次，就猜得到原本的結果。"""
+        s = self.fresh(("遊戲入口圖#1", "G1"), ("遊戲入口圖#1", "G1"), ("遊戲入口圖#1", "G2"), "case/1", ("遊戲入口圖#1", "G1"))
+        packages = []
+        for want_left in (2, 1, 0):
+            j = last_json(run("audit.py", "prepare", "--session", s))
+            folder, key = os.path.join(s, "audit", f"package-{j['package']}"), load(s, "audit", f".key-{j['package']}.json")
+            packages.append(sorted(row["seq"] for row in key["real"].values()))
+            self.assertEqual(j["left"], want_left)
+            self.assertEqual(self.answer(folder, load(folder, "package.json"), key, s=s).returncode, 0)
+        self.assertEqual(packages, [[1, 3, 4], [2], [5]])
+
     def test_package_hides_the_runners_conclusion_and_file_names(self):
         d, pkg, key = self.prepare()
         text = json.dumps(pkg, ensure_ascii=False)

@@ -19,6 +19,7 @@ import sys
 import build_snapshot
 import common
 import plan_approve
+from common import Refused
 
 CACHE = "plan-cache.json"
 KEPT = ("scope", "kind", "method", "own_test", "expect", "fail_when", "search_places", "needs", "motion", "is_launch")
@@ -38,12 +39,13 @@ def do_store(session, index):
     codes = plan_approve.approved(session)
     if codes:
         return common.fail(codes, labels=plan_approve.LABELS)
-    cache = read_cache()
     tested = [entry for entry in common.read_session(session, "plan.json")["entries"] if entry["will_test"]]
-    for entry in tested:
-        links = {stored: [index[item]["hash"] for item in entry[field]] for field, stored in LINKS.items()}
-        cache["items"][index[entry["id"]]["hash"]] = {**{key: entry[key] for key in KEPT}, **links, "stored_at": common.now_ts()}
-    common.write_json_atomic(cache_path(), cache)
+    with common.locked_home():
+        cache = read_cache()
+        for entry in tested:
+            links = {stored: [index[item]["hash"] for item in entry[field]] for field, stored in LINKS.items()}
+            cache["items"][index[entry["id"]]["hash"]] = {**{key: entry[key] for key in KEPT}, **links, "stored_at": common.now_ts()}
+        common.write_json_atomic(cache_path(), cache)
     common.emit({"ok": True, "stored": len(tested)})
     return common.EXIT_OK
 
@@ -74,6 +76,8 @@ def main(argv=None):
     a = ap.parse_args(argv)
     try:
         return a.do(a.session, build_snapshot.index_items(common.read_session(a.session, "lists", "test-list.json")))
+    except Refused as e:
+        return common.fail(list(e.args))
     except (OSError, ValueError, KeyError, TypeError) as e:
         return common.fail([f"讀不到 {a.session} 裡的檔案或 {cache_path()}（{type(e).__name__}）"])
 

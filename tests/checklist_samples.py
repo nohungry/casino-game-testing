@@ -74,16 +74,27 @@ CASES = [
 ]
 
 
-def run(script, *args, stdin=None, env=None):
-    """執行 scripts/checklist/<script>；stdin 是送進標準輸入的文字，env 是另外指定的環境變數。
+def _child_env(env):
+    """子行程的環境變數。關掉 Python 的 UTF-8 模式：在 Windows 上，漏寫 encoding 的 open 會讓測試失敗。"""
+    found = {"CHECKLIST_HOME": SAMPLES_HOME, **os.environ, "PYTHONUTF8": "0", **(env or {})}
+    found.pop("PYTHONIOENCODING", None)
+    return found
 
-    執行時關掉 Python 的 UTF-8 模式：在 Windows 上，漏寫 encoding 的 open 會讓測試失敗。
-    """
-    child_env = {"CHECKLIST_HOME": SAMPLES_HOME, **os.environ, "PYTHONUTF8": "0", **(env or {})}
-    child_env.pop("PYTHONIOENCODING", None)
-    p = subprocess.run([sys.executable, os.path.join(CK, script), *args], cwd=ROOT, env=child_env,
+
+def run(script, *args, stdin=None, env=None):
+    """執行 scripts/checklist/<script>；stdin 是送進標準輸入的文字，env 是另外指定的環境變數。"""
+    p = subprocess.run([sys.executable, os.path.join(CK, script), *args], cwd=ROOT, env=_child_env(env),
                        input=(stdin or "").encode("utf-8"), capture_output=True)
     return subprocess.CompletedProcess(p.args, p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace"))
+
+
+def start(script, *args, stdin="", env=None):
+    """開始執行，不等它結束：讓幾支程式同時跑。wait() 回傳退出碼。"""
+    process = subprocess.Popen([sys.executable, os.path.join(CK, script), *args], cwd=ROOT, env=_child_env(env),
+                               stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    with process.stdin:
+        process.stdin.write(stdin.encode("utf-8"))
+    return process
 
 
 def call(script, *args, stdin=None, home=None):
@@ -300,16 +311,19 @@ def snap(session):
     return load(session, "lists", "test-list.json")
 
 
-def _rows_for(entry, providers, case_rows, items, template_items, columns):
+PRECHECKS = (("是否有大廳", "說明"),)
+
+
+def _rows_for(entry, providers, case_rows, items, template_items, columns, prechecks):
     """tabs.json 列出要讀的一個分頁，對應的樣本內容。"""
     import common
 
     key = entry["key"]
     if key.startswith("template-checklist-"):
-        return checklist_rows(template_items or items)
+        return checklist_rows(template_items or items, prechecks)
     if key.startswith("checklist-"):
         names = columns or [name for name, type_name in providers if "checklist-" + type_name == key]
-        return checklist_rows(items, providers=[(name, platform) for name in names for platform in ("PC", "MOBILE")])
+        return checklist_rows(items, prechecks, providers=[(name, platform) for name in names for platform in ("PC", "MOBILE")])
     owner = next(name for name, _ in providers if "cases-" + common.safe_name(name) == key)
     rows = case_rows[owner] if isinstance(case_rows, dict) else case_rows
     return rows or cases_rows(CASES)
@@ -327,6 +341,7 @@ def case_session(
     template_items=None,
     columns=None,
     nums=None,
+    prechecks=PRECHECKS,
     mode="regression",
     age_minutes=0,
 ):
@@ -334,7 +349,8 @@ def case_session(
 
     預設是最常見的情況：表單只有 Buglist 分頁，全檢表與 test case 都讀公版。
     providers＝[(名稱, 類型)…]，沒給就是一間電子遊戲商 provider；book＝表單有哪些分頁；case_rows＝test case 分頁的內容，
-    可以是 {遊戲商: 內容}；columns＝全檢表分頁有哪些遊戲商的欄位；nums＝全檢表各列的列號（中間缺的就是隱藏的列）。
+    可以是 {遊戲商: 內容}；columns＝全檢表分頁有哪些遊戲商的欄位；nums＝全檢表各列的列號（中間缺的就是隱藏的列）；
+    prechecks＝事前確認的（名稱, 說明）。
     """
     session, home = mk_session(tc, mode=mode, env_text=env_text, home=home, age_minutes=age_minutes)
     raw = os.path.join(session, "lists", "raw")
@@ -346,7 +362,7 @@ def case_session(
     tc.assertEqual(r.returncode, 0, r.stderr)
     tabs = load(session, "lists", "tabs.json")
     for entry in tabs["to_capture"] + tabs["to_compare"]:
-        rows = _rows_for(entry, providers, case_rows, items, template_items, columns)
+        rows = _rows_for(entry, providers, case_rows, items, template_items, columns, prechecks)
         numbers = nums if entry["key"].startswith("checklist-") else None
         put_capture(tc, raw, entry["key"], rows, numbers, book_id=entry["book_id"], gid=entry["gid"])
     return session, home, call("build_snapshot.py", "--session", session, home=home)

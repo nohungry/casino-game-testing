@@ -168,14 +168,14 @@ class EveryField(unittest.TestCase):
         document = read_text(os.path.join(ROOT, "docs", "checklist-run.md"))
         known = set(re.findall(r"[a-z][a-z0-9_]*", document))
         session, home = self.whole_session()
-        written = [name for name in self.files_in(session) if not name.endswith(".png")]
+        written = [name for name in self.files_in(session) if not re.search(r"\.png$|(package|key)-[2-9]", name)]  # 第二包起跟第一包一樣
         self.assertEqual(written, [
-            "audit.jsonl", "audit/.key-1.json", "audit/package-1/package.json", "audit/package-1/readings.json", "checks-validated.json",
+            ".lock", "audit.jsonl", "audit/.key-1.json", "audit/package-1/package.json", "audit/package-1/readings.json", "checks-validated.json",
             "checks.jsonl", "config.json", "evidence/games-甲.json", "lists/raw/cases-甲.json", "lists/raw/checklist-電子.json",
             "lists/raw/index-book.json", "lists/raw/index-template.json", "lists/raw/template-checklist-電子.json", "lists/tabs.json",
             "lists/test-list.json", "plan-approval-history.jsonl", "plan-approval.json", "plan-changes.jsonl", "plan-screen.json", "plan.json",
             "session.json", "status.json", "summary-甲.md", "supplements.tsv"])
-        self.assertEqual(self.files_in(home), ["decisions.json", "lists-seen.json", "plan-cache.json"])
+        self.assertEqual(self.files_in(home), [".lock", "decisions.json", "lists-seen.json", "plan-cache.json"])
         for folder, names in ((session, written), (home, self.files_in(home))):
             for name in names:
                 with self.subTest(name):

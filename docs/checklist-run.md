@@ -29,6 +29,7 @@
 | `evidence/games-<遊戲商>.json` | 大廳遊戲清單（第 4 節的 `games_evidence`）。由 AI 寫 |
 | `status.json` | 每一項的狀態、每間遊戲商的完成度 |
 | `summary-<遊戲商>.md` | 報告。遊戲商名稱裡不能當檔名的字換成 `_` |
+| `.lock` | 空的檔案。程式寫入時用它擋住別的程式，兩邊才不會互相蓋掉；不用刪。共用的資料夾裡也有 |
 
 每次測試共用的檔案放在 `~/.casino-game-testing/`（可用環境變數 `CHECKLIST_HOME` 改位置），在 repo 外面，清掉 `reports/` 不會影響。
 
@@ -257,15 +258,15 @@
 | `item_id`、`provider`、`platform` | 哪一項、哪間遊戲商、固定是 `PC` |
 | `target` | 對象：`game` 哪款遊戲、`entrance` 哪個入口；整間測一次的兩個都是 `null` |
 | `kind`、`scope` | 寫入當時計畫的檢查種類與範圍 |
-| `basis_sha256` | 寫入當時這一項的內容、做法、預期、未通過的情況、檢查種類、範圍、`motion` 合起來的雜湊；之後清單或計畫改了其中任何一個，這一筆就不算數，要重測 |
+| `basis_sha256` | 寫入當時這一項的內容、做法、預期、未通過的情況、檢查種類、範圍、`motion`、是不是只由 case 判定，合起來的雜湊；之後清單或計畫改了其中任何一個，這一筆就不算數 |
 | `verdict` | `pass` 通過、`fail` 未通過、`no_feature` 無此功能、`cannot_test` 無法測試；事前確認是 `answered` |
 | `observed` | 實際看到的，必要內容見第 3 節 |
 | `evidence[]` | 證據檔：`path`、`mtime` 與 `mtime_epoch` 檔案時間、`sha256` |
-| `method` | `case` 或 `supplement` |
+| `method` | 計畫裡這一項的 `method.source`；由程式填 |
 | `reason_code` | 無法測試的原因；其他是 `null` |
 | `note` | 補充說明 |
 
-寫入時給程式的檔案不用寫 `type`、`seq`、`ts`、`scope`、`basis_sha256`，`evidence` 只寫路徑（`evidence/<檔名>`）。
+寫入時給程式的檔案不用寫 `type`、`seq`、`ts`、`scope`、`basis_sha256`、`method`，`evidence` 只寫路徑（`evidence/<檔名>`）。
 
 證據檔要是截圖（png、jpg、webp），直接放在 `evidence/` 裡、不分子資料夾。同一張截圖不能當成同一項同一個對象的第二次觀測；重新操作後要存成新的檔名。重新截的圖內容剛好完全相同時可以寫入，會註記 `same_image`，列在報告最前面。
 
@@ -293,7 +294,7 @@
 | `type` | 欄位 |
 |---|---|
 | `skip` 這次不測、`unskip` 改回要測 | `item_id`、`item_hash` 當時這一項內容的雜湊、`provider`（`null` 是全部遊戲商）、`quote`。以最新的一筆為準；清單改過、雜湊不同時不再適用 |
-| `substitute` 換替補 | `provider`、`from` 打不開的遊戲、`to` 替補。計畫改過以後，`from` 不再要測、或 `to` 不是計畫的替補時不再適用 |
+| `substitute` 換替補 | `provider`、`from` 打不開的遊戲、`to` 替補。同一個 `is_launch` 的項目在那款遊戲算數的未通過要有三次，打得開以後重新算；最後一次打得開、或測試人員裁決打得開的不能換。計畫改過以後，`from` 不再要測、或 `to` 不是計畫的替補時不再適用 |
 
 ## 9. 驗證結果（checks-validated.json）
 
@@ -323,7 +324,7 @@
 | `answer_not_allowed` | 答案不在可選的答案裡 |
 | `verdict_not_allowed` | 這種檢查不能填這個結果 |
 | `evidence_changed` | 證據檔在登記後被改過或不見了 |
-| `entry_changed` | 清單或計畫改過，這一項要重測 |
+| `entry_changed` | 清單或計畫改過，這筆不再算數 |
 
 `flags`：`ai_verdict_differs` 程式算的結果跟 AI 填的不同，用程式的；`late_write` 寫入時間比證據晚 30 分鐘以上；`same_image` 截圖內容跟同一項、同一個對象前一次的觀測完全相同。
 
@@ -331,7 +332,7 @@
 
 ### audit/package-&lt;編號&gt;/package.json
 
-`entries[]`：`audit_id` 包裡的編號、`provider`、`target`、`item`（`name`、`text`、`fail_when`、`search_places`）、`question`（`verdict` 判斷結果、`answer` 選答案）、`allowed` 可選的答案、`files` 截圖複本。一包最多 30 筆，混入的空白圖另計。
+`entries[]`：`audit_id` 包裡的編號、`provider`、`target`、`item`（`name`、`text`、`fail_when`、`search_places`）、`question`（`verdict` 判斷結果、`answer` 選答案）、`allowed` 可選的答案、`files` 截圖複本。一包最多 30 筆，混入的空白圖另計。同一項同一個對象的第二次觀測放到下一包。
 
 `audit/.key-<編號>.json` 記著 `planted` 哪些是混入的、`real` 真的項目原本的結果（`expected`）、`void` 這一包是不是作廢；複查代理不能看。混入的空白圖只有判讀成 `cannot_judge` 才算抓到，否則這一包就作廢，不能再比對。
 
@@ -378,7 +379,7 @@
 - 有任何一個是未通過、待人工確認、待複查、沒測，就是它（照這個順序）；其餘有一個通過就是通過；全部無此功能才是無此功能；全部無法測試時待人工確認。
 - 只有一個對象、而且是無法測試時，也是待人工確認。
 - 全檢表的一項由自己的結果與 `derive_from` 的 case 合起來，規則相同。
-- 事前確認答「是」的功能，`governs` 列出的項目不能整間是無此功能，改為待人工確認。
+- 事前確認答「是」的功能，`governs` 列出的項目不能整間是無此功能，改為待人工確認。測試人員裁決整項無此功能時已經答「是」的，照裁決；裁決以後才變成「是」的，要重新確認。
 - 對整項的裁決優先於以上規則。之後要測的遊戲、入口或依據的 case 變了，它或它的 case 多了結果列、依據的那幾筆變了，或又對其中一部分做了不同的裁決，就是待人工確認。
 
 ### 原因
@@ -412,20 +413,21 @@
 |---|---|
 | `complete` | 每一項都有結果，要測的每一款遊戲也都有 |
 | `complete_with_exclusions` | 除了指定不測的，每一項都有結果 |
-| `incomplete` | 其餘；計畫在確認後被改過、紀錄有讀不出來的行，也是這一種 |
+| `incomplete` | 其餘；計畫在確認後被改過、紀錄有讀不出來的行、有結果要重測，也是這一種 |
 
 `providers.<遊戲商>`：
 
 | 欄位 | 說明 |
 |---|---|
 | `type`、`completion` | 遊戲商類型、完成度 |
-| `reasons` | `not_tested`、`unaudited`、`pending_human` 各幾項；`failed_unfinished` 未通過、但還有遊戲沒有結果的項數；`rejected_rows` 被拒絕的紀錄、`late_writes` 事後補登、`bad_lines` 讀不出來的行；`approval` 確認紀錄不符的代碼 |
+| `can_do` | 還有事可以做的項數：要測、要複查、要測試人員決定、要重測的。這一版不能測的、指定不測的不算。`completion` 是 `incomplete`、這裡是 0，就是只剩這一版不能測的 |
+| `reasons` | `not_tested`、`unaudited`、`pending_human` 各幾項；`failed_unfinished` 未通過、但還有遊戲沒有結果的項數；`rejected_rows` 被拒絕的紀錄、`to_redo` 其中要重測的（第 9 節的 `open`）、`late_writes` 事後補登、`bad_lines` 讀不出來的行；`approval` 確認紀錄不符的代碼 |
 | `counts` | 全檢表 `checklist`、test case `cases`、事前確認 `prechecks` 各狀態的項數 |
 | `checklist`、`cases`、`prechecks` | 每一項的 `state`、`reason`、`targets`（各對象的狀態與結果列編號）、`unfinished`（還沒有結果的遊戲或入口；對整項決定過的是空的）；事前確認另有 `answer`，全檢表另有 `parts`（`own` 自己的狀態、`cases` 各 case 的狀態） |
 | `other_games` | 不影響結果的遊戲（被換掉的、替補、第二個會員的），有算數的結果才列：`<遊戲>.<識別碼>` 的 `state`、`reason`、`rows` |
 | `other_entrances` | 主要入口以外的入口，寫法同上；不影響完成度 |
 | `sampled` | `main` 計畫的主要遊戲、`substitutes` 換過的替補、`total_games` 大廳的遊戲數 |
 
-`generated_at` 是計算的時間，`inputs` 是當時各檔案的雜湊。`status.py --list` 列出每一次測試的資料夾、遊戲商、有沒有確認、完成度；檔案讀不出來的，`error` 說是什麼問題。
+`generated_at` 是計算的時間，`inputs` 是當時各檔案的雜湊。`status.py --list` 列出每一次測試的資料夾、遊戲商、有沒有確認、完成度、`can_do`；檔案讀不出來的，`error` 說是什麼問題。
 
 報告 `summary-<遊戲商>.md` 由 `summary.py` 從上面的檔案產生，跟 `status.json` 一起寫入：有一個被別的程式開著、寫不進去時，全部維持原本的內容。報告是 markdown；清單、畫面與原話裡的符號（例如 `<`、`*`）前面加了反斜線，開啟後照原樣顯示。

@@ -385,6 +385,54 @@ class Common(unittest.TestCase):
             common.write_texts_atomic({one: "新的甲", two: "新的乙"})
         self.assertEqual([read_text(one), read_text(two), *sorted(os.listdir(folder))], ["甲", "乙", "a.md", "b.md"])
 
+    def test_a_full_disk_is_reported_with_the_file(self):
+        """磁碟滿了的錯誤裡沒有檔名，要說出是哪一個檔案寫不進去。"""
+        import common
+        folder = temp_dir(self)
+        path, real = os.path.join(folder, "x.json"), os.fdopen
+
+        class Full:
+            def __init__(self, *args, **kw):
+                self.file = real(*args, **kw)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                self.file.close()
+
+            def write(self, _):
+                raise OSError(28, "No space left on device")
+
+        with mock.patch("os.fdopen", Full), self.assertRaises(OSError) as raised:
+            common.write_text_atomic(path, "甲")
+        said = common.cannot_write(raised.exception)
+        self.assertEqual((common.absolute(path) in said, "No space left on device" in said, os.listdir(folder)), (True, True, []))
+
+    def test_a_folder_is_written_by_one_program_at_a_time(self):
+        import common
+        folder = temp_dir(self)
+
+        def free(seconds=0.1):
+            try:
+                with common.locked(folder, seconds):
+                    return True
+            except common.Refused as e:
+                self.assertIn(common.absolute(folder), str(e))
+                return False
+
+        with common.locked(folder):
+            self.assertFalse(free())
+        self.assertTrue(free())
+        holding = f"import sys, time\nsys.path.insert(0, {CK!r})\nimport common\nwith common.locked({folder!r}):\n    print('ok', flush=True)\n    time.sleep(60)"
+        other = subprocess.Popen([sys.executable, "-X", "utf8", "-c", holding], stdout=subprocess.PIPE)
+        with other.stdout:
+            other.stdout.readline()
+        self.assertFalse(free())
+        other.kill()  # 寫到一半當掉：鎖跟著放開，不用人去清
+        other.wait()
+        self.assertTrue(free(5))
+
     def test_canonical_text_and_hash(self):
         import common
         obj = {"b": [1, None], "a": "甲"}

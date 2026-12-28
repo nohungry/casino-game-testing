@@ -4,19 +4,20 @@
 
 用法：
   python3 scripts/checklist/status.py --session <測試階段資料夾>
-  python3 scripts/checklist/status.py --list [--root reports]        列出每一次測試的資料夾、有沒有確認、完成度，新的在前面
+  python3 scripts/checklist/status.py --list [--root reports]        列出每一次測試的資料夾、有沒有確認、完成度、還有幾項可以做，新的在前面
 
 一項的狀態怎麼決定見 states.py。這裡處理的是：
   - 要測哪些對象（targets.py）：逐款遊戲的項目看主要遊戲（打不開的換成替補）；「開啟遊戲」的項目另外保留原本打不開的那一款；
     逐個入口的項目只看主要入口，其他入口另外列出、不影響結果。
   - 測試人員指定不測、計畫不測、對整項的裁決。
   - 全檢表的項目由自己的結果與 derive_from 的 case 合起來判定。
-  - 事前確認答「是」的功能，相關項目不能整間填無此功能。
+  - 事前確認答「是」的功能，相關項目不能整間填無此功能；裁決過無此功能、之後才變成「是」的，要重新確認。
 
 完成度：
   - complete：每一項都有結果，要測的每一款遊戲也都有。
   - complete_with_exclusions：除了測試人員指定不測的，每一項都有結果。
-  - incomplete：其餘。計畫在確認後被改過、紀錄有讀不出來的行，也是這一種。
+  - incomplete：其餘。計畫在確認後被改過、紀錄有讀不出來的行、有不算數的結果要重測，也是這一種。
+can_do 是還有事可以做的項數（要測、要複查、要測試人員決定、要重測）；0 就是只剩這一版做不到的，或已經做完。
 
 最後一行輸出 {"ok", "providers": {遊戲商: {"completion", "counts"}}}，或 {"ok", "sessions": […]}。
 退出碼：0 成功；2 檔案讀不到或寫不進去。
@@ -132,6 +133,8 @@ class ProviderStatus:
         reason = reopened(newest, [row for row in self.rows if row["key"][0] in items], self.data.audits) if same_scope else "ruled_scope_changed"
         if not reason and any(ruling["seq"] > newest["seq"] and ruling["verdict"] != newest["verdict"] for ruling in rulings):
             reason = "newer_ruling_on_a_part"
+        if not reason and newest["verdict"] == "no_feature" and self.says_exists_since(item_id, newest):
+            reason = "precheck_says_exists"
         return ("pending_human", reason, None) if reason else (newest["verdict"], "ruled", newest["answer"])
 
     def decided_without_targets(self, item_id):
@@ -184,9 +187,23 @@ class ProviderStatus:
             return "pending_human", "precheck_says_exists"
         return state, next((reason for part, reason in counted if part == state), None)
 
+    def questions_answered_yes(self, item_id):
+        """管這一項的事前確認裡，現在答「是」的。"""
+        return [question for question, entry in self.data.entries.items()
+                if item_id in entry["governs"] and self.states.get(question, {}).get("answer") == "是"]
+
     def precheck_says_exists(self, item_id):
-        return any(item_id in entry["governs"] and self.states.get(question, {}).get("answer") == "是"
-                   for question, entry in self.data.entries.items())
+        return bool(self.questions_answered_yes(item_id))
+
+    def says_exists_since(self, item_id, ruling):
+        """事前確認在這個裁決之後才變成「是」。裁決時就已經是「是」的，測試人員知道，不用再問。"""
+        audits = [audit for audit in self.data.audits if audit["ts"] <= ruling["ts"]]
+        for question in self.questions_answered_yes(item_id):
+            rows = [row for row in self.rows if row["key"][0] == question and row["seq"] < ruling["seq"]]
+            rulings = [each for each in self.rulings if each["item_id"] == question and each["seq"] < ruling["seq"]]
+            if target_state(rows, rulings, audits, False)["answer"] != "是":
+                return True
+        return False
 
     # ---- 整間遊戲商 ----
 
@@ -200,6 +217,7 @@ class ProviderStatus:
             **{state: found.count(state) for state in OPEN},
             "failed_unfinished": sum(self.states[i]["state"] == "fail" and bool(self.states[i]["unfinished"]) for i in self.items),
             "rejected_rows": sum(not row["valid"] for row in self.rows),
+            "to_redo": sum(row["seq"] in checks["open"] for row in self.rows),
             "late_writes": sum("late_write" in row["flags"] for row in self.rows),
             "bad_lines": len(checks["bad_lines"]),
             "approval": self.data.approval,
@@ -208,6 +226,7 @@ class ProviderStatus:
         return {
             "type": self.provider["type"],
             "completion": self.completion(found, reasons),
+            "can_do": self.can_do(),
             "reasons": reasons,
             "counts": {name: count_states(states) for name, states in sections.items()},
             **sections,
@@ -220,9 +239,15 @@ class ProviderStatus:
             },
         }
 
+    def can_do(self):
+        """還有事可以做的項數。這一版做不到的、指定不測的不算。"""
+        to_redo = {row["key"][0] for row in self.rows if row["seq"] in self.data.checks["open"]}
+        return sum(self.is_tested(i) and (i in to_redo or self.states[i]["state"] in OPEN or bool(self.states[i]["unfinished"])) for i in self.items)
+
     @staticmethod
     def completion(found, reasons):
-        if not found or reasons["bad_lines"] or reasons["approval"] or reasons["failed_unfinished"] or any(state in OPEN for state in found):
+        holding = ("bad_lines", "approval", "failed_unfinished", "to_redo")
+        if not found or any(reasons[key] for key in holding) or any(state in OPEN for state in found):
             return "incomplete"  # 一項都沒有，是清單沒有準備好
         return "complete_with_exclusions" if "excluded" in found else "complete"
 
@@ -269,7 +294,8 @@ def about_session(folder):
     has = lambda name: os.path.exists(os.path.join(folder, name))
     if not has("session.json"):
         return None
-    found = {"session": common.absolute(folder), "created_at": "", "mode": None, "providers": [], "approved": False, "completion": {}, "error": None}
+    found = {"session": common.absolute(folder), "created_at": "", "mode": None, "providers": [], "approved": False, "completion": {}, "can_do": {},
+             "error": None}
     reading = "session.json"
     try:
         info = common.read_session(folder, reading)
@@ -280,7 +306,8 @@ def about_session(folder):
             found.update(
                 providers=[f"{name}（{provider['type']}）" for name, provider in providers.items()],
                 approved=not approval_problems(folder),
-                completion={name: provider["completion"] for name, provider in providers.items()})
+                completion={name: provider["completion"] for name, provider in providers.items()},
+                can_do={name: provider["can_do"] for name, provider in providers.items()})
     except UNREADABLE as e:
         found["error"] = f"{reading}讀不出來（{type(e).__name__}：{e}）"
     return found

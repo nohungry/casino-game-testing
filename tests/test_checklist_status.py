@@ -119,10 +119,12 @@ class TargetState(unittest.TestCase):
         ("row_the_ruling_did_not_know", [R(1, "pass"), F(2)], [U(3, "pass", rows=[R(1, "pass")])], [], False, "pending_human", "new_rows_after_ruling"),
         ("ruled_row_is_gone", [], [U(2, "pass", rows=[R(1, "pass")])], [], False, "pending_human", "ruled_rows_changed"),
         ("review_disagrees_after_the_ruling", [R(1, "pass")], [U(2, "pass")], [A("h1", "disagree")], False, "pending_human", "ruled_rows_changed"),
+        ("review_disagrees_about_another_row_after_the_ruling", [R(1, "pass")], [U(2, "pass")], [A("other", "disagree")], False, "pass", "ruled"),
         ("ruled_after_the_review_disagreed", [R(1, "pass")], [U(2, "pass", rows=[R(1, "pass")], disagreed=True)], [A("h1", "disagree")], False, "pass", "ruled"),
         ("review_agrees_after_the_ruling", [R(1, "pass")], [U(2, "fail")], [A("h1")], False, "fail", "ruled"),
         ("no_feature_and_pass", [R(1, "no_feature"), R(2, "pass")], [], [A("h1"), A("h2")], True, "pending_human", "no_feature_and_pass"),
         ("no_feature_then_two_fails", [R(1, "no_feature"), F(2), F(3)], [], [], True, "fail", None),
+        ("no_feature_and_pass_then_two_fails", [R(1, "no_feature"), R(2, "pass"), F(3), F(4)], [], [], True, "fail", None),
     ]
 
     def test_cases(self):
@@ -254,6 +256,19 @@ class Build(unittest.TestCase):
         item = self.st()["checklist"][self.FIRST]
         self.assertEqual((item["state"], item["parts"]), ("pass", {"own": None, "cases": {"case/1": "pass"}}))
 
+    def test_an_item_left_to_its_case_later_does_not_keep_its_own_results(self):
+        """自己測出來的未通過，改計畫以後只由 case 判定：那幾筆不再算數，但是要列在被拒絕的紀錄，不能就這樣不見。"""
+        s, home = self.fresh(LOOK_ONLY)
+        for _ in range(2):
+            self.games("遊戲入口圖#1", ("G1",), s, verdict="fail")
+        fill_all(self, s, skip=("遊戲入口圖#1",))
+        review_all(self, s)
+        self.assertEqual(self.st(s, home)["checklist"][self.ITEM]["state"], "fail")
+        by_case = edit("遊戲入口圖#1", own_test=False, is_launch=False, method={"source": "case", "text": "照 test case"})
+        self.replan(s, home, entries=lambda entries: edit("case/2", is_launch=True)(by_case(entries)))
+        p = self.st(s, home)
+        self.assertEqual((p["checklist"][self.ITEM]["state"], p["reasons"]["rejected_rows"], p["reasons"]["to_redo"]), ("pass", 2, 0))
+
     def test_evidence_replaced_after_the_review_undoes_the_result(self):
         s, home = self.full()
         f = next(r["evidence"][0]["path"] for r in jsonl(s, "checks.jsonl") if r["item_id"] == "case/1")
@@ -329,7 +344,7 @@ class Build(unittest.TestCase):
         others = self.games_as(("G6", "main"), *[(g, "main") for g in MAIN[1:]], ("G1", "backup"), ("G7", "backup"), ("G8", "second_member"))
         asked = ("pending_human", "ruled_scope_changed")
         for name, item, row_on, before, after, want in (
-            ("tests_itself_now", self.FIRST, "case/1", dict(entries=by_case), dict(entries=own), asked),
+            ("tests_itself_now", self.FIRST, "case/1", dict(entries=by_case), dict(entries=own), ("unaudited", None)),  # 測法改了，裁決不再適用
             ("another_case", self.FIRST, "case/1", {}, dict(entries=edit("廠商入口圖#1", derive_from=["case/2"])), asked),
             ("another_main_entrance", "case/1", "case/1", dict(entries=entrance), dict(entries=entrance, providers=turn), asked),
             ("another_game", self.ANIM, "遊戲動畫#1", {}, dict(providers=others), asked),
@@ -473,6 +488,30 @@ class Build(unittest.TestCase):
                     self.rule(self.ANIM, "--verdict", "no_feature", s=s, home=home)
                     self.assertEqual(self.st(s, home)["checklist"][self.ANIM]["state"], "no_feature")
 
+    def test_no_feature_is_asked_again_when_the_precheck_becomes_yes_afterwards(self):
+        """裁決整項沒有這個功能的時候，事前確認還不是「是」；之後變成「是」，兩個說法不能都留著。"""
+        s, home = self.full(entries=edit("是否有大廳#1", governs=[self.ANIM]), skip=("是否有大廳#1", "遊戲動畫#1"))
+        add_row(self, s, "是否有大廳#1", observed={"answer": "否"})
+        self.games("遊戲動畫#1", MAIN, s, **self.NF)
+        review_all(self, s)
+        item = lambda: (lambda x: (x["state"], x["reason"]))(self.st(s, home)["checklist"][self.ANIM])
+        nothing = lambda: self.rule(self.ANIM, "--verdict", "no_feature", s=s, home=home)
+        nothing()
+        self.assertEqual(item(), ("no_feature", "ruled"))
+        self.rule(self.PRE, "--answer", "是", s=s, home=home)
+        self.assertEqual(item(), ("pending_human", "precheck_says_exists"))
+        nothing()  # 知道事前確認說有，還是決定沒有
+        self.assertEqual((item(), self.st(s, home)["completion"]), (("no_feature", "ruled"), "complete"))
+        self.rule(self.PRE, "--answer", "是", s=s, home=home)
+        self.assertEqual(item(), ("no_feature", "ruled"))
+        self.rule(self.ANIM, "--verdict", "pass", s=s, home=home)
+        self.assertEqual(item(), ("pass", "ruled"))
+
+    def test_a_precheck_that_says_it_exists_only_matters_when_nothing_was_found(self):
+        s, home = self.full(entries=edit("是否有大廳#1", governs=[self.ANIM]))
+        p = self.st(s, home)
+        self.assertEqual((p["prechecks"][self.PRE]["answer"], p["checklist"][self.ANIM]["state"]), ("是", "pass"))
+
     def test_remembered_no_feature_is_per_provider_and_site(self):
         s, home = self.fresh()
         add_row(self, s, "廠商名稱#1", **self.NF)
@@ -601,7 +640,7 @@ class Build(unittest.TestCase):
 
     def test_nothing_to_test_is_not_complete(self):
         """清單裡沒有這間遊戲商的項目：是清單沒有準備好，不是測完了。"""
-        nothing = {"bad_lines": 0, "approval": [], "failed_unfinished": 0}
+        nothing = {"bad_lines": 0, "approval": [], "failed_unfinished": 0, "to_redo": 0}
         for found, want in (([], "incomplete"), (["pass"], "complete"), (["pass", "excluded"], "complete_with_exclusions")):
             with self.subTest(found):
                 self.assertEqual(status.ProviderStatus.completion(found, nothing), want)
@@ -629,6 +668,26 @@ class Build(unittest.TestCase):
         self.assertEqual((p["completion"], p["reasons"]["bad_lines"]), ("incomplete", 1))
         self.cli("void-line", "--line", str(len(read_text(os.path.join(s, "checks.jsonl")).splitlines())), stdin="當機留下的", s=s, home=home)
         self.assertEqual(self.st(s, home)["completion"], "complete")
+
+    def test_a_rejected_result_that_has_to_be_repeated_keeps_it_incomplete(self):
+        """通過之後又看到不同的結果，但那一筆寫得不完整：不能照先前的通過算完成。"""
+        s, home = self.full()
+        self.games("遊戲動畫#1", ("G1",), s, verdict="fail", observed={"looked_at": "", "seen": "完全不動"})
+        p = self.st(s, home)
+        self.assertEqual((p["completion"], p["checklist"][self.ANIM]["state"], p["reasons"]["to_redo"]), ("incomplete", "pass", 1))
+        for _ in range(2):
+            self.games("遊戲動畫#1", ("G1",), s, verdict="fail")
+        review_all(self, s)
+        p = self.st(s, home)
+        self.assertEqual((p["completion"], p["checklist"][self.ANIM]["state"], p["reasons"]["to_redo"]), ("complete", "fail", 0))
+
+    def test_a_rejected_result_of_one_provider_does_not_hold_up_the_other(self):
+        s, home = self.fresh({**LOOK_ONLY, "providers": [("甲", "電子"), ("乙", "電子")]})
+        fill_all(self, s)
+        review_all(self, s)
+        self.games("遊戲動畫#1", ("G1",), s, provider="甲", evidence=[])
+        self.assertEqual([self.st(s, home, name)["reasons"]["to_redo"] for name in ("甲", "乙")], [1, 0])
+        self.assertEqual([self.st(s, home, name)["completion"] for name in ("甲", "乙")], ["incomplete", "complete"])
 
     def test_damaged_lines_of_the_other_logs_keep_it_incomplete(self):
         s, home = self.full()
@@ -704,14 +763,32 @@ class Build(unittest.TestCase):
         ]
         j = last_json(run("status.py", "--list", "--root", root, env={"CHECKLIST_HOME": self.home}))
         self.assertEqual(
-            [(x["session"], x["approved"], x["providers"], x["completion"]) for x in j["sessions"]],
-            [(new, False, [], {}), (self.s, True, ["甲（電子）"], {"甲": "incomplete"})],
+            [(x["session"], x["approved"], x["providers"], x["completion"], x["can_do"]) for x in j["sessions"]],
+            [(new, False, [], {}, {}), (self.s, True, ["甲（電子）"], {"甲": "incomplete"}, {"甲": 7})],
         )
         self.assertEqual([x["error"] for x in j["sessions"]], [None, None])
 
     def sessions(self):
         root = os.path.dirname(self.s)
         return last_json(run("status.py", "--list", "--root", root, env={"CHECKLIST_HOME": self.home}))["sessions"]
+
+    def test_what_can_still_be_done_leaves_out_what_this_version_cannot_test(self):
+        """有金額類項目的計畫，這一版永遠不會是完成；要分得出還能做的，跟只剩這一版做不到的。"""
+        can_do = lambda: self.sessions()[0]["can_do"]
+        self.assertEqual(can_do(), {"甲": 7})  # 全檢表 4、case 2、事前確認 1；金額顯示與 case 3 這一版不能測
+        fill_all(self, self.s)
+        self.assertEqual(can_do(), {"甲": 6})  # 等複查；廠商名稱由程式判定
+        review_all(self, self.s)
+        self.assertEqual((can_do(), self.sessions()[0]["completion"]), ({"甲": 0}, {"甲": "incomplete"}))
+        for _ in range(2):
+            self.games("遊戲動畫#1", ("G1",), verdict="fail")
+        self.games("遊戲動畫#1", ("G2",), verdict="fail")
+        review_all(self, self.s)
+        self.assertEqual(can_do(), {"甲": 1})  # G2 只未通過一次
+        self.cli("skip", "--item", self.ANIM, stdin="這次不用測")
+        self.assertEqual(can_do(), {"甲": 0})
+        self.games("case/2", ("G1",), evidence=[])
+        self.assertEqual(can_do(), {"甲": 1})  # 這一筆要重測
 
     def test_list_shows_a_finished_session_as_approved_after_the_env_changes(self):
         f = load(self.s, "session.json")["env_path"]

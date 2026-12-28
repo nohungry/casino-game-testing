@@ -317,6 +317,7 @@ class Append(unittest.TestCase):
         for _ in range(3):
             fail("G8")
         self.assertEqual(sub("G7", "G8"), 2)  # G8 is not a main game
+        self.assertEqual(sub("G7", "G2"), 2)  # it was other games that did not open
         line = jsonl(s, "plan-changes.jsonl")[0]
         self.assertEqual((line["type"], line["provider"], line["from"], line["to"]), ("substitute", "甲", "G1", "G6"))
 
@@ -339,6 +340,73 @@ class Append(unittest.TestCase):
         for _ in range(3):
             fail()
         self.assertEqual(sub(), 0)
+
+    def test_a_game_that_opened_after_all_is_not_replaced(self):
+        """三次打不開之後又打得開，或測試人員說打得開：換掉它，這款遊戲就不會再測。"""
+        img = "電子/測試內容/遊戲入口圖#1"
+        passed = lambda s: self.assertEqual(add_row(self, s, "遊戲入口圖#1", target=self.G("G1")).returncode, 0)
+        ruled = lambda *args: lambda s: self.assertEqual(self.ruling(img, *args, s=s), 0)
+        for name, after, rc in (("passed_later", passed, 2), ("ruled_pass", ruled("--game", "G1", "--verdict", "pass"), 2),
+                                ("ruled_fail", ruled("--game", "G1", "--verdict", "fail"), 0), ("whole_item_ruled_pass", ruled("--verdict", "pass"), 2)):
+            with self.subTest(name):
+                s, _ = self.fresh()
+                for _ in range(3):
+                    add_row(self, s, "遊戲入口圖#1", target=self.G("G1"), verdict="fail")
+                after(s)
+                r = run("checks_append.py", "substitute", "--session", s, "--provider", "甲", "--from", "G1", "--to", "G6")
+                self.assertEqual(r.returncode, rc, r.stdout)
+                if rc:
+                    self.assertIn("打得開", last_json(r)["problems"][0])
+        s, _ = self.fresh()
+        passed(s)
+        for _ in range(3):
+            add_row(self, s, "遊戲入口圖#1", target=self.G("G1"), verdict="fail")
+        self.assertEqual(self.cli("substitute", "--provider", "甲", "--from", "G1", "--to", "G6", s=s), 0)  # 先打得開，後來三次都打不開
+
+    def test_failed_launches_are_counted_for_one_item(self):
+        """全檢表與 case 都標成開啟遊戲時，一次打不開會寫兩筆；兩次不能當成四次。"""
+        s, _ = self.fresh(entries=lambda entries: edit("case/2", is_launch=True)(entries))
+        sub = lambda: self.cli("substitute", "--provider", "甲", "--from", "G1", "--to", "G6", s=s)
+        for _ in range(2):
+            shot = evidence(s)
+            for item in ("遊戲入口圖#1", "case/2"):
+                self.assertEqual(add_row(self, s, item, target=self.G("G1"), verdict="fail", evidence=[shot]).returncode, 0)
+        self.assertEqual(sub(), 2)
+        self.assertEqual(add_row(self, s, "case/2", target=self.G("G1"), verdict="fail").returncode, 0)
+        self.assertEqual(sub(), 0)
+
+    def test_the_skipped_launch_item_is_named(self):
+        s, _ = self.fresh()
+        self.assertEqual(self.cli("skip", "--item", "電子/測試內容/遊戲入口圖#1", stdin="入口圖不用測", s=s), 0)
+        r = run("checks_append.py", "substitute", "--session", s, "--provider", "甲", "--from", "G1", "--to", "G6")
+        self.assertEqual(r.returncode, 2)
+        self.assertRegex(last_json(r)["problems"][0], "這次不測 .*遊戲入口圖#1.*unskip")
+
+    def test_the_source_of_the_method_comes_from_the_plan(self):
+        for item in ("case/1", "遊戲動畫#1"):
+            self.assertEqual(add_row(self, self.s, item, method="supplement").returncode, 0)
+        self.assertEqual([row["method"] for row in jsonl(self.s, "checks.jsonl")], ["case", "supplement"])
+
+    def test_programs_that_write_at_the_same_time_lose_nothing(self):
+        """兩個視窗接著做同一次測試：每一筆都要在，編號不能重複。"""
+        folder, started = temp_dir(self), []
+        for g in ("G1", "G2", "G3", "G4", "G5"):
+            write_json(os.path.join(folder, g + ".json"), row(self.s, "遊戲動畫#1", target=self.G(g)))
+        for g in ("G1", "G2", "G3", "G4", "G5"):
+            started.append(start("checks_append.py", "row", "--session", self.s, "--file", os.path.join(folder, g + ".json")))
+        self.assertEqual([process.wait(60) for process in started], [0] * 5)
+        rows = jsonl(self.s, "checks.jsonl")
+        self.assertEqual((sorted(r["seq"] for r in rows), sorted(r["target"]["game"] for r in rows)), ([1, 2, 3, 4, 5], ["G1", "G2", "G3", "G4", "G5"]))
+
+    def test_decisions_of_several_sessions_are_all_remembered(self):
+        sessions = [self.fresh(session_kw=dict(home=self.home, provider=name))[0] for name in ("甲", "乙", "丁")]
+        started = []
+        for s, name in zip(sessions, ("甲", "乙", "丁")):
+            add_row(self, s, "遊戲動畫#1", provider=name)
+            args = ("--item", "電子/測試內容/遊戲動畫#1", "--provider", name, "--verdict", "no_feature", "--remember")
+            started.append(start("checks_append.py", "ruling", "--session", s, *args, stdin="沒有", env={"CHECKLIST_HOME": self.home}))
+        self.assertEqual([process.wait(60) for process in started], [0] * 3)
+        self.assertEqual(sorted(key.split("|")[1] for key in load(self.home, "decisions.json")["no_feature"]), sorted(["甲", "乙", "丁"]))
 
     def test_a_damaged_line_of_the_other_logs_can_be_voided(self):
         for log in ("audit.jsonl", "plan-changes.jsonl"):

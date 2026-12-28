@@ -13,19 +13,23 @@ WHOLE_PROVIDER = "-"  # 上面那種對象的名稱
 JUDGED_BY = ("kind", "scope", "expect", "fail_when", "motion")  # 計畫裡決定怎麼判斷的欄位；做法另外取 method 的文字
 
 
+def answered_by_cases(item, entry):
+    """只由 case 判定的全檢表項目：沒有自己的結果。"""
+    return item["section"] == "item" and not entry["own_test"]
+
+
 def basis_of(item, entry):
-    """這一項測什麼、怎麼判斷，算成一個雜湊。寫進每一筆結果與裁決；之後清單或計畫改過就會不同，那一筆不再算數。"""
+    """這一項測什麼、怎麼判斷，算成一個雜湊。寫進每一筆結果與裁決；之後清單或計畫改過就會不同，那一筆不再算數。
+
+    改成只由 case 判定也算改過：它自己的結果列就會列在不算數的紀錄裡，不會沒有人看到。
+    """
     basis = {key: entry[key] for key in JUDGED_BY}
-    return common.sha256_text(common.canon_sorted({**basis, "method": entry["method"]["text"], "item": item["hash"]}))
+    how = {"method": entry["method"]["text"], "by_cases": answered_by_cases(item, entry)}
+    return common.sha256_text(common.canon_sorted({**basis, **how, "item": item["hash"]}))
 
 
 def target_name(game, entrance):
     return game or entrance or WHOLE_PROVIDER
-
-
-def answered_by_cases(item, entry):
-    """只由 case 判定的全檢表項目：沒有自己的結果。"""
-    return item["section"] == "item" and not entry["own_test"]
 
 
 class ProviderTargets:

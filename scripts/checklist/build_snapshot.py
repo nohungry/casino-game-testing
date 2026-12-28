@@ -112,10 +112,11 @@ def lists_seen():
 
 def remember_lists(snapshot):
     """把這次的清單記成「上次確認過的」。只換這次有的清單，其他的留著。確認計畫時才呼叫。"""
-    seen = lists_seen()
-    for name, items in _lists_in(snapshot).items():
-        seen["lists"][name] = {"confirmed_at": common.now_ts(), "items": items}
-    common.write_json_atomic(os.path.join(common.home_dir(), LISTS_SEEN), seen)
+    with common.locked_home():
+        seen = lists_seen()
+        for name, items in _lists_in(snapshot).items():
+            seen["lists"][name] = {"confirmed_at": common.now_ts(), "items": items}
+        common.write_json_atomic(os.path.join(common.home_dir(), LISTS_SEEN), seen)
 
 
 def _changes(before, now):
