@@ -87,7 +87,9 @@ for f in "${files[@]}"; do
   #     詞表放 scripts/secret-scan.local-patterns（gitignored，每行一個 ERE pattern，# 開頭為註解）
   #     ——詞表本身含敏感詞，絕不 commit；repo 只帶這個讀取機制。詞表 hash 見開頭：變更會自動觸發全庫體檢。
   if [ -f "$local_patterns" ]; then
-    while IFS= read -r pat; do
+    # 記事本存的詞表（開頭有 BOM、換行是 CRLF、最後一行沒有換行）也要讀得到，否則一個詞都對不上、掃描照樣通過
+    while IFS= read -r pat || [ -n "$pat" ]; do
+      pat="${pat#$'\xef\xbb\xbf'}"; pat="${pat%$'\r'}"
       case "$pat" in ''|'#'*) continue ;; esac
       lhits="$(printf '%s\n' "$content" | grep -inE -e "$pat" 2>/dev/null || true)"
       if [ -n "$lhits" ]; then

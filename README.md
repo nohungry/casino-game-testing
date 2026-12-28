@@ -5,7 +5,7 @@
 兩個核心堅持：
 
 - **品牌無預設** — repo 不存任何品牌參數；每個品牌的 SPIN 座標等由 AI 在 `calibrate` 模式自己探出，寫到本機 `brands/<brand>.yaml`（gitignored；本機快取，座標類只當提示、run 時現場驗證）。
-- **站點無預設** — repo 不存帳號/網址；**瀏覽器由 AI 開啟（開場／初次進站只開空白頁、不導航站點）；使用者在該視窗導航到站點、登入、建議停在該品牌遊戲大廳**（並自行開好後台投注報表分頁），Skill 從當前頁接手。**Skill 不跨站、不登入**；品牌內選款/進入/退出遊戲由 AI 操作，同站停錯品牌 AI 會宣告後自行切換，做「批次驅動 + 餘額驗證 + 報告產出」。
+- **站點無預設** — repo 不存帳號/網址；**瀏覽器由 AI 開啟（開場／初次進站只開空白頁、不導航站點）；使用者在該視窗導航到站點、登入、建議停在該品牌遊戲大廳**（並自行開好後台投注報表分頁），Skill 從當前頁接手（`/test-checklist` 另有規定，見 CLAUDE.md）。**Skill 不跨站、不登入**；品牌內選款/進入/退出遊戲由 AI 操作，同站停錯品牌 AI 會宣告後自行切換，做「批次驅動 + 餘額驗證 + 報告產出」。
 
 ---
 
@@ -146,6 +146,22 @@ bash scripts/secret-scan.sh --all      # 想手動全庫體檢時
 
 ---
 
+## Skill `/test-checklist`：按 test case 與全檢表逐項測試
+
+清單放在團隊的試算表，每次開跑重新讀，增刪項目不用改工具。只用在測試環境。
+
+1. **填設定檔（一次）**：`cp .env.example .env`，填站點與各公版的位置。一個檔一個站點，其他站點用 `.env.<站點>`。`.env` 不進 repo。
+2. **登入**：在 AI 開的瀏覽器登入前台與後台。
+3. **讀清單、確認計畫**：`/test-checklist plan <表單連結> <遊戲商>:<類型>`。每次提供一本這間遊戲商的表單；表單沒有的全檢表、test case 改讀公版，test case 裡的遊戲商名稱換成這一間。新遊戲商加 `--new`（測全部遊戲），沒加是回歸測試（每間 5 款遊戲）。AI 印出計畫，你確認後才開始。
+4. **測試**：`/test-checklist run`。每測完一項就寫結果、附截圖，再由另一個 agent 只看截圖複查。
+5. **看進度**：`/test-checklist status`。
+
+報告在 `reports/checklist-<年月日>-<時分>/summary-<遊戲商>.md`，每一項有結果，或列為沒測並寫原因。
+
+**目前這一版只測看畫面的項目**：不下注、不改後台、不寫入表單、不登記 Bug；其他項目會列為「這一版還不能測」。流程見 [`SKILL.md`](.claude/skills/test-checklist/SKILL.md)，欄位見 [`docs/checklist-run.md`](docs/checklist-run.md)，設計與後面各段見 [`docs/checklist-run-design.md`](docs/checklist-run-design.md)。
+
+---
+
 ## 流程總覽（Workflow）
 
 整條測試流水線：**AI 開空白瀏覽器 → 你導航/登入/準備頁面 → calibrate（首次）→ run → qa-report →（可選）post 對帳**。Skill 只從你導航好的當前頁接手。
@@ -178,3 +194,5 @@ flowchart TD
 ## 現況
 
 全 mode（calibrate / run / post + qa-report）已上線，多品牌實測驗收通過（多個第三方品牌，歷史期望值見 [`docs/acceptance-fixtures.md`](docs/acceptance-fixtures.md)）；`browser_resize`／裸檔名截圖已由 hooks 硬防線擋下。架構詳見 [`docs/architecture-plan.md`](docs/architecture-plan.md)。
+
+`/test-checklist` 做到第 1a 段（讀清單到出報告，只測看畫面的項目），還沒有在測試站實際跑過。

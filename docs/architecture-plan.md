@@ -6,7 +6,7 @@
 
 本專案目標：把流程抽象成可重用的 Skill + Subagent，但**保持「品牌無預設、站點無預設」**：
 - **brand 參數**（SPIN 座標等）：由 AI 在 calibrate 模式產生，寫到本機 `brands/<brand>.yaml`（gitignored）
-- **站點與帳號**：瀏覽器由 AI 開啟（只開空白頁、不導航站點）；使用者在該視窗導航到站點、登入、建議停在該品牌遊戲大廳（並自行開好後台投注報表分頁），Skill 從當前頁面接手
+- **站點與帳號**：瀏覽器由 AI 開啟（只開空白頁、不導航站點）；使用者在該視窗導航到站點、登入、建議停在該品牌遊戲大廳（並自行開好後台投注報表分頁），Skill 從當前頁面接手（`/test-checklist` 另有規定，見 CLAUDE.md）
 - **Skill 不跨站不登入**：品牌內選款/進入/退出遊戲、同站內品牌切換由 AI 操作（切換前宣告）；只做「批次驅動 + 餘額驗證 + 報告產出」
 
 QA 整組（Win/Mac/Linux/WSL）共用同一份 repo；跨平台 MCP 自啟 Chromium，不依賴 9225 port 轉發。
@@ -104,16 +104,20 @@ flowchart TD
 │   │   │                                  #   + reconcile_bo.py（對帳算數）
 │   │   ├── qa-report/                     # SKILL.md + gen_qa_report.py + report_common.py
 │   │   │                                  #   + gen_detail_only.py + qa-report-template.html
+│   │   ├── test-checklist/SKILL.md        # 按 test case 與全檢表逐項測（plan / run / status）
 │   │   └── git-commit/SKILL.md
-│   └── agents/                            # 四個 subagent
+│   └── agents/                            # subagent
 │       ├── game-batch-runner.md
 │       ├── brand-calibrator.md
 │       ├── backoffice-reconciler.md
-│       └── qa-report-writer.md
+│       ├── qa-report-writer.md
+│       └── checklist-auditor.md           # 清單測試的複查：只看截圖，沒有瀏覽器
 ├── hooks/pre-commit                        # git hook（呼叫 secret-scan；core.hooksPath=hooks）
 ├── scripts/
 │   ├── secret-scan.sh                      # 進版前敏感掃描
 │   ├── validate_games_jsonl.py             # games.jsonl 格式驗證器
+│   ├── checklist/                          # /test-checklist 的程式：讀設定與清單、檢查計畫、
+│   │                                       #   寫結果、複查、算完成度、出報告
 │   └── claude-hooks/                       # Claude Code PreToolUse/SessionStart hook 腳本
 ├── tests/                                  # unittest（python3 -m unittest discover -s tests）
 ├── brands/
@@ -123,9 +127,13 @@ flowchart TD
 ├── docs/
 │   ├── architecture-plan.md
 │   ├── games-jsonl-schema.md              # games.jsonl 欄位規格（唯一真源）
+│   ├── checklist-run.md                   # 清單測試的檔案與欄位（唯一定義）
+│   ├── checklist-run-design.md            # 清單測試的設計與分段
 │   ├── mac-dryrun-checklist.md
 │   └── acceptance-fixtures.md             # 歷史驗收基準（具體品牌/數值集中在這）
+├── .env.example                           # 清單測試的設定範本；.env 只在本機（gitignored）
 ├── pyproject.toml / uv.lock / .python-version   # uv 管的 Python 3.13 環境（零第三方依賴）
+├── reports/checklist-<YYYYMMDD-HHMM>/      # 清單測試一次一個資料夾（gitignored），內容見 docs/checklist-run.md
 └── reports/<brand>-<YYYYMMDD-HHMM>/        # 全 gitignored
     ├── run-summary.md
     ├── games.jsonl / games.csv / full-game-list.json / run-meta.json
@@ -146,7 +154,21 @@ flowchart TD
 
 擴充 flag：`--range a-b`（指 `list_idx`）、`--resume-from g042`（NNN 指 `list_idx`）、`--dry-run`。
 
-### 四個 Subagent
+### Skill: `test-checklist`
+
+照團隊的 test case 與全檢表逐項測試一間或多間遊戲商，只用在測試環境。清單在試算表，每次開跑重新讀；工具不存清單。
+
+| 動作 | 做什麼 |
+|------|--------|
+| `plan <表單連結> <遊戲商>:<類型>` | 讀 `.env`（站點、公版位置）→ 讀這間遊戲商的表單，沒有的分頁改讀公版、換上遊戲商名稱 → 存成這次的清單 → 看大廳與後台的遊戲商入口（唯讀）→ 寫計畫 → 測試人員確認 |
+| `run` | 照計畫逐項測，測完一項就寫一筆結果附截圖 → `checklist-auditor` 只看截圖複查 → 算完成度、出報告 |
+| `status` | 從紀錄重新算：做到哪、還剩什麼 |
+
+檢查都在 `scripts/checklist/` 的程式裡：讀到的內容有沒有抄錯、清單的每一項是不是都在計畫裡、確認後有沒有改過、截圖是不是這次產生的、結果算不算數、完成度。AI 只負責操作瀏覽器、判讀畫面、寫計畫。這條流程額外可以做的事只在 `CLAUDE.md`「按清單測試的額外授權」定義。
+
+目前是第 1a 段：只測看畫面的項目，不下注、不改後台、不寫入表單。後面各段見 [`checklist-run-design.md`](checklist-run-design.md) 第 8 節。
+
+### Subagent
 
 **1. `game-batch-runner`** — 批次執行 8-10 款。
 
@@ -173,6 +195,8 @@ locate img[alt=name].nth(n)  → load (load_timeout_ms)
 **3. `backoffice-reconciler`** — 從**當前已開好的後台 bet-report 頁**讀資料（不導航、不篩選 — 使用者已準備好）。翻頁抓 snapshot → 比對 `games.jsonl`（配對優先序 `bo_betid` 精準 join ＞ `code`/slug ＞ 名稱/語義 ＞ 時間窗最後手段）→ 釘回注單號 → 產 `reconcile.md`（含 missing_in_bo / extra_in_bo 兩張表）。
 
 **4. `qa-report-writer`** — 讀一次 run 的 report_dir，草擬 QA Manager 裁決/建議寫 `qa-report-input.json`，跑 `gen_qa_report.py`（`--variant full|simple`）產單檔 HTML 報告。數字一律由腳本算，AI 只寫敘述。由 `/qa-report` skill 派發；run 結束兩版都產，單叫 `/qa-report` 不指定時產完整版。
+
+**5. `checklist-auditor`** — 由 `/test-checklist` 的 `run` 派發。沒有瀏覽器，也看不到原本的結果：只讀一個複查包（項目文字與截圖複本），寫下自己的判讀，再由程式比對兩邊。包裡混了空白圖，沒抓出來就整包不算。
 
 ### Brand config（`brands/_schema.yaml`，是文件、不是真資料）
 
@@ -201,6 +225,7 @@ locate img[alt=name].nth(n)  → load (load_timeout_ms)
 - `.claude/agents/{game-batch-runner,brand-calibrator,backoffice-reconciler,qa-report-writer}.md`
 - `brands/_schema.yaml` + `brands/_template.yaml`（實際 brand yaml gitignored）
 - `scripts/validate_games_jsonl.py`（games.jsonl 驗證器）＋ `docs/games-jsonl-schema.md`（欄位規格唯一真源）＋ `tests/`（unittest）
+- `.claude/skills/test-checklist/SKILL.md` ＋ `.claude/agents/checklist-auditor.md` ＋ `scripts/checklist/` ＋ `docs/checklist-run.md`（清單測試）＋ `.env.example`
 - `.mcp.json(.example)` + `playwright-mcp.config.json` + `.claude/settings.json`（hooks）+ `scripts/`（secret-scan、claude-hooks）
 
 ## 關鍵風險與防呆
@@ -210,7 +235,7 @@ locate img[alt=name].nth(n)  → load (load_timeout_ms)
 - **stuck tab**：60s 無回應直接開新 tab、navigate 到 run 開始時記下的 lobby URL（見 `CLAUDE.md`）
 - **calibrate fallback**：找不到 SPIN 座標時不准用 default 偷渡，必須寫 `_calibration_gaps` 請使用者確認
 - **權限隔離**：`settings.local.json` gitignored，避免個人權限污染團隊
-- **使用者前置責任**：Skill 不負責跨站導航/登入/後台篩選；使用者在 AI 開好的空白視窗導航到站點、登入、停在品牌大廳＋開好後台投注報表分頁即可（品牌內選款/進遊戲由 AI 操作），跑錯頁面 Skill 會 fail-fast（讀 URL 確認模式對不上就停）
+- **使用者前置責任**：Skill 不負責跨站導航/登入/後台篩選（`/test-checklist` 另有規定，見 CLAUDE.md）；使用者在 AI 開好的空白視窗導航到站點、登入、停在品牌大廳＋開好後台投注報表分頁即可（品牌內選款/進遊戲由 AI 操作），跑錯頁面 Skill 會 fail-fast（讀 URL 確認模式對不上就停）
 
 ## 未決事項
 

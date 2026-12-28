@@ -1,0 +1,275 @@
+# -*- coding: utf-8 -*-
+"""流程文件、規則文件與公開 repo 的檢查。
+
+資料全部是編造的；程式一律用命令列執行，只有純函式直接呼叫。
+"""
+
+import os, sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from checklist_samples import *  # noqa: E402,F403
+
+
+class Docs(unittest.TestCase):
+    SKILL = (".claude", "skills", "test-checklist", "SKILL.md")
+
+    def read(self, *p):
+        return read_text(os.path.join(ROOT, *p))
+
+    def test_skill_names_every_program_and_every_named_program_exists(self):
+        skill = self.read(*self.SKILL)
+        have = {f for f in os.listdir(CK) if f.endswith((".py", ".js"))}
+        named = set(re.findall(r"scripts/checklist/([a-z_]+\.(?:py|js))", skill))
+        self.assertEqual(have - named, {"common.py", "kinds.py", "sheet_parse.py", "shapes.py", "states.py"})  # 不是命令列程式
+        self.assertEqual(named - have, set())
+
+    def test_every_command_line_in_the_skill_is_accepted(self):
+        """SKILL 裡寫的每一個指令，程式都認得它的動作與每一個參數。"""
+        commands = re.findall(r"python3 scripts/checklist/(\w+\.py)((?:[^`\n<]|<[^>\n]*>)*)", self.read(*self.SKILL))
+        self.assertGreater(len(commands), 20)
+        for script, rest in commands:
+            action = re.match(r"\s+([a-z][a-z-]*)", rest)
+            help_text = run(script, *([action[1]] if action else []), "--help").stdout
+            with self.subTest(script + rest):
+                self.assertEqual([option for option in re.findall(r"--[a-z][a-z0-9-]*", rest) if option not in help_text], [])
+                self.assertIn(f"{script} {action[1]}" if action else script, help_text)
+
+    def test_examples_in_the_skill_are_accepted(self):
+        import checks_append
+        import plan_validate
+        from shapes import has_shape
+
+        lobby, row_example = (json.loads(block) for block in re.findall(r"```json\n(.*?)```", self.read(*self.SKILL), re.DOTALL))
+        self.assertEqual((set(lobby), plan_validate.is_games(lobby["games"])), ({"provider", "games", "captured_at"}, True))
+        self.assertEqual((set(row_example), has_shape(row_example, checks_append.ROW_SHAPE)), (set(checks_append.ROW_SHAPE), True))
+
+    def test_skill_says_what_it_does_not_do_yet(self):
+        for word in ("不下注", "不改後台", "不寫入表單", "{遊戲商}", "--env", "--list"):
+            self.assertIn(word, self.read(*self.SKILL))
+
+    def test_authorisation_is_defined_only_in_claude_md_and_pointed_to(self):
+        title = "按清單測試的額外授權"
+        claude = self.read("CLAUDE.md")
+        self.assertEqual(claude.count("## " + title), 1)
+        for p in (self.SKILL, ("README.md",), ("docs", "architecture-plan.md"), ("docs", "checklist-run.md")):
+            self.assertNotIn("## " + title, self.read(*p))
+        for start in ("- **Skill 不跨站、不登入**", "- **卡住換新分頁**", "- 🔴 **測試產物一律歸位到"):
+            with self.subTest(start):
+                line = next(l for l in claude.splitlines() if l.startswith(start))
+                self.assertIn(title, line)
+
+    def test_claude_md_says_what_is_not_open_yet(self):
+        sec = self.read("CLAUDE.md").split("## 按清單測試的額外授權")[1].split("\n## ")[0]
+        for word in ("唯讀", "只讀", "host_check.py", "evidence/", "尚未開放", "/test-game-brand"):
+            self.assertIn(word, sec)
+
+    def test_env_example_has_every_key_and_no_real_value(self):
+        import config
+
+        lines = [l for l in self.read(".env.example").splitlines() if l.strip() and not l.lstrip().startswith("#")]
+        self.assertEqual(sorted(l.split("=")[0] for l in lines), sorted(config.REQUIRED_KEYS))
+        for l in lines:
+            self.assertIn(l.split("=", 1)[1], ("", "電子,小遊戲"))
+
+
+class EveryField(unittest.TestCase):
+    """程式寫出的每一個檔案、每一個欄位，欄位文件裡都要有。"""
+
+    FIELD = re.compile(r"[a-z][a-z0-9_]*")  # 遊戲商、遊戲、識別碼、清單名稱也會當鍵，不是欄位
+    HASH = re.compile(r"[0-9a-f]{12}|[0-9a-f]{64}")
+    LAUNCH, PRECHECK = "電子/測試內容/遊戲入口圖#1", "電子/事前確認/"
+
+    def ok(self, *args, **kw):
+        r = call(*args, **kw)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def add(self, session, *args, **over):
+        self.assertEqual(add_row(self, session, *args, **over).returncode, 0)
+
+    def whole_session(self):
+        """一次測試從頭走到尾，每一種檔案、每一種紀錄都寫過。"""
+        session, home = std_session(self, book=[{"name": "電子", "gid": "11"}, {"name": "Buglist", "gid": "14"}])
+        mk_plan(session, entries=edit("遊戲入口圖#1", is_launch=True))
+        approve(self, session, home)
+        approve(self, session, home, replace=True)
+        self.ok("plan_cache.py", "store", "--session", session, home=home)
+
+        def write(action, *args):
+            self.ok("checks_append.py", action, "--session", session, "--provider", "甲", *args, home=home)
+
+        for _ in range(3):
+            self.add(session, self.LAUNCH, verdict="fail")
+        write("substitute", "--from", "G1", "--to", "G6")
+        write("skip", "--item", "電子/測試內容/遊戲動畫#1", "--quote", "這次不測")
+        fill_all(self, session, skip=("廠商名稱#1",))
+        searched = {"searched": [{"place": "遊戲選單", "evidence": 0}]}
+        self.add(session, "廠商名稱#1", verdict="no_feature", observed=searched)
+        write("ruling", "--item", "電子/測試內容/廠商名稱#1", "--verdict", "no_feature", "--quote", "沒有", "--remember")
+        checks = os.path.join(session, "checks.jsonl")
+        append_text(checks, '{"type": "ro\n')  # 讀不出來的行：一行作廢，另一行留著
+        last = str(len(read_text(checks).splitlines()))
+        self.ok("checks_append.py", "void-line", "--session", session, "--line", last, "--quote", "作廢")
+        append_text(os.path.join(session, "plan-changes.jsonl"), "{\n")
+        call("checks_validate.py", "--session", session)  # 有讀不出來的行時是 1
+        review_all(self, session)
+        self.ok("summary.py", "--session", session, home=home)
+        return session, home
+
+    @classmethod
+    def fields(cls, value):
+        """一份 JSON 裡的每一個欄位名稱，包含內層的。"""
+        inner = value.values() if isinstance(value, dict) else value if isinstance(value, list) else []
+        found = {key for key in value if cls.FIELD.fullmatch(key) and not cls.HASH.fullmatch(key)} if isinstance(value, dict) else set()
+        return found.union(*map(cls.fields, inner))
+
+    @staticmethod
+    def files_in(folder):
+        return sorted(os.path.relpath(os.path.join(where, name), folder).replace("\\", "/") for where, _, names in os.walk(folder) for name in names)
+
+    @staticmethod
+    def content(folder, name):
+        """一個檔案的內容；逐行紀錄檔是清單，讀不出來的行不算。"""
+        if name.endswith(".json"):
+            return load(folder, name)
+        lines = read_text(os.path.join(folder, name)).splitlines() if name.endswith(".jsonl") else []
+        return [json.loads(line) for line in lines if line.endswith("}")]
+
+    def test_every_written_file_and_field_is_in_the_document(self):
+        document = read_text(os.path.join(ROOT, "docs", "checklist-run.md"))
+        known = set(re.findall(r"[a-z][a-z0-9_]*", document))
+        session, home = self.whole_session()
+        written = [name for name in self.files_in(session) if not name.endswith(".png")]
+        self.assertEqual(written, [
+            "audit.jsonl", "audit/.key-1.json", "audit/package-1/package.json", "audit/package-1/readings.json", "checks-validated.json",
+            "checks.jsonl", "config.json", "evidence/games-甲.json", "lists/raw/cases-甲.json", "lists/raw/checklist-電子.json",
+            "lists/raw/index-book.json", "lists/raw/index-template.json", "lists/raw/template-checklist-電子.json", "lists/tabs.json",
+            "lists/test-list.json", "plan-approval-history.jsonl", "plan-approval.json", "plan-changes.jsonl", "plan-screen.json", "plan.json",
+            "session.json", "status.json", "summary-甲.md", "supplements.tsv"])
+        self.assertEqual(self.files_in(home), ["decisions.json", "lists-seen.json", "plan-cache.json"])
+        for folder, names in ((session, written), (home, self.files_in(home))):
+            for name in names:
+                with self.subTest(name):
+                    self.assertEqual(sorted(self.fields(self.content(folder, name)) - known), [])
+
+    def test_an_unknown_field_is_found_at_any_depth(self):
+        self.assertEqual(self.fields({"items": [{"a1": {"遊戲商": {"deep": 1}}}], "f" * 64: {"inner": None}}), {"items", "a1", "deep", "inner"})
+
+
+def repository_bash():
+    """能執行 repo 裡 .sh 的 bash；Windows 用 Git 附的那一個（PATH 上的可能是 WSL 的）。沒有就是 None。"""
+    if os.name != "nt":
+        return shutil.which("bash")
+    programs = subprocess.run(["git", "--exec-path"], capture_output=True, text=True).stdout.strip()  # …/mingw64/libexec/git-core
+    path = os.path.normpath(os.path.join(programs, "..", "..", "..", "bin", "bash.exe"))
+    return path if os.path.isfile(path) else None
+
+
+@unittest.skipUnless(repository_bash(), "這台電腦沒有 bash")
+class SecretScanWordList(unittest.TestCase):
+    """scripts/secret-scan.local-patterns 用記事本存檔時（BOM、CRLF、最後一行沒有換行），每一個詞一樣擋得下來。"""
+
+    LISTS = {
+        "notepad": "\ufeffQX\r\n# 說明\r\n\r\nZed9".encode("utf-8"),
+        "plain": b"QX\n# note\n\nZed9\n",
+    }
+
+    def scan(self, words, text):
+        """一個新的 repo，暫存了一個檔案，掃描的退出碼。"""
+        repo = temp_dir(self)
+        os.makedirs(os.path.join(repo, "scripts"))
+        shutil.copy(os.path.join(ROOT, "scripts", "secret-scan.sh"), os.path.join(repo, "scripts"))
+        write_bytes(os.path.join(repo, "scripts", "secret-scan.local-patterns"), words)
+        write_text(os.path.join(repo, "note.md"), text)
+        for command in (["git", "init", "-q"], ["git", "add", "note.md"]):
+            subprocess.run(command, cwd=repo, check=True, capture_output=True)
+        return subprocess.run([repository_bash(), "scripts/secret-scan.sh"], cwd=repo, capture_output=True).returncode
+
+    def test_every_word_is_found_however_the_list_was_saved(self):
+        for name, words in self.LISTS.items():
+            for text, code in (("前台 QX 的入口\n", 1), ("Zed9 的遊戲\n", 1), ("沒有名稱\n", 0)):
+                with self.subTest(name, text=text):
+                    self.assertEqual(self.scan(words, text), code)
+
+
+class NothingRealInTheRepository(unittest.TestCase):
+    """Every file this feature adds: no spreadsheet or folder id, no real test host, none of the local forbidden words."""
+
+    @staticmethod
+    def files():
+        out = [os.path.join(CK, f) for f in os.listdir(CK) if f.endswith((".py", ".js"))] + [
+            os.path.join(ROOT, "tests", f) for f in os.listdir(os.path.join(ROOT, "tests")) if "checklist" in f and f.endswith(".py")
+        ]
+        return out + [
+            os.path.join(ROOT, *p)
+            for p in (
+                (".env.example",),
+                ("docs", "checklist-run.md"),
+                ("docs", "checklist-run-design.md"),
+                (".claude", "skills", "test-checklist", "SKILL.md"),
+                (".claude", "agents", "checklist-auditor.md"),
+            )
+        ]
+
+    @staticmethod
+    def problems(text):
+        text = text.replace("\\.", ".")  # a pattern such as docs\.google\.com names the same host
+        out = re.findall(r"spreadsheets/d/[A-Za-z0-9_-]{20,}", text) + re.findall(r"folders/[A-Za-z0-9_-]{20,}", text)
+        for host in re.findall(r"https?://([A-Za-z0-9.-]+)", text) + re.findall(
+            r"\b((?:[a-z0-9]+-)*(?:dev|stage|stg|test|uat|qa)\d*(?:-[a-z0-9]+)*\.[a-z0-9.-]+\.[a-z]{2,})\b", text
+        ):
+            if host not in ("docs.google.com", "drive.google.com") and not host.endswith("example.com"):
+                out.append(host)
+        return out
+
+    def test_every_pattern_can_turn_red(self):
+        for bad in (
+            "docs.google.com/spreadsheets/" + "d/" + "A" * 44,
+            "drive.google.com/drive/" + "folders/" + "B" * 33,
+            "https://" + "real-site.net/x",
+            "https://" + "real-site\\.net/x",
+            "stage-" + "abc.realsite.net",
+            "test-" + "abc.realsite.net",
+            "dev2." + "realsite.net",
+        ):
+            with self.subTest(bad[:20]):
+                self.assertTrue(self.problems(bad))
+        self.assertEqual(
+            self.problems(
+                "https://docs.google.com/spreadsheets/d/BOOKTMPL0001/edit dev-demo.example.com config.py SKILL.md tests.test_checklist_config "
+                + r"https://docs\.google\.com/spreadsheets/d/([A-Za-z0-9_-]+)"
+            ),
+            [],
+        )
+
+    def test_no_real_link_or_host(self):
+        for f in self.files():
+            with self.subTest(os.path.basename(f)):
+                self.assertEqual(self.problems(read_text(f)), [])
+
+    @staticmethod
+    def words(path):
+        with open(path, encoding="utf-8-sig") as f:
+            return [w for w in (l.strip() for l in f) if w and not w.startswith("#")]
+
+    def test_word_list_saved_by_notepad_finds_its_words(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        f = os.path.join(d, "words")
+        write_text(f, "# 說明\r\nQX\r\nA\\+ \\(電子\\)", encoding="utf-8-sig")
+        self.assertEqual(
+            [[bool(re.search(w, text, re.I)) for w in self.words(f)] for text in ("前台 QX 與 A+ (電子)", "沒有名稱")], [[True, True], [False, False]]
+        )
+
+    def test_no_local_forbidden_word(self):
+        p = os.path.join(ROOT, "scripts", "secret-scan.local-patterns")
+        if not os.path.exists(p):
+            self.skipTest("scripts/secret-scan.local-patterns 不存在：這台電腦沒有本機禁用字清單")
+        words = self.words(p)
+        for f in self.files():
+            text = read_text(f)
+            with self.subTest(os.path.basename(f)):
+                self.assertEqual([n for n, w in enumerate(words) if re.search(w, text, re.I)], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

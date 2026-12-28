@@ -167,7 +167,7 @@
 | 結果 | 必要內容 |
 |---|---|
 | 任何結果 | 至少一個證據檔 |
-| 無此功能 | `observed.searched`：計畫列出的每一個地方都找過，每處指到一張截圖 |
+| 無此功能 | `observed.searched`：計畫列出的每一個地方都找過，每處寫 `place` 哪裡、`evidence` 第幾張截圖（從 0 起） |
 | 無法測試 | `reason_code`：下表的原因之一 |
 | 目視 | `observed.looked_at` 看了什麼、`observed.seen` 看到什麼；動畫類要三張不同時間的截圖 |
 | 文字比對 | `observed.a` 與 `observed.b`，各有 `where` 在哪裡看到、`text` 讀到的文字；都不能是空的，而且要是兩個不同的地方 |
@@ -233,7 +233,7 @@
 | `plan_sha256`、`snapshot_sha256`、`config_sha256`、`tabs_sha256` | 確認時計畫、清單、設定、分頁的雜湊 |
 | `games_sha256.<遊戲商>` | 確認時大廳遊戲清單檔案的雜湊 |
 | `screen_sha256` | 測試人員看過的那一份 `plan-screen.json` 的雜湊 |
-| `mode`、`book`、`hosts` | 測試種類、表單的編號與名稱、前後台主機名 |
+| `mode`、`book`、`hosts` | 測試種類、表單的編號與名稱、主機名（`front` 前台、`admin` 後台） |
 | `session_dir` | 資料夾位置；搬動或複製就不適用 |
 | `quote`、`approved_at` | 測試人員的原話、時間 |
 
@@ -292,7 +292,7 @@
 
 ## 9. 驗證結果（checks-validated.json）
 
-每次從 `checks.jsonl` 重算；`checks_sha256` 是當時那個檔案的雜湊。
+每次從 `checks.jsonl` 重算；`generated_at` 是重算的時間，`checks_sha256` 是當時那個檔案的雜湊。
 
 | 欄位 | 說明 |
 |---|---|
@@ -326,7 +326,7 @@
 
 `entries[]`：`audit_id` 包裡的編號、`provider`、`target`、`item`（`name`、`text`、`fail_when`、`search_places`）、`question`（`verdict` 判斷結果、`answer` 選答案）、`allowed` 可選的答案、`files` 截圖複本。一包最多 30 筆，混入的空白圖另計。
 
-`audit/.key-<編號>.json` 記著哪些是混入的、真的項目原本的結果；複查代理不能看。
+`audit/.key-<編號>.json` 記著 `planted` 哪些是混入的、`real` 真的項目原本的結果（`expected`）；複查代理不能看。
 
 ### readings.json
 
@@ -417,6 +417,6 @@
 | `other_entrances` | 主要入口以外的入口，寫法同上；不影響完成度 |
 | `sampled` | `main` 計畫的主要遊戲、`substitutes` 換過的替補、`total_games` 大廳的遊戲數 |
 
-`inputs` 是計算時各檔案的雜湊。`status.py --list` 列出每一次測試的資料夾、遊戲商、有沒有確認、完成度；檔案讀不出來的，`error` 說是什麼問題。
+`generated_at` 是計算的時間，`inputs` 是當時各檔案的雜湊。`status.py --list` 列出每一次測試的資料夾、遊戲商、有沒有確認、完成度；檔案讀不出來的，`error` 說是什麼問題。
 
 報告 `summary-<遊戲商>.md` 由 `summary.py` 從上面的檔案產生。
