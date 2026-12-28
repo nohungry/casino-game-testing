@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""plan_render.py — 印出計畫的確認畫面，給測試人員看過再決定要不要開始。
+
+用法：
+  python3 scripts/checklist/plan_render.py --session <測試階段資料夾>
+
+內容全部由檔案產生（plan.json、清單存檔、設定檔），AI 不自己寫，也不刪改。沒有的情況不印。
+計畫有問題時不印畫面，改列出問題（同 plan_validate.py）。
+
+最後一行輸出 {"ok": true}。
+退出碼：0 已印出；1 計畫有問題；2 檔案讀不到。
+"""
+import sys
+
+import build_snapshot
+import common
+import kinds
+import plan_validate
+
+SEVERAL = "各間遊戲商"  # 一項適用好幾間遊戲商時，{遊戲商} 顯示成這幾個字
+
+
+class Texts:
+    """把清單與計畫裡的文字變成給人看的樣子：{遊戲商} 換成這一項適用的遊戲商。"""
+
+    def __init__(self, snapshot, providers):
+        self.snapshot, self.providers = snapshot, providers
+        self.index = build_snapshot.index_items(snapshot)
+        self.several_types = len(snapshot["checklists"]) > 1
+
+    def fill(self, text, item_id):
+        names = [p["name"] for p in self.providers if build_snapshot.applies(self.snapshot, item_id, p)]
+        return common.fill_name(text, names[0] if len(names) == 1 else SEVERAL)
+
+    def label(self, item_id):
+        return self.fill(self.index[item_id]["label"], item_id)
+
+    def label_with_type(self, item_id, label=None):
+        """這次有好幾種類型的全檢表時，前面加上類型，才分得出是哪一份的項目。"""
+        text = self.fill(label or self.index[item_id]["label"], item_id)
+        return f"{item_id.split('/')[0]} {text}" if self.several_types and not item_id.startswith("case/") else text
+
+
+def join(texts):
+    return "、".join(map(str, texts))
+
+
+def provider_lines(provider, new_provider):
+    main, backups, second = (join(plan_validate.names_with_role(provider, role)) for role in plan_validate.ROLES)
+    entrance = next(e["id"] for e in provider["entrances"] if e["main"])
+    if new_provider:
+        games = f"全部 {provider['total_games']} 款：{main}"
+    else:
+        games = main + (f"　替補：{backups}" if backups else "")
+    return [f"{provider['name']}（{provider['type']}）主要入口 {entrance}", f"　遊戲：{games}　第二個會員：{second}（這一版不會測）"]
+
+
+def workbook_lines(tabs):
+    title = f"表單「{tabs['book_title']}」"
+    if tabs["to_create"]:
+        lines = [f"{title}目前缺：{join(tabs['to_create'])}（這一版不寫入表單，缺的清單改讀公版）"]
+    else:
+        lines = [f"{title}需要的分頁都有（這一版不寫入表單）"]
+    if tabs["unmatched_case_tabs"]:
+        lines.append(f"表單裡的測試案例分頁對不上這次的遊戲商，沒有使用：{join(tabs['unmatched_case_tabs'])}")
+    return lines
+
+
+def change_note(diff):
+    if diff["first_use"]:
+        return "第一次使用這份清單，請核對項數"
+    return f"跟上次確認的比：新增 {len(diff['added'])}、刪除 {len(diff['removed'])}、修改 {len(diff['changed'])}"
+
+
+def checklist_lines(snapshot):
+    lines = []
+    for type_name, checklist in snapshot["checklists"].items():
+        source = "讀表單" if checklist["from"] == "book" else "讀公版"
+        note = change_note(snapshot["diff"][f"checklist/{type_name}"])
+        lines.append(f"全檢表 {type_name} {len(checklist['items'])} 項、事前確認 {len(checklist['prechecks'])} 題（{source}）：{note}")
+        difference = snapshot["vs_template"].get(type_name, {})
+        parts = (("表單少了", "only_in_template"), ("表單多了", "only_in_book"), ("說明不同", "changed"))
+        found = [f"{words} {join(difference[key])}" for words, key in parts if difference.get(key)]
+        if found:
+            lines.append("　跟公版不同：" + "；".join(found))
+    return lines
+
+
+def case_source_text(provider, source, template_name):
+    """一間遊戲商的 test case 從哪裡讀、名稱換了幾處。"""
+    if source["from"] == "template_cases":
+        if not template_name:
+            return "讀公版（公版沒有寫遊戲商名稱）"
+        if template_name.lower() == provider.lower():
+            return "讀公版，裡面寫的就是這間遊戲商"
+        return f"讀公版，「{template_name}」換成「{provider}」共 {source['replaced'][template_name]} 處"
+    text = f"讀表單分頁「{source['tab_name']}」"
+    if source["leftover_template_name"]:
+        text += f"，還留著公版的名稱「{template_name}」{source['leftover_template_name']} 處，已當成「{provider}」"
+    elif template_name and not any(source["replaced"].values()):
+        text += f"，裡面沒有「{provider}」也沒有「{template_name}」，請確認不是別間的"
+    return text
+
+
+def case_lines(snapshot, providers, template_name):
+    cases = snapshot["cases"]
+    lines = [f"test case {len(cases['items'])} 項：{change_note(snapshot['diff']['cases'])}"] if cases else []
+    for provider in providers:
+        name = provider["name"]
+        source = cases["sources"].get(name) if cases else None
+        if not source:
+            lines.append(f"　{name}：沒有 test case（表單沒有測試案例分頁，設定檔的 case 公版不含{provider['type']}），只測全檢表")
+            continue
+        lines.append(f"　{name}：{case_source_text(name, source, template_name)}")
+        others = [f"{found['id'].replace('/', ' ')}「{found['text']}」" for found in source["near_misses"]]
+        if others:
+            lines.append(f"　{name}：還有 {len(others)} 處寫法不同、沒有換：{join(others)}")
+    return lines
+
+
+def attention_lines(snapshot, texts):
+    """清單本身要注意的地方：缺欄位、隱藏的列、csv、這次少了哪些項目。"""
+    lines = [f"全檢表「{type_name}」分頁裡沒有這間遊戲商的欄位：{join(checklist['providers_without_column'])}"
+             for type_name, checklist in snapshot["checklists"].items() if checklist["from"] == "book" and checklist["providers_without_column"]]
+    sources = dict(snapshot["checklists"])
+    if snapshot["cases"]:
+        sources.update({f"test case-{name}": source for name, source in snapshot["cases"]["sources"].items()})
+    for name, source in sources.items():
+        if source["hidden_rows"]:
+            lines.append(f"隱藏的列（不算項目）：{name} 第 {join(source['hidden_rows'])} 列")
+        if source["source"] == "csv":
+            lines.append(f"{name}：由 csv 讀入，看不出隱藏的列，也無法核對是不是這個分頁，請核對項數")
+    removed = [texts.label_with_type(item["id"], item["label"]) for diff in snapshot["diff"].values() for item in diff.get("removed", [])]
+    if removed:
+        lines.append(f"這次清單少了：{join(removed)}")
+    return lines
+
+
+def skipped_lines(plan, texts):
+    skipped = [entry for entry in plan["entries"] if not entry["will_test"]]
+    if not skipped:
+        return []
+    lines = [f"不會測 {len(skipped)} 項："]
+    for entry in skipped:
+        quote = f"「{entry['skip_quote']}」" if entry["skip_reason"] == "tester_excluded" else ""
+        lines.append(f"  - {texts.label_with_type(entry['id'])}：{kinds.SKIP_REASONS[entry['skip_reason']]}{quote}")
+    return lines
+
+
+def governs_lines(plan, texts):
+    lines = [f"  - {texts.label_with_type(entry['id'])} → {join(texts.label(item) for item in entry['governs'])}"
+             for entry in plan["entries"] if entry["governs"]]
+    return ["事前確認答「是」時不能填無此功能：", *lines] if lines else []
+
+
+def look_closer_lines(plan, snapshot, texts):
+    """新的、改過的、由 AI 草擬測法的項目：測試人員最需要看的部分。"""
+    changed = {item for diff in snapshot["diff"].values() for key in ("added", "changed") for item in diff.get(key, [])}
+    lines = []
+    for entry in plan["entries"]:
+        wanted = entry["id"] in changed or entry["method"]["source"] == "supplement"
+        if entry["will_test"] and entry["kind"] != "precheck" and wanted:
+            method, fail_when = (texts.fill(text, entry["id"]) for text in (entry["method"]["text"], entry["fail_when"]))
+            lines.append(f"  - {texts.label_with_type(entry['id'])}：{method}；未通過：{fail_when}")
+    return ["新項目與補測（請特別看）：", *lines] if lines else []
+
+
+def render(session):
+    """確認畫面的全部文字。計畫要先通過 plan_validate。"""
+    plan, config, mode = (common.read_session(session, name) for name in ("plan.json", "config.json", "session.json"))
+    snapshot, tabs = (common.read_session(session, "lists", name) for name in ("test-list.json", "tabs.json"))
+    texts = Texts(snapshot, tabs["providers"])
+    new_provider = mode["mode"] == "new_provider"
+    site = config["site"]
+    lines = [
+        "按清單測試計畫　" + ("新遊戲商" if new_provider else "回歸測試"),
+        f"站點：{site['label']}　前台 {site['front_host']}　後台 {site['admin_host']}　平台：電腦版",
+        *(line for provider in plan["providers"] for line in provider_lines(provider, new_provider)),
+        *workbook_lines(tabs),
+        *checklist_lines(snapshot),
+        *case_lines(snapshot, tabs["providers"], (config["template_cases"] or {}).get("name")),
+        *attention_lines(snapshot, texts),
+        *skipped_lines(plan, texts),
+        *governs_lines(plan, texts),
+        *look_closer_lines(plan, snapshot, texts),
+    ]
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    common.setup_io()
+    ap = common.ArgParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--session", required=True, help="session_init.py 建立的資料夾")
+    a = ap.parse_args(argv)
+    try:
+        problems = plan_validate.validate(a.session)
+        text = None if problems else render(a.session)
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return common.fail([f"--session：讀不到 {a.session} 裡的計畫或清單存檔（{type(e).__name__}）"])
+    if problems:
+        return common.fail(plan_validate.describe(problems), common.EXIT_FAIL)
+    print(text)
+    common.emit({"ok": True})
+    return common.EXIT_OK
+
+
+if __name__ == "__main__":
+    sys.exit(main())

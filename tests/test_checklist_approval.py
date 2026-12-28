@@ -1,0 +1,229 @@
+# -*- coding: utf-8 -*-
+"""plan_render.py 與 plan_approve.py：確認畫面列出什麼、確認後改了東西會不會被發現。
+
+資料全部是編造的；程式一律用命令列執行，只有純函式直接呼叫。
+"""
+
+import os, sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from checklist_samples import *  # noqa: E402,F403
+
+
+class Screen(unittest.TestCase):
+    def screen(self, session_kw=None, change=None, **over):
+        s, _ = std_session(self, **(session_kw or {}))
+        if change:
+            rewrite(s, change, "lists", "test-list.json")
+        mk_plan(s, **over)
+        r = run("plan_render.py", "--session", s)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("{遊戲商}", r.stdout)
+        return r.stdout
+
+    def has(self, text, *needles):
+        for n in needles:
+            with self.subTest(n):
+                self.assertIn(n, text)
+
+    def test_what_matters_is_listed(self):
+        out = self.screen()
+        self.has(
+            out,
+            "按清單測試計畫　回歸測試",
+            "站點：示範站　前台 dev-demo.example.com　後台 dev-demo-admin.example.com",
+            "甲（電子）主要入口 9001/1",
+            "遊戲：G1、G2、G3、G4、G5　替補：G6、G7　第二個會員：G8（這一版不會測）",
+            "目前缺：全檢表：電子、測試案例：甲、投注紀錄（這一版不寫入表單",
+            "全檢表 電子 5 項、事前確認 1 題（讀公版）：第一次使用這份清單，請核對項數",
+            "test case 3 項：第一次使用這份清單",
+            "甲：讀公版，「樣板商」換成「甲」共 3 處",
+            "不會測 2 項：",
+            "金額顯示：能力未開啟",
+            "廠商名稱：比對前台顯示的甲名稱與後台的遊戲商名稱；未通過：",
+        )
+        for n in ("跟公版不同", "沒有使用", "隱藏的列", "寫法不同", "由 csv 讀入", "沒有這間遊戲商的欄位", "這次清單少了", "不能填無此功能"):
+            self.assertNotIn(n, out)
+
+    def test_workbook_with_its_own_tabs(self):
+        own = dict(
+            book=({"name": "電子", "gid": "11"}, {"name": "測試案例", "gid": "15"}, {"name": "測試案例-丙", "gid": "16"}),
+            columns=["乙"],
+            nums=list(range(1, 9)) + list(range(11, 20)),
+            template_items=ITEMS + [("公版新增", "說明")],
+        )
+        self.has(
+            self.screen(own),
+            "目前缺：Buglist、投注紀錄",
+            "沒有使用：測試案例-丙",
+            "（讀表單）",
+            "跟公版不同：表單少了 公版新增",
+            "全檢表「電子」分頁裡沒有這間遊戲商的欄位：甲",
+            "隱藏的列（不算項目）：電子 第 9、10 列",
+            "甲：讀表單分頁「測試案例」，還留著公版的名稱「樣板商」3 處，已當成「甲」",
+        )
+        other = {**own, "case_rows": cases_rows([("入口", "", "", "看 丁 的入口", "有 樣板 商 入口")])}
+        self.has(self.screen(other), "裡面沒有「甲」也沒有「樣板商」，請確認不是別間的", "還有 1 處寫法不同、沒有換：case 1「")
+
+    def test_template_name_variants(self):
+        self.has(self.screen(dict(provider="樣板商")), "樣板商：讀公版，裡面寫的就是這間遊戲商")
+        self.has(
+            self.screen(dict(env_text=GOOD_ENV.replace("TEMPLATE_CASES_NAME=樣板商", "TEMPLATE_CASES_NAME=none"))),
+            "甲：讀公版（公版沒有寫遊戲商名稱）",
+        )
+
+    def test_csv_source_is_said(self):
+        self.has(self.screen(change=lambda t: t["checklists"]["電子"].update(source="csv", hidden_known=False)), "電子：由 csv 讀入，看不出隱藏的列")
+
+    def test_exclusions_show_the_quote_and_prechecks_show_what_they_govern(self):
+        def both(es):
+            return edit("是否有大廳#1", governs=["電子/測試內容/遊戲入口圖#1"])(
+                edit("遊戲動畫#1", will_test=False, skip_reason="tester_excluded", skip_quote="動畫這次不用")(es)
+            )
+
+        self.has(self.screen(entries=both), "遊戲動畫：測試人員指定不測「動畫這次不用」", "是否有大廳 → 遊戲入口圖")
+
+    def test_names_follow_the_provider_of_each_entry(self):
+        self.has(
+            self.screen(dict(providers=[("甲", "電子"), ("乙", "捕魚")])),
+            "比對前台顯示的甲名稱",
+            "比對前台顯示的乙名稱",
+            "乙：沒有 test case",
+            "  - 電子 金額顯示：能力未開啟",
+            "  - 捕魚 金額顯示：能力未開啟",
+        )
+        self.has(self.screen(dict(providers=[("甲", "電子"), ("乙", "電子")])), "比對前台顯示的各間遊戲商名稱")
+
+    def test_changes_since_the_last_confirmed_lists(self):
+        s, home = std_session(self)
+        mk_plan(s)
+        approve(self, s, home)
+        self.has(
+            self.screen(dict(home=home, items=ITEMS[:4] + [("遊戲動畫", "動畫順暢"), ("新項目", "新的說明")])),
+            "全檢表 電子 6 項、事前確認 1 題（讀公版）：跟上次確認的比：新增 1、刪除 0、修改 1",
+            "test case 3 項：跟上次確認的比：新增 0、刪除 0、修改 0",
+            "  - 新項目：",
+        )
+        self.has(self.screen(dict(home=home, items=ITEMS[:4])), "這次清單少了：遊戲動畫")
+        gone = {"first_use": False, "added": [], "changed": [], "removed": [{"id": "case/4", "label": "case 4 看{遊戲商}的客服"}]}
+        self.has(self.screen(change=lambda t: t["diff"].update(cases=gone)), "這次清單少了：case 4 看甲的客服")
+
+    def test_new_provider_lists_every_game(self):
+        allg = lambda ps: [{**ps[0], "games": [{"name": f"G{i}", "role": "main"} for i in range(1, 9)] + [{"name": "G8", "role": "second_member"}]}]
+        self.has(
+            self.screen(dict(mode="new_provider"), providers=allg),
+            "按清單測試計畫　新遊戲商",
+            "遊戲：全部 8 款：G1、G2、G3、G4、G5、G6、G7、G8　第二個會員：G8",
+        )
+
+    def test_refused_for_an_invalid_plan(self):
+        s, _ = std_session(self)
+        mk_plan(s, platform="MOBILE")
+        r = run("plan_render.py", "--session", s)
+        self.assertEqual(r.returncode, 1)
+        self.assertNotIn("按清單測試計畫", r.stdout)
+
+
+class Approval(unittest.TestCase):
+    H = ("--front-host", "dev-demo.example.com", "--admin-host", "dev-demo-admin.example.com")
+
+    def ok(self):
+        s, home = std_session(self)
+        mk_plan(s)
+        approve(self, s, home)
+        return s, home
+
+    def cli(self, verb, s, *args, home=None):
+        return run("plan_approve.py", verb, "--session", s, *args, env={"CHECKLIST_HOME": home} if home else None)
+
+    def test_check_passes_after_approval(self):
+        s, _ = self.ok()
+        self.assertEqual(self.cli("check", s, *self.H).returncode, 0)
+        rec = load(s, "plan-approval.json")
+        self.assertEqual((rec["quote"], rec["book"]), ("可以", {"id": "BOOKPROV0001", "title": "表單"}))
+
+    def test_approval_remembers_the_lists(self):
+        _, home = self.ok()
+        self.assertIs(snap(std_session(self, home=home)[0])["diff"]["cases"]["first_use"], False)
+
+    def test_supplements_file(self):
+        s, home = std_session(self)
+        mk_plan(s, entries=edit("遊戲動畫#1", expect="=看\t動畫"))
+        approve(self, s, home)
+        lines = read_text(os.path.join(s, "supplements.tsv")).splitlines()
+        self.assertEqual([l.split("\t")[1] for l in lines], ["全檢表項目", "廠商名稱", "遊戲入口圖", "遊戲動畫"])
+        self.assertIn("比對前台顯示的甲名稱", lines[1])
+        self.assertEqual(lines[3].split("\t")[3], "'=看 動畫")
+
+    def test_red_samples_for_approve_write_nothing(self):
+        for name, args, over in (
+            ("host_of_another_site", ("--front-host", "dev-other.example.com", "--admin-host", "dev-demo-admin.example.com", "--quote", "可以"), {}),
+            ("empty_quote", (*self.H, "--quote", ""), {}),
+            ("invalid_plan", (*self.H, "--quote", "可以"), {"platform": "MOBILE"}),
+        ):
+            with self.subTest(name):
+                s, home = std_session(self)
+                mk_plan(s, **over)
+                self.assertEqual(self.cli("approve", s, *args, home=home).returncode, 2)
+                self.assertFalse(os.path.exists(os.path.join(s, "plan-approval.json")))
+                self.assertFalse(os.path.exists(os.path.join(home, "lists-seen.json")))
+
+    def test_env_changed_or_gone_before_and_after_the_approval(self):
+        s, home = std_session(self)
+        mk_plan(s)
+        p = load(s, "session.json")["env_path"]
+        text = read_text(p)
+        write_text(p, text.replace("member01", "member99"))
+        self.assertEqual(self.cli("approve", s, *self.H, "--quote", "可以", home=home).returncode, 2)
+        self.assertFalse(os.path.exists(os.path.join(s, "plan-approval.json")))
+        s, _ = self.ok()
+        os.remove(load(s, "session.json")["env_path"])
+        self.assertEqual(last_json(self.cli("check", s, *self.H))["problems"], ["env_changed"])
+
+    def test_second_approval_needs_replace_and_keeps_the_first(self):
+        s, home = self.ok()
+        args = (*self.H, "--quote", "改好了，可以")
+        self.assertEqual(self.cli("approve", s, *args, home=home).returncode, 2)
+        self.assertEqual(self.cli("approve", s, *args, "--replace", home=home).returncode, 0)
+        self.assertEqual(jsonl(s, "plan-approval-history.jsonl")[0]["quote"], "可以")
+
+    def test_red_samples_for_check(self):
+        def moved(s):
+            d = s + "-copy"
+            shutil.copytree(s, d)
+            self.addCleanup(shutil.rmtree, d, True)
+            return d
+
+        def env(s):
+            p = load(s, "session.json")["env_path"]
+            t = read_text(p)
+            write_text(p, t.replace("member01", "member99"))
+
+        CHANGES = [
+            ("plan_changed", lambda s: rewrite(s, lambda p: p["entries"][0].update(expect="改了"), "plan.json")),
+            ("config_changed", lambda s: rewrite(s, lambda c: c.update(test_accounts=["someone"]), "config.json")),
+            ("snapshot_changed", lambda s: rewrite(s, lambda t: t["cases"]["items"][0].update(expected="改了"), "lists", "test-list.json")),
+            ("tabs_changed", lambda s: rewrite(s, lambda t: t.update(to_create=[]), "lists", "tabs.json")),
+            ("mode_changed", lambda s: rewrite(s, lambda x: x.update(mode="new_provider"), "session.json")),
+            ("book_changed", lambda s: rewrite(s, lambda x: x.update(book={"id": "BOOKOTHER001"}), "session.json")),
+            ("env_changed", env),
+            ("moved", moved),
+        ]
+        for code, change in CHANGES:
+            with self.subTest(code):
+                s, _ = self.ok()
+                s2 = change(s) or s
+                r = self.cli("check", s2, *self.H)
+                self.assertEqual((r.returncode, last_json(r)["problems"]), (1, [code]))
+        s, _ = self.ok()
+        self.assertEqual(
+            last_json(self.cli("check", s, "--front-host", "dev-other.example.com", "--admin-host", "dev-demo-admin.example.com"))["problems"],
+            ["host_changed"],
+        )
+        s, _ = std_session(self)
+        mk_plan(s)
+        self.assertEqual(last_json(self.cli("check", s))["problems"], ["not_approved"])
+
+
+if __name__ == "__main__":
+    unittest.main()
