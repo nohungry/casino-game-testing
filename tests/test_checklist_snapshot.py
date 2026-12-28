@@ -113,10 +113,11 @@ class Checklist(unittest.TestCase):
             with self.subTest(name):
                 self.refused(*self.build(rows))
 
-    def problems(self, rows):
+    def problems(self, rows, source="browser", hidden_rows=()):
         import build_snapshot
 
-        parsed, problems = build_snapshot.parse_checklist({"rows": rows, "nums": list(range(1, len(rows) + 1)), "hidden_rows": []}, "真人")
+        capture = {"rows": rows, "nums": list(range(1, len(rows) + 1)), "hidden_rows": list(hidden_rows), "source": source}
+        parsed, problems = build_snapshot.parse_checklist(capture, "真人")
         self.assertIs(parsed, None)
         return problems
 
@@ -127,9 +128,66 @@ class Checklist(unittest.TestCase):
         self.assertEqual(self.problems(only_results), ["第 10 列：項目名稱空白"])
         self.assertEqual(self.problems(same_label), ["統計區有 2 個「通過」"])
 
+    def test_names_merged_over_two_rows_in_a_csv_are_explained(self):
+        """名稱合併成兩列、各有一個說明：csv 的第二列沒有名稱。"""
+        note = "；csv 裡合併的儲存格只有第一格有字，是合併的就取消合併，每一格都填上"
+        rows, second = checklist_rows(ITEMS), ["", "第二種說明", "", ""]
+        for name, at, words in (("in_the_middle", 9, "第 10 列：項目名稱空白"),
+                                ("above_the_statistics", 12, "第 13 列：A 欄空白，B 欄的「第二種說明」也不是統計區的標籤；是測試項目就在 A 欄補上名稱，不是就刪掉這一列")):
+            for source, more in (("browser", ""), ("csv", note)):
+                with self.subTest(name, source=source):
+                    self.assertEqual(self.problems([*rows[:at], second, *rows[at:]], source=source), [words + more])
+
+    def test_header_labels_merged_with_the_first_column_are_read_from_a_csv(self):
+        rows = checklist_rows(ITEMS)
+        merged = [[label, "", *cells] for _, label, *cells in rows[:4]] + rows[4:]
+        plain = snap(self.build(rows)[0])["checklists"]["真人"]
+        found = snap(self.build(merged)[0])["checklists"]["真人"]
+        self.assertEqual((found["header_rows"], found["columns"]), (plain["header_rows"], plain["columns"]))
+        label = rows[1][1]
+        for name, row in (("missing", None), ("something_else_in_the_second_column", [label, "別的字", *rows[1][2:]])):
+            with self.subTest(name):
+                self.assertIn(f"「事前確認」上面的 B 欄找不到「{label}」", self.problems([rows[0], *([row] if row else []), *rows[2:]]))
+
+    def test_text_beside_the_statistics_is_named(self):
+        """統計區左邊有一格合併的「統計」：不能說缺少看得到的標籤，也不能多出一個項目。"""
+        rows = checklist_rows(ITEMS)
+        words = "有字，但同一列的 B 欄是統計區的標籤；統計區的 A 欄要空白，是合併的就先取消合併再清空"
+        merged, more = "A13、A14、A15、A16、A17", [*rows, ["", "完成率", "", ""]]
+        for name, given, filled, cells in (("merged_down", rows, range(12, 17), merged), ("only_the_first_cell", rows, (12,), "A13"), ("over_one_more_label", more, range(12, 18), merged)):
+            with self.subTest(name):
+                self.assertEqual(self.problems([["統計", *row[1:]] if n in filled else row for n, row in enumerate(given)]), [f"{cells} {words}"])
+        both = [list(row) for row in rows]
+        for row in both[12:]:
+            row[0] = row[1]  # A、B 欄合併，瀏覽器讀的兩格都有字
+        self.assertEqual(len(snap(self.build(both)[0])["checklists"]["真人"]["items"]), 5)
+
+    def test_other_text_in_the_statistics_does_not_become_an_item(self):
+        """統計區的標題，或 A、B 欄合併的不認得的標籤，讀起來跟測試項目一樣。"""
+        rows = checklist_rows(ITEMS)
+        both = [[row[1], *row[1:]] for row in rows[12:]]
+        words = "第 13 列的「已測試」是統計區的標籤，下面第 {} 列的「未測試」不是；統計區要在最後，中間不能有別的內容：是測試項目就移到統計區上面，不是就刪掉那一列"
+        for name, given, want in (
+            ("another_label", [*rows[:12], both[0], ["未測試", "未測試", "", ""], *both[1:]], words.format(14)),
+            ("after_a_blank_row", [*rows[:12], both[0], [""] * 4, ["未測試", "未測試", "", ""], *both[1:]], words.format(15)),
+            ("a_title", [*rows[:12], ["統計", "", "", ""], *rows[12:]], "第 13 列：只有「統計」，會被當成測試項目；是統計區的標題就刪掉這一列，是測試項目就在 B 欄寫說明"),
+            ("a_title_over_the_whole_table", [*rows[:12], ["統計"] * 4, [""] * 4, *rows[12:]], "第 13 列：只有「統計」，會被當成測試項目；是統計區的標題就刪掉這一列，是測試項目就在 B 欄寫說明"),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.problems(given), [want])
+        for name, item in (("an_item_with_merged_cells", ["共用錢包", "共用錢包", "", ""]), ("an_item_about_statistics", ["統計", "看後台的統計報表", "", ""])):
+            with self.subTest(name):
+                self.assertEqual(snap(self.build([*rows[:12], item, *both])[0])["checklists"]["真人"]["items"][-1]["name"], item[0])
+
+    def test_hidden_rows_are_named_when_a_label_is_missing(self):
+        rows = checklist_rows(ITEMS)
+        for name, hidden, words in (("header", 2, "「事前確認」上面的 B 欄找不到「測試時間」（隱藏的列：第 2 列）"), ("statistics", 15, "最後的統計區缺少「未通過」（隱藏的列：第 15 列）")):
+            with self.subTest(name):
+                self.assertEqual(self.problems([row for n, row in enumerate(rows, 1) if n != hidden], hidden_rows=[hidden]), [words])
+
     def test_item_put_above_the_first_section_is_named(self):
         """在「事前確認」上面插入一列，是新增題目時最容易放錯的位置。"""
-        lost = "在「事前確認」上面，不屬於任何區段；是項目就移到區段標題下面"
+        lost = "在「事前確認」上面，不屬於任何區段；是項目就移到區段標題下面，是表頭就把文字放在 B 欄、A 欄空白"
         base = checklist_rows(ITEMS)
         for name, at, row, where in (
             ("just_above_the_title", 4, ["是否有新大廳", "說明", "", ""], 5),
@@ -520,9 +578,17 @@ class Cases(unittest.TestCase):
                 found = self.ok(rows)
                 self.assertEqual(found["items"], plain)
                 self.assertEqual([(title["row"], title["cases"]) for title in found["sources"]["甲"]["group_titles"]], [(row, [])])
-        two = self.ok([base[0], *[["", "維護中", *rest]] * 2, *base[1:]])  # 標題自己合併成兩列
-        self.assertEqual([title["cases"] for title in two["sources"]["甲"]["group_titles"]], [[1, 2, 3], []])
-        self.assertEqual(two["items"][0]["path"][0], "維護中")
+        self.assertEqual(self.ok([*base[:2], [""] * 8, *base[2:]])["sources"]["甲"]["group_titles"], [])  # 整列空白的不用列出來
+        for name, row, title in (("main_and_sub", ["", "遊戲入口", "遊戲列表", *rest[1:]], "遊戲入口／遊戲列表"), ("only_the_sub", ["", "", "遊戲列表", *rest[1:]], "遊戲列表"),
+                                 ("all_three", ["", "遊戲入口", "遊戲列表", "圖與名稱", *rest[2:]], "遊戲入口／遊戲列表／圖與名稱")):
+            with self.subTest(name):
+                found = self.ok([*base[:3], row, row, base[3]])
+                self.assertEqual((found["items"], found["sources"]["甲"]["group_titles"]), (plain, [{"row": n, "title": title, "cases": []} for n in (4, 5)]))
+        for name, row in (("one_cell", ["", "維護中", *rest]), ("the_whole_width", ["維護中"] * 8), ("from_the_second_column", ["", *["維護中"] * 7])):
+            with self.subTest(name):  # 標題自己合併成兩列
+                two = self.ok([base[0], row, row, *base[1:]])
+                self.assertEqual([title["cases"] for title in two["sources"]["甲"]["group_titles"]], [[1, 2, 3], []])
+                self.assertEqual((two["items"][0]["path"][0], len(two["items"])), ("維護中", 3))
         s, raw = self.csv_session([*base[:3], extra, base[3]])  # csv 合併的只有第一格有字，所以這是真的標題
         self.assertEqual(snap(s)["cases"]["items"][2]["path"], ["遊戲入口", *plain[2]["path"]])
 
@@ -587,7 +653,7 @@ class Cases(unittest.TestCase):
     def test_text_in_any_column_without_a_number_is_named(self):
         """只有次項目、備註或結果有字的列，不能當成沒有這一列。"""
         base = cases_rows(CASES)  # 4 列
-        words = "是一項 case 就補上項次；是標題就只留標題，其他格清空"
+        words = "是一項 case 就補上項次；是標題就只留標題，其他格清空；在表單上是空白列的話，是合併的儲存格蓋到，刪掉這一列"
         for name, row, where in (
             ("only_the_second_group", ["", "", "緊急維護", "", "", "", "", ""], "「次項目」"),
             ("two_groups", ["", "維護", "緊急維護", "", "", "", "", ""], "「主測試項目」「次項目」"),
@@ -599,6 +665,10 @@ class Cases(unittest.TestCase):
                 self.assertEqual(self.problems([*base, row]), [f"第 5 列：項次空白，但{where}有字；{words}"])
         cleared = [*base[:3], ["", "", "", "", "", "", "PASS", "只剩結果"]]  # 最後一項的文字被清掉，項次仍然連續
         self.assertEqual(self.problems(cleared), [f"第 4 列：項次空白，但「示範站」「備註」有字；{words}"])
+        self.assertEqual(self.problems([*base, base[3]]), ["第 5 列：項次是 3，應該是 4"])  # 同一列貼了兩次
+        passed = [base[0], *[[*row[:6], "PASS", ""] for row in base[1:3]], ["", "", "", "", "", "", "PASS", ""]]  # 上一列的結果也是 PASS
+        self.assertEqual(self.problems(passed), [f"第 4 列：項次空白，但「示範站」有字；{words}"])
+        self.assertEqual(self.problems([*base, ["", "維護", "緊急維護", *[""] * 5]], "csv"), [f"第 5 列：項次空白，但「主測試項目」「次項目」有字；{words.split('；在表單上')[0]}"])
 
     def test_columns_left_of_the_expected_result_must_be_known(self):
         """改了名的欄位不能被當成某個站的結果欄，裡面的字會不見。"""
@@ -706,8 +776,54 @@ class Diff(unittest.TestCase):
         remember(home, s1)
         changed = [CASES[0], CASES[1][:4] + ("圖片正常沒有破圖",), self.MORE]
         d = snap(case_session(self, cases_rows(changed), provider="乙", home=home)[0])["diff"]  # another provider, same lists
-        self.assertEqual(d["cases"], {"first_use": False, "added": [], "removed": [], "changed": ["case/2", "case/3"]})
-        self.assertEqual(d["checklist/電子"], {"first_use": False, "added": [], "removed": [], "changed": []})
+        self.assertEqual(d["cases"], {"first_use": False, "added": ["case/3"], "removed": [{"id": "case/3", "label": self.label(3, CASES[2])}],
+                                      "changed": {"case/2": self.label(2, CASES[1])}, "renumbered": []})
+        self.assertEqual(d["checklist/電子"], {"first_use": False, "added": [], "removed": [], "changed": {}, "renumbered": []})
+
+    @staticmethod
+    def label(number, case):
+        """一項 case 存進清單時的名稱。"""
+        path = "／".join(text for text in case[:3] if text)
+        return f"case {number} {path}：{case[3]}".replace("樣板商", "{遊戲商}")
+
+    def test_cases_are_compared_by_their_content_not_by_their_number(self):
+        """中間刪掉或多加一項，後面的項次都會跟著改：要說出是哪一項，其他的只是項次不同。"""
+        a, b, c = CASES
+        d, new_b = self.MORE, (*b[:3], "看樣板商底下每款遊戲的圖片", b[4])
+        gone = lambda number, case: {"id": f"case/{number}", "label": self.label(number, case)}
+        for name, before, now, want in (
+            ("deleted_in_the_middle", (a, b, c, d), (a, c, d), dict(removed=[gone(2, b)], renumbered=["case/2", "case/3"])),
+            ("added_in_the_middle", (a, b, c), (a, d, b, c), dict(added=["case/2"], renumbered=["case/3", "case/4"])),
+            ("two_changed_places", (a, b, c), (b, a, c), dict(renumbered=["case/1", "case/2"])),
+            ("deleted_and_the_next_one_rewritten", (a, b, c, d), (new_b, c, d), dict(removed=[gone(1, a)], changed={"case/1": self.label(2, b)}, renumbered=["case/2", "case/3"])),
+            ("one_of_two_with_the_same_text", (a, b, b), (a, b), dict(removed=[gone(3, b)])),
+            ("only_the_expected_result", (a, b, c), (a, (*b[:4], "圖片正常沒有破圖"), c), dict(changed={"case/2": self.label(2, b)})),
+            ("two_with_the_same_text_both_changed", (b, b), ((*b[:4], "沒有破圖"),) * 2, dict(changed={"case/1": self.label(1, b), "case/2": self.label(2, b)})),
+            ("two_that_look_like_the_same_old_one", (a, b), (a, (*b[:4], "沒有破圖"), new_b), dict(added=["case/3"], changed={"case/2": self.label(2, b)})),
+        ):
+            with self.subTest(name):
+                s, home, _ = case_session(self, cases_rows(before))
+                remember(home, s)
+                found = snap(case_session(self, cases_rows(now), home=home)[0])["diff"]["cases"]
+                self.assertEqual(found, {"first_use": False, "added": [], "removed": [], "changed": {}, "renumbered": [], **want})
+
+    def test_half_of_the_text_must_be_the_same(self):
+        import build_snapshot
+
+        case = lambda sha256, text: {"case/1": {"hash": sha256, "label": f"case 1 {text}"}}
+        for before, now, want in (("甲乙", "甲丙", {"case/1": "case/1"}), ("甲乙丙", "甲丁戊", {})):
+            with self.subTest(now):
+                self.assertEqual(build_snapshot._same_cases(case("a", before), case("b", now)), want)
+
+    def test_checklist_items_are_compared_by_their_name(self):
+        """全檢表照名稱對：改名就是少一項、多一項，文字再像也一樣；只改說明的才算修改。"""
+        s1, home = std_session(self)
+        remember(home, s1)
+        renamed, described = ("遊戲動畫效果", ITEMS[4][1]), (ITEMS[0][0], "說明改了")
+        diff = snap(std_session(self, home=home, items=[described, *ITEMS[1:4], renamed])[0])["diff"]["checklist/電子"]
+        prefix = "電子/測試內容/"
+        self.assertEqual((diff["added"], [item["id"] for item in diff["removed"]], list(diff["changed"]), diff["renumbered"]),
+                         ([prefix + "遊戲動畫效果#1"], [prefix + "遊戲動畫#1"], [prefix + "廠商入口圖#1"], []))
 
     def test_only_confirmed_lists_are_remembered(self):
         s1, home, _ = case_session(self)

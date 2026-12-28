@@ -19,6 +19,7 @@
 """
 import collections
 import os
+import re
 import sys
 
 import build_snapshot
@@ -30,6 +31,7 @@ SCOPES = {"game": "每款遊戲", "entrance": "每個入口", "provider": "整�
 ROLES = ("main", "backup", "second_member")
 SOURCES = ("case", "supplement")
 REGRESSION_GAMES = 5  # 回歸測試每間遊戲商測幾款
+OTHER_CASE = re.compile(r"(?:(?<![a-z])case|案例|項次) ?[/#]? ?\d|^[同如]上", re.I)  # 測法裡指到別的 case 的寫法
 
 TEXTS = {
     "bad_shape": "缺少欄位，或欄位的型態不對",
@@ -62,6 +64,7 @@ TEXTS = {
     "governs_unknown": "governs 只能由事前確認使用，而且要是同一個類型的測試項目",
     "provider_name_in_text": "文字裡不要直接寫遊戲商名稱，改寫 {遊戲商}",
     "provider_name_alike": "文字裡有很像遊戲商名稱的字；是名稱就改寫 {遊戲商}，不是就換個說法",
+    "other_case_in_text": "文字裡不要寫 case 的編號或「同上」：表單增刪以後會變，記住的測法就指到別的 case；直接寫出做法",
     "skip_not_used": "這一項會測，不測的原因與原話（skip_reason、skip_quote）要是 null",
     "skip_reason_bad": "不會測的原因不在規定的幾種之內",
     "skip_quote_missing": "測試人員指定不測的，要附原話",
@@ -275,12 +278,14 @@ class EntryChecks:
         return self.section(item_id) == "item" and self.index[item_id]["type"] == self.index[precheck_id]["type"]
 
     def texts(self, entry):
-        """AI 寫的文字不能直接寫遊戲商名稱，也不能有很像名稱的字。看的是整理過空白的文字，跟印出來的一樣。"""
-        texts = (entry["method"]["text"], entry["expect"], entry["fail_when"], *entry["search_places"])
-        replaced = [build_snapshot.canonicalise(common.norm(text), self.names) for text in texts]
+        """AI 寫的文字不能直接寫遊戲商名稱，也不能有很像名稱的字，或指到別的 case。看的是整理過空白的文字，跟印出來的一樣。"""
+        texts = [common.norm(text) for text in (entry["method"]["text"], entry["expect"], entry["fail_when"], *entry["search_places"])]
+        replaced = [build_snapshot.canonicalise(text, self.names) for text in texts]
         codes = ["provider_name_in_text"] if any(sum(times.values()) for _, times in replaced) else []
         if any(build_snapshot.near_misses(text, name) for text, _ in replaced for name in self.names if name):
             codes.append("provider_name_alike")
+        if any(OTHER_CASE.search(text) for text in texts):
+            codes.append("other_case_in_text")
         return codes
 
     @staticmethod

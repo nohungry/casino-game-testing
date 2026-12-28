@@ -130,6 +130,7 @@ AI 可以做什麼，以 `CLAUDE.md`「按清單測試的額外授權」為準�
 
 - **種類與範圍**照 `docs/checklist-run.md` 第 3、4 節。兩處名稱要一致的用 `text_match`；看圖、動畫、語系用 `visual`；事前確認用 `precheck`、範圍 `provider`。
 - **遊戲商名稱**：測法、預期、未通過的情況、要找的地方，一律寫 `{遊戲商}`，不寫真的名稱。
+- **每一項的文字單獨看就懂**：測法會記住、下次照用，case 的編號與順序卻會變。不寫「照 case 3 進入遊戲」或「同上」，直接寫出怎麼做。
 - **case 涵蓋全檢表項目**：case 的測試內容與預期結果有寫到那個項目的重點，才放進 `derive_from`，`own_test` 寫 `false`、`method.source` 寫 `case`。沒有對應的 case，或只碰到一部分，`own_test` 寫 `true`，自己寫測法，`method.source` 寫 `supplement`。
 - **case 的範圍**：看遊戲商入口的 case 是 `entrance`。其他的 case 沒有寫只看一次，就是 `game`，每款遊戲都測。
 - **未通過的情況**要具體，看截圖就能判斷，例如「圖片破圖、空白，或顯示別間遊戲商的圖」。
@@ -169,7 +170,7 @@ AI 可以做什麼，以 `CLAUDE.md`「按清單測試的額外授權」為準�
 
 `python3 scripts/checklist/plan_approve.py check --session '<S>' --front-host '<主機名>' --admin-host '<主機名>'`。被擋下就停止，照它說的處理。
 
-接著執行 `python3 scripts/checklist/summary.py --session '<S>'`，從 `<S>/status.json` 看還有哪些沒測；每一項的 `unfinished` 是還沒有結果的遊戲或入口，未通過的項目也要把其他遊戲測完。中斷後接著跑也是從這裡看，不要用「有沒有紀錄」判斷。
+接著執行 `python3 scripts/checklist/summary.py --session '<S>'`，從 `<S>/status.json` 看還有哪些沒測：每一項的 `to_test` 是還要測的遊戲或入口（`-` 是整間測一次的），未通過的項目也要把其他遊戲測完。測過、還在等複查或等測試人員決定的不在裡面，不要再測。中斷後接著跑也是從這裡看，不要用「有沒有紀錄」判斷。
 
 ### 2. 順序
 
@@ -235,6 +236,8 @@ AI 可以做什麼，以 `CLAUDE.md`「按清單測試的額外授權」為準�
 
    - 裁決整項時不寫 `--game`；只裁決一款遊戲寫 `--game '<遊戲>'`，一個入口寫 `--entrance '<入口>'`。
    - 事前確認用 `--answer '<答案>'`，不用 `--verdict`。
+   - 一次有好幾個裁決時，先寫 case 的，再寫全檢表項目的；反過來寫，那一項會再問一次。
+   - 裁決整項無此功能或無法測試時，判定它的 case 有未通過的，這一項還是未通過。測試人員說那個 case 也不算的話，先裁決那個 case，再裁決這一項。
    - 測試人員確認這間遊戲商整個沒有這個功能時，裁決整項並加 `--remember`，下次同站同遊戲商就不用再問。
 4. 再執行一次 `summary.py`，說出最後的完成度。
 

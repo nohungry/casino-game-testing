@@ -162,8 +162,9 @@ class Session:
         return [row for row in checks_validate.validate(self.folder)["rows"] if row["key"][1] == provider]
 
     def append(self, kind, entry, content):
-        """在 checks.jsonl 加一筆結果或裁決，附上編號、時間、這一項現在的內容與判斷方式。"""
-        basis = {"scope": entry["scope"], "basis_sha256": basis_of(self.index[entry["id"]], entry)}
+        """在 checks.jsonl 加一筆結果或裁決，附上編號、時間、這一項現在的名稱、內容與判斷方式。"""
+        item = self.index[entry["id"]]
+        basis = {"label": item["label"], "scope": entry["scope"], "basis_sha256": basis_of(item, entry)}
         common.append_jsonl(self.path(CHECKS), {"type": kind, "seq": self.next_seq, "ts": common.now_ts(), **basis, **content})
         return {"seq": self.next_seq}
 
@@ -294,8 +295,9 @@ def do_ruling(session, a):
 
 
 def about_item(session, a):
-    """不測或要測的紀錄內容。case 只有編號，所以連內容的雜湊一起記：清單改過，這個決定就不適用。"""
-    return {"item_id": a.item, "item_hash": session.index[a.item]["hash"], "provider": a.provider, "quote": a.quote}
+    """不測或要測的紀錄內容。case 只有編號，所以連名稱與內容的雜湊一起記：清單改過，這個決定就不適用。"""
+    item = session.index[a.item]
+    return {"item_id": a.item, "label": item["label"], "item_hash": item["hash"], "provider": a.provider, "quote": a.quote}
 
 
 def do_skip(session, a):
@@ -306,30 +308,38 @@ def do_skip(session, a):
 
 
 def do_unskip(session, a):
-    session.tested_entry(a.item)  # 計畫裡就不測的，要改計畫、重新確認
     if a.provider is not None:
         session.provider_for(a.item, a.provider)
     names = session.providers if a.provider is None else [a.provider]
-    require(any(session.targets(name).skip_of(a.item) for name in names), f"{a.item} 現在沒有「這次不測」的決定，不用改")
+    if not any(session.targets(name).skip_of(a.item) for name in names):
+        session.tested_entry(a.item)  # 計畫裡就不測的，要改計畫、重新確認
+        raise Refused(f"{a.item} 現在沒有「這次不測」的決定，不用改")
     return session.change("unskip", **about_item(session, a))
 
 
-def times_not_opened(verdicts, ruled):
-    """「開啟遊戲」的一項在一款遊戲打不開幾次；打得開就是 None。verdicts 是算數的結果，照先後；ruled 是測試人員最新的裁決，沒有是 None。
+def times_not_opened(events):
+    """「開啟遊戲」的一項在一款遊戲打不開幾次；最後打得開就是 None。events 依先後是（結果, 是不是測試人員的裁決）。
 
-    測試人員沒有裁決時，打得開以後重新算：未通過三次、又通過一次，不是打不開。
+    打得開以後重新算：未通過三次、又通過一次，不是打不開。測試人員說打不開時，之前的未通過全部算。
     """
-    if ruled == "pass" or (ruled is None and verdicts[-1:] == ["pass"]):
-        return None
-    passed_at = max((i for i, verdict in enumerate(verdicts) if verdict == "pass"), default=-1)
-    return verdicts[0 if ruled else passed_at + 1:].count("fail")
+    times, since_opened, opened = 0, 0, False
+    for verdict, by_tester in events:
+        if verdict == "pass":
+            since_opened, opened = 0, True
+        elif by_tester:
+            since_opened, opened = times, False
+        elif verdict == "fail":
+            times, since_opened, opened = times + 1, since_opened + 1, False
+    return None if opened else since_opened
 
 
 def launch_failures(session, provider, game):
     """「開啟遊戲」的項目在這款遊戲打不開幾次；有好幾個這種項目時取最多的，不加在一起。打得開、或這種項目都指定不測時丟 Refused。
 
     打得開的那一次，截圖後來被改過或不見了也算：不能因為少了截圖，就變成打不開。
+    對整項裁決未通過不算對這款的裁決：說的可能是別款遊戲。
     """
+    this_game = {"game": game, "entrance": None}
     launch = [entry["id"] for entry in session.entries.values() if entry["is_launch"]]
     used = [item_id for item_id in launch if not session.targets(provider).skip_of(item_id)]
     if launch and not used:
@@ -337,13 +347,14 @@ def launch_failures(session, provider, game):
     checked = checks_validate.validate(session.folder)
     times = [0]
     for item_id in used:
-        verdicts = [row["verdict"] for row in checked["rows"] if row["key"] == [item_id, provider, game, None]
-                    and (row["valid"] or row["evaluated"] and row["verdict"] == "pass")]
-        ruled = [ruling["verdict"] for ruling in checked["rulings"] if (ruling["item_id"], ruling["provider"]) == (item_id, provider)
-                 and ruling["target"] in ({"game": game, "entrance": None}, NO_TARGET)]
-        times.append(times_not_opened(verdicts, ruled[-1] if ruled else None))
+        rows = [(row["seq"], row["verdict"], False) for row in checked["rows"]
+                if row["key"] == [item_id, provider, game, None] and (row["valid"] or row["verdict"] == "pass")]
+        rulings = [(ruling["seq"], ruling["verdict"], True) for ruling in checked["rulings"] if (ruling["item_id"], ruling["provider"]) == (item_id, provider)
+                   and (ruling["target"] == this_game or ruling["target"] == NO_TARGET and ruling["verdict"] == "pass")]
+        times.append(times_not_opened([event for _, *event in sorted(rows + rulings)]))
     if None in times:
-        raise Refused(f"「{game}」打得開（最後一次通過，或測試人員裁決通過），不能換替補；測試人員說打不開的話，先用 ruling 記下這款未通過")
+        raise Refused(f"「{game}」打得開（最後一次通過，或測試人員裁決通過），不能換替補。之後又打不開的話，重新開啟、再有 {LAUNCH_FAILURES} 次未通過才能換；"
+                      f"已經有 {LAUNCH_FAILURES} 次未通過、測試人員說打不開的，先用 ruling 記下這款未通過")
     return max(times)
 
 
@@ -354,7 +365,7 @@ def do_substitute(session, a):
     require(a.from_game not in replaced, f"「{a.from_game}」已經換成「{replaced.get(a.from_game)}」；替補也打不開的話，--from 寫替補的名稱")
     require(a.from_game in targets.games(), f"「{a.from_game}」不是這次要測的主要遊戲")
     times = launch_failures(session, a.provider, a.from_game)
-    require(times >= LAUNCH_FAILURES, f"「{a.from_game}」開啟遊戲未通過 {times} 次，要 {LAUNCH_FAILURES} 次才能換替補")
+    require(times >= LAUNCH_FAILURES, f"「{a.from_game}」開啟遊戲未通過 {times} 次（打得開以後重新算），要 {LAUNCH_FAILURES} 次才能換替補")
     left = targets.unused_backups()
     require(left, "計畫的替補遊戲都用完了，請問測試人員要換哪一款")
     require(a.to_game == left[0], f"替補要照計畫的順序用，下一款是「{left[0]}」")

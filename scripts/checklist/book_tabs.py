@@ -32,7 +32,7 @@ from common import Refused
 
 BET_RECORD_NAMES = ("投注紀錄", "投注記錄", "下注紀錄", "下注記錄")
 CASE_TAB = "測試案例"
-LABEL_SEPARATORS = re.compile(r"[ \-－_()（）]")
+LABEL_SEPARATORS = re.compile(r"[ \-－_()（）:：]")
 
 
 def tab_label(text):
@@ -157,14 +157,20 @@ def choose_cases(providers, owners, case_types):
 
 
 def tabs_to_create(checklists, cases, bet_record, buglist, config):
-    """表單缺少、之後要從公版放進去的分頁。"""
-    missing = [f"全檢表：{type_name}" for type_name, choice in checklists.items() if choice["use"] == "template"]
-    missing += [f"{CASE_TAB}：{name}" for name, choice in cases.items() if choice["use"] == "template"]
+    """表單缺少、之後要從公版放進去的分頁。寫成這支程式認得的分頁名稱，測試人員照著加就讀得到。"""
+    missing = [choice["template"]["name"] for choice in checklists.values() if choice["use"] == "template"]
+    missing += [f"{CASE_TAB}-{name}" for name, choice in cases.items() if choice["use"] == "template"]
     if not buglist and config["template_buglist"]:
         missing.append("Buglist")
     if not bet_record["book"] and bet_record["template"]:
         missing.append("投注紀錄")
     return missing
+
+
+def tabs_not_used(tabs, chosen, unmatched):
+    """表單裡沒有用到的分頁名稱。名稱寫得不一樣的全檢表會在這裡，不然看起來只是缺少那個分頁。"""
+    used = {tab["gid"] for tab in chosen if tab}
+    return [tab["name"] for tab in tabs if tab["gid"] not in used and tab["name"] not in unmatched]
 
 
 def capture_entry(key, source, book_id, tab):
@@ -209,6 +215,7 @@ def build(session, providers):
         "types": checklists,
         "cases": cases,
         "unmatched_case_tabs": unmatched,
+        "unused_tabs": tabs_not_used(book["tabs"], [*(c["book"] for c in (*checklists.values(), *cases.values())), bet_record["book"], buglist], unmatched),
         "bet_record": bet_record,
         "buglist": {"book": buglist},
         "to_create": tabs_to_create(checklists, cases, bet_record, buglist, config),

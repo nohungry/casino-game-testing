@@ -33,7 +33,7 @@ import plan_approve
 from common import Refused
 from plan_validate import names_with_role
 from states import (  # noqa: F401（其他程式由這裡取用）
-    OPEN, REASON_LABELS, RESULTS, STATE_LABELS, STATES, as_ruled, combine, reopened, roll_up, target_state)
+    OPEN, REASON_LABELS, RESULTS, STATE_LABELS, STATES, UNTESTABLE, WITHOUT_RESULT, as_ruled, combine, reopened, roll_up, target_state)
 from targets import NO_TARGET, ProviderTargets, target_name
 
 OUTPUT = "status.json"
@@ -103,7 +103,8 @@ class ProviderStatus:
             if only["state"] == "cannot_test" and only["reason"] != "ruled":
                 return "pending_human", "cannot_test_unconfirmed", None, shown
             return only["state"], only["reason"], only["answer"], shown
-        state = roll_up([found["state"] for found in targets.values()])
+        ruled = all(found["reason"] == "ruled" for found in targets.values())  # 每一個都由測試人員決定過，不用再問整項
+        state = (combine if ruled else roll_up)([found["state"] for found in targets.values()])
         reason = next((found["reason"] for found in targets.values() if found["state"] == state), "all_cannot_test")
         return state, reason, None, shown
 
@@ -156,8 +157,10 @@ class ProviderStatus:
         decided = self.decided_without_targets(item_id)
         if decided:
             state, reason, answer = decided
+        else:
+            targets = ask_about_untested(targets, reason)
         with_answer = {"answer": answer} if self.data.index[item_id]["section"] == "precheck" else {}
-        return {"state": state, "reason": reason, **with_answer, "targets": targets, "unfinished": unfinished(targets, decided)}
+        return {"state": state, "reason": reason, **with_answer, "targets": targets, **left_to_do(targets, decided)}
 
     def checklist_item(self, item_id):
         """全檢表的一項：自己的結果加上 derive_from 的 case。"""
@@ -168,12 +171,16 @@ class ProviderStatus:
             if entry["own_test"]:
                 own, own_reason, _, targets = self.from_targets(item_id)
         decided = self.decided_without_targets(item_id)
-        if decided:
+        failed = next((self.states[case] for case in cases if self.states[case]["state"] == "fail"), None)
+        if decided and decided[0] in WITHOUT_RESULT and failed:  # 確認的是自己的檢查沒有結果；case 的未通過不能跟著不見
+            state, reason = "fail", failed["reason"]
+        elif decided:
             state, reason, _ = decided
         else:
+            targets = ask_about_untested(targets, own_reason)
             parts = [(own, own_reason)] if own else []
             state, reason = self.merge_parts(item_id, parts + [(self.states[case]["state"], self.states[case]["reason"]) for case in cases])
-        return {"state": state, "reason": reason, "targets": targets, "unfinished": unfinished(targets, decided),
+        return {"state": state, "reason": reason, "targets": targets, **left_to_do(targets, decided),
                 "parts": {"own": own, "cases": {case: self.states[case]["state"] for case in cases}}}
 
     def merge_parts(self, item_id, parts):
@@ -257,9 +264,20 @@ def brief(found):
     return {key: found[key] for key in ("state", "reason", "rows")}
 
 
-def unfinished(targets, decided):
-    """還沒有結果的遊戲或入口。一款未通過，整項就是未通過，但其他遊戲還是要測完；測試人員對整項決定過的就不用。"""
-    return [] if decided else [name for name, found in targets.items() if found["state"] in OPEN]
+def ask_about_untested(targets, reason):
+    """自己測的部分全部無法測試時，各個對象也標成待人工確認。整項因為 case 算在未通過時，才不會沒有人問。"""
+    if reason not in UNTESTABLE:
+        return targets
+    return {name: found if found["reason"] == "ruled" else {**found, "state": "pending_human", "reason": reason} for name, found in targets.items()}
+
+
+def left_to_do(targets, decided):
+    """還沒有結果的遊戲或入口（unfinished），以及其中要去測的（to_test）；其他的是等複查、等測試人員決定，不用再測。
+
+    一款未通過，整項就是未通過，但其他遊戲還是要測完；測試人員對整項決定過的就不用。
+    """
+    within = lambda states: [] if decided else [name for name, found in targets.items() if found["state"] in states]
+    return {"unfinished": within(OPEN), "to_test": within(("not_tested",))}
 
 
 def count_states(states):

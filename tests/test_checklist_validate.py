@@ -143,6 +143,23 @@ class Validate(unittest.TestCase):
             self.assertEqual(add_row(self, self.s, suffix, verdict="fail", evidence=same(), **over).returncode, 0)
         rc, j = self.result()
         self.assertEqual((rc, [r["flags"] for r in j["rows"]]), (0, [[], ["same_image"], [], []]))
+        self.assertEqual(add_row(self, self.s, "case/1", verdict="fail", evidence=[evidence(self.s), *same()]).returncode, 0)
+        last = self.result()[1]["rows"][-1]  # 兩張裡只有一張相同：只列那一張
+        self.assertEqual((last["flags"], last["same_images"]), (["same_image"], last["evidence"][1:]))
+
+    def test_a_result_for_an_item_the_provider_no_longer_has_does_not_count(self):
+        """遊戲商的類型改過、或遊戲商從計畫拿掉：之前的結果不能算，也不能就這樣不見。"""
+        for name, change in (("another_type", lambda p: p["providers"][1].update(type="真人")), ("removed", lambda p: p["providers"].pop(1))):
+            with self.subTest(name):
+                s, home = std_session(self, providers=[("甲", "電子"), ("乙", "小遊戲")])
+                mk_plan(s)
+                approve(self, s, home)
+                for provider in ("甲", "乙"):
+                    self.assertEqual(add_row(self, s, "case/1", provider=provider).returncode, 0)
+                rewrite(s, change, "plan.json")
+                rewrite(s, lambda t: t["cases"]["sources"].pop("乙"), "lists", "test-list.json")
+                rc, j = self.result(s)
+                self.assertEqual((rc, [r["problems"] for r in j["rows"]], j["open"]), (0, [[], ["entry_changed"]], []))  # 已經不用測，不必重測
 
     def test_evidence_replaced_after_writing_is_rejected(self):
         add_row(self, self.s, "case/1")

@@ -21,7 +21,9 @@
 最後一行輸出各份清單的項數與差異筆數。
 退出碼：0 成功；2 擷取檔或分頁有問題（沒有寫入任何東西）。
 """
+import difflib
 import os
+import re
 import sys
 
 import book_tabs
@@ -33,6 +35,7 @@ from sheet_parse import VERDICT_LABELS, canonicalise, near_misses, parse_cases, 
 
 LISTS_SEEN = "lists-seen.json"
 NOT_IN_HASH = ("built_at", "diff", "vs_template", "sha256")  # 每次可能不同、但不影響清單內容的鍵
+ALIKE = 0.5  # 內容改過的 case，跟上次的文字至少要這麼像（1 是完全相同），才當成同一項
 
 
 # ---- 清單存檔的共用函式：其他程式用這些，不自己拆存檔的內容 ----
@@ -121,18 +124,43 @@ def remember_lists(snapshot):
         common.write_json_atomic(os.path.join(common.home_dir(), LISTS_SEEN), seen)
 
 
-def _changes(before, now):
+def without_number(label):
+    """case 的名稱去掉項次。"""
+    return re.sub(r"^case \d+ ", "", label)
+
+
+def _same_cases(before, now):
+    """{這次的識別碼: 上次的識別碼}。case 的識別碼是項次，中間刪掉一項，後面的都會往前遞補，所以照內容對，不照識別碼。
+
+    先對內容完全相同的，剩下的（內容改過的）對文字最像的；都不像的不對，就是刪掉的與新增的。
+    """
+    alike = lambda i, old: difflib.SequenceMatcher(None, without_number(before[old]["label"]), without_number(now[i]["label"]), False).ratio()
+    by_hash = {item["hash"]: old for old, item in before.items()}
+    pairs = {i: by_hash[item["hash"]] for i, item in now.items() if item["hash"] in by_hash}
+    left = [old for old in before if old not in pairs.values()]
+    scores = [(alike(i, old), i == old, i, old) for i in now for old in left]
+    for score, _, i, old in sorted(scores, reverse=True):  # 一樣像的，項次沒變的優先
+        if score >= ALIKE and i not in pairs and old not in pairs.values():
+            pairs[i] = old
+    return pairs
+
+
+def _changes(name, before, now):
+    """一份清單跟上次確認過的差在哪裡。before 與 now 是 _lists_in() 的格式。"""
+    pairs = _same_cases(before, now) if name == "cases" else {i: i for i in now if i in before}
+    same = {i: (pairs[i], before[pairs[i]]) for i in now if i in pairs}
     return {
         "first_use": False,
-        "added": [i for i in now if i not in before],
-        "removed": [{"id": i, "label": item["label"]} for i, item in before.items() if i not in now],
-        "changed": [i for i, item in now.items() if i in before and before[i]["hash"] != item["hash"]],
+        "added": [i for i in now if i not in pairs],
+        "removed": [{"id": old, "label": item["label"]} for old, item in before.items() if old not in pairs.values()],
+        "changed": {i: item["label"] for i, (_, item) in same.items() if item["hash"] != now[i]["hash"]},
+        "renumbered": [i for i, (old, item) in same.items() if i != old and item["hash"] == now[i]["hash"]],
     }
 
 
 def compare_with_last_time(snapshot):
     seen = lists_seen()["lists"]
-    return {name: _changes(seen[name]["items"], items) if name in seen else {"first_use": True} for name, items in _lists_in(snapshot).items()}
+    return {name: _changes(name, seen[name]["items"], items) if name in seen else {"first_use": True} for name, items in _lists_in(snapshot).items()}
 
 
 # ---- 由擷取檔產生清單 ----
@@ -293,7 +321,7 @@ def counts(snapshot):
     result = {type_name: {"items": len(c["items"]), "prechecks": len(c["prechecks"]), "hidden_rows": len(c["hidden_rows"])}
               for type_name, c in snapshot["checklists"].items()}
     result["cases"] = len(snapshot["cases"]["items"]) if snapshot["cases"] else None
-    diff_counts = {name: diff if diff["first_use"] else {key: len(diff[key]) for key in ("added", "removed", "changed")}
+    diff_counts = {name: diff if diff["first_use"] else {key: len(diff[key]) for key in ("added", "removed", "changed", "renumbered")}
                    for name, diff in snapshot["diff"].items()}
     return {"counts": result, "diff_counts": diff_counts}
 

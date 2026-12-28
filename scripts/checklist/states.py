@@ -33,6 +33,8 @@ REASON_LABELS = {
     "precheck_says_exists": "事前確認說有這個功能",
     "no_plan_entry": "計畫裡沒有這一項",
 }
+UNTESTABLE = ("cannot_test_unconfirmed", "all_cannot_test")  # 一項自己測的部分全部無法測試，要測試人員確認
+WITHOUT_RESULT = ("no_feature", "cannot_test")  # 有結論，但沒有看到東西是好是壞
 # 同一個對象有好幾種結果時，取最前面的（由差到好）
 WORST_FIRST = ("fail", "cannot_test", "no_feature", "pass", "answered")
 # 彙總時，有任何一個就是它
@@ -121,5 +123,5 @@ def roll_up(states):
 
 
 def combine(states):
-    """全檢表的一項由幾個部分判定時的狀態。部分是無法測試的，都已經由測試人員裁決過。"""
+    """各部分的狀態合成一項的狀態，部分是無法測試的都已經由測試人員裁決過：全檢表的一項由幾個部分判定，或逐款遊戲都裁決過。"""
     return _merge(states, "cannot_test")

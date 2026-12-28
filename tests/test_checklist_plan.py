@@ -90,6 +90,9 @@ class Plan(unittest.TestCase):
         ("precheck_kind", dict(entries=edit("是否有大廳#1", scope="game"))),
         ("governs_unknown", dict(entries=edit("是否有大廳#1", governs=["電子/事前確認/是否有大廳#1"]))),
         ("provider_name_in_text", dict(entries=edit("廠商名稱#1", expect="看到甲"))),
+        ("other_case_in_text", dict(entries=edit("遊戲動畫#1", expect="跟 Case/12 一樣"))),
+        ("other_case_in_text", dict(entries=edit("遊戲動畫#1", fail_when="跟 test case３不同"))),
+        ("other_case_in_text", dict(entries=edit("遊戲動畫#1", search_places=["case 2 的畫面"]))),
         ("provider_name_in_text", dict(entries=edit("廠商名稱#1", fail_when="不是甲"))),
         ("derive_not_tested", dict(entries=edit("case/1", will_test=False, skip_reason="tester_excluded", skip_quote="不用"))),  # the only case of 廠商入口圖
         ("derive_not_tested", dict(entries=edit("case/2", will_test=False, skip_reason="tester_excluded", skip_quote="不用"))),  # 遊戲入口圖 has its own test too
@@ -129,6 +132,16 @@ class Plan(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(spelled(text), (1, [code]))
         self.assertEqual(spelled("{遊戲商}"), (0, []))
+
+    def test_methods_that_point_to_another_case_are_refused(self):
+        """測法會記住、下次照用，case 的編號與順序卻會變。"""
+        codes = lambda text: self.codes(entries=edit("遊戲動畫#1", method={"source": "supplement", "text": text}))
+        for text in ("照case 3 進入遊戲，再看動畫", "照案例3進入遊戲", "跟項次 12 一樣", "同上，再切換聲音開關", "如上，換一款遊戲"):
+            with self.subTest(text):
+                self.assertEqual(codes(text), (1, ["other_case_in_text"]))
+        for text in ("照 test case，3 張截圖都要看得出在動", "看不同上架時間的 3 款遊戲", "看 showcase 3 的動畫"):
+            with self.subTest(text):
+                self.assertEqual(codes(text), (0, []))
 
     def test_wrong_fields_are_named(self):
         s, _ = std_session(self)

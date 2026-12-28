@@ -34,7 +34,7 @@ class Screen(unittest.TestCase):
             "站點：示範站　前台 dev-demo.example.com　後台 dev-demo-admin.example.com",
             "甲（電子）主要入口 9001/1",
             "遊戲：G1、G2、G3、G4、G5　替補：G6、G7　第二個會員：G8（這一版不會測）",
-            "目前缺：全檢表：電子、測試案例：甲、投注紀錄（這一版不寫入表單",
+            "目前缺：電子遊戲、測試案例-甲、投注紀錄（這一版不寫入表單",
             "全檢表 電子 5 項、事前確認 1 題（讀公版）：第一次使用這份清單，請核對項數",
             "test case 3 項：第一次使用這份清單",
             "甲：讀公版，「樣板商」換成「甲」共 3 處",
@@ -48,7 +48,7 @@ class Screen(unittest.TestCase):
 
     def test_workbook_with_its_own_tabs(self):
         own = dict(
-            book=({"name": "電子", "gid": "11"}, {"name": "測試案例", "gid": "15"}, {"name": "測試案例-丙", "gid": "16"}),
+            book=({"name": "電子", "gid": "11"}, {"name": "測試案例", "gid": "15"}, {"name": "測試案例-丙", "gid": "16"}, {"name": "電子（舊）", "gid": "17"}),
             columns=["乙"],
             nums=list(range(1, 9)) + list(range(11, 20)),
             template_items=ITEMS + [("公版新增", "說明")],
@@ -57,6 +57,7 @@ class Screen(unittest.TestCase):
             self.screen(own),
             "目前缺：Buglist、投注紀錄",
             "沒有使用：測試案例-丙",
+            "表單裡這次沒有用到的分頁：電子（舊）",
             "（讀表單）",
             "跟公版不同：表單少了 公版新增",
             "全檢表「電子」分頁裡沒有這間遊戲商的欄位：甲",
@@ -146,7 +147,7 @@ class Screen(unittest.TestCase):
         base, rest = cases_rows(CASES), [""] * 6
         rows = [*base[:2], ["", "看樣板商有沒有搜尋", *rest], base[2], ["", "遊戲入口", *rest], ["", "只有一項", *rest], base[3]]
         words = "　甲：沒有項次、當成群組標題的列（是一項 case 就在表單補上項次）："
-        self.has(self.screen(dict(case_rows=rows)), f"{words}第 3 列「看甲有沒有搜尋」（case 2）、第 5 列「遊戲入口」（跟上面的主測試項目相同，當成空白列）、第 6 列「只有一項」（case 3）\n",
+        self.has(self.screen(dict(case_rows=rows)), f"{words}第 3 列「看甲有沒有搜尋」（case 2）、第 5 列「遊戲入口」（跟上一列合併，當成空白列）、第 6 列「只有一項」（case 3）\n",
                  "  - case 2 看甲有沒有搜尋／遊戲入口／遊戲列表／圖與名稱：看 甲 底下每款遊戲")
         self.has(self.screen(dict(case_rows=[base[0], ["", "維護中", *rest], *base[1:]])), "第 2 列「維護中」（case 1～3）")
         self.assertNotIn("群組標題", self.screen())
@@ -168,15 +169,26 @@ class Screen(unittest.TestCase):
         approve(self, s, home)
         self.has(
             self.screen(dict(home=home, items=ITEMS[:4] + [("遊戲動畫", "動畫順暢"), ("新項目", "新的說明")])),
-            "全檢表 電子 6 項、事前確認 1 題（讀公版）：跟上次確認的比：新增 1、刪除 0、修改 1",
+            "全檢表 電子 6 項、事前確認 1 題（讀公版）：跟上次確認的比：新增 1、刪除 0、修改 1\n　說明跟上次不同：遊戲動畫\n",
             "test case 3 項：跟上次確認的比：新增 0、刪除 0、修改 0",
             "  - 新項目（整間一次）：",
         )
         self.has(self.screen(dict(home=home, items=ITEMS[:4])), "這次清單少了：遊戲動畫")
-        s, home = std_session(self, case_rows=cases_rows([*CASES, ("客服", "", "", "看樣板商的客服", "看得到")]))
+        service, closed = ("客服", "", "", "看樣板商的客服", "看得到"), ("維護", "", "", "看維護中的樣板商", "進不去")
+        s, home = std_session(self, case_rows=cases_rows([*CASES, service, closed]))
         mk_plan(s)
         approve(self, s, home)
-        self.has(self.screen(dict(home=home)), "這次清單少了：case 4 客服：看甲的客服")
+        text = self.screen(dict(home=home))
+        self.has(text, "這次清單少了：上次的 case 4 客服：看甲的客服、上次的 case 5 維護：看維護中的甲\n")
+        for absent in ("改過的 test case", "項次不同", "說明跟上次不同"):
+            self.assertNotIn(absent, text)
+        rewritten = (*CASES[1][:3], "看 樣板商 底下每款遊戲的圖", "圖片正常")
+        text = self.screen(dict(home=home, case_rows=cases_rows([CASES[0], rewritten, CASES[2], closed])))  # 中間刪掉一項，後面的往前遞補
+        self.has(text, "test case 4 項：跟上次確認的比：新增 0、刪除 1、修改 1，另外 1 項只有項次不同", "這次清單少了：上次的 case 4 客服：看甲的客服\n",
+                 "改過的 test case（請核對）：\n  - case 2 遊戲入口／遊戲列表／圖與名稱：看 甲 底下每款遊戲的圖（上次：case 2 遊戲入口／遊戲列表／圖與名稱：看 甲 底下每款遊戲）\n")
+        text = self.screen(dict(home=home, case_rows=cases_rows([CASES[0], (*CASES[1][:4], "圖片正常沒有破圖"), CASES[2], service, closed])))
+        self.has(text, "test case 5 項：跟上次確認的比：新增 0、刪除 0、修改 1",
+                 "改過的 test case（請核對）：\n  - case 2 遊戲入口／遊戲列表／圖與名稱：看 甲 底下每款遊戲（名稱與測試內容跟上次相同，請核對預期結果）\n")
 
     def test_differences_are_worked_out_again_for_the_screen(self):
         same = {"first_use": False, "added": [], "removed": [], "changed": []}

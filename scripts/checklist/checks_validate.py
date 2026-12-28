@@ -11,7 +11,7 @@
   - 清單或計畫改過，這一項要測的內容或判斷方式跟寫入時不同（targets.basis_of）。裁決也一樣，不再適用的列在 stale_rulings。
 不算數的紀錄會一直留著；還要處理的只有 open 列出的：那個對象還要測，之後沒有算數的結果，也沒有裁決。
 三個逐行紀錄檔裡讀不出來的行列在 bad_lines；測試人員同意作廢的列在 voided_lines。
-寫入時間比證據晚很多的加註 late_write，截圖內容跟同一項前一次觀測完全相同的加註 same_image；報告會列出，但仍然算數。
+寫入時間比證據晚很多的加註 late_write，有截圖的內容跟同一項之前的觀測完全相同的加註 same_image；報告會列出，但仍然算數。
 
 最後一行輸出 {"ok", "counts", "open"}。
 退出碼：0 沒有要處理的；1 有要重測的結果，或有讀不出來的行（檔案照樣寫）；2 計畫或清單讀不到，或結果寫不進去。
@@ -45,9 +45,11 @@ class Validator:
         self.targets = {provider["name"]: ProviderTargets(self, provider) for provider in plan["providers"]}
 
     def still_planned(self, record):
-        """這筆結果或裁決寫入時測的內容，跟現在的清單與計畫是不是相同。"""
-        item, entry = self.index.get(record["item_id"]), self.entries.get(record["item_id"])
-        return bool(item and entry) and basis_of(item, entry) == record["basis_sha256"]
+        """這筆結果或裁決寫入時測的內容，跟現在的清單與計畫是不是相同，而且現在還是要測這間遊戲商的這一項。"""
+        item_id, provider = record["item_id"], self.targets.get(record["provider"])
+        if not provider or item_id not in provider.items or item_id not in self.entries:  # 清單改過、遊戲商從計畫拿掉或類型改過
+            return False
+        return basis_of(self.index[item_id], self.entries[item_id]) == record["basis_sha256"]
 
     def evidence_intact(self, row):
         paths = [(os.path.join(self.session, file["path"]), file["sha256"]) for file in row["evidence"]]
@@ -104,13 +106,14 @@ def settled_later(row, rows, rulings):
 
 
 def flag_same_images(records, rows):
-    """同一項同一個對象的兩次觀測，截圖內容完全相同時加註。重新操作後畫面一樣也會這樣，所以不擋，由測試人員看。"""
+    """同一項同一個對象，有截圖的內容跟之前的觀測完全相同時加註，並列出是哪幾張。重新操作後畫面一樣也會這樣，所以不擋，由測試人員看。"""
     used = {}
     for record, row in zip(records, rows):
-        earlier, images = used.setdefault(tuple(row["key"]), set()), {file["sha256"] for file in record["evidence"]}
-        if images & earlier:
+        earlier = used.setdefault(tuple(row["key"]), set())
+        row["same_images"] = [file["path"] for file in record["evidence"] if file["sha256"] in earlier]
+        if row["same_images"]:
             row["flags"].append("same_image")
-        earlier |= images
+        earlier |= {file["sha256"] for file in record["evidence"]}
 
 
 def unreadable_lines(session, voids):

@@ -18,7 +18,7 @@ from common import norm
 PRECHECKS, TESTS = "事前確認", "測試內容"
 HEADER_LABELS = {"測試站點": "site", "測試時間": "date", "測試遊戲商": "provider", "測試平台": "platform"}
 VERDICT_LABELS = {"pass": "通過", "fail": "未通過", "no_feature": "無此功能", "cannot_test": "無法測試"}
-STAT_LABELS = ("已測試", *VERDICT_LABELS.values())
+STATS, STAT_LABELS = "統計", ("已測試", *VERDICT_LABELS.values())
 FIRST_RESULT_COLUMN = 3  # A 欄是項目名稱，B 欄是說明，C 欄起是各遊戲商的結果
 PLATFORMS = ("PC", "MOBILE")  # 結果欄的「測試平台」只會是這兩種
 
@@ -91,16 +91,18 @@ def _find_sections(sheet):
     tests = sheet.find(1, TESTS, prechecks or 0)
     for title, found in ((PRECHECKS, prechecks), (TESTS, tests)):
         if found is None:
-            problems.append(f"A 欄找不到「{title}」區段")
+            problems.append(f"A 欄找不到「{title}」區段{sheet.hidden_note()}")
     header = {}
     for label, key in HEADER_LABELS.items():
         found = sheet.find(2, label)
+        if found is None:  # A、B 欄合併、由 csv 讀入時，標籤只在 A 欄
+            found = next((i for i in range(len(sheet.rows)) if sheet.text(i, 1) == label and not sheet.text(i, 2)), None)
         if found is None or (prechecks is not None and found > prechecks):
-            problems.append(f"「{PRECHECKS}」上面的 B 欄找不到「{label}」")
+            problems.append(f"「{PRECHECKS}」上面的 B 欄找不到「{label}」{sheet.hidden_note()}")
         header[key] = found
     if not problems:
         header_rows = set(header.values())
-        problems = [f"第 {sheet.nums[i]} 列：在「{PRECHECKS}」上面，不屬於任何區段；是項目就移到區段標題下面"
+        problems = [f"第 {sheet.nums[i]} 列：在「{PRECHECKS}」上面，不屬於任何區段；是項目就移到區段標題下面，是表頭就把文字放在 B 欄、A 欄空白"
                     for i in range(min(header_rows), prechecks) if i not in header_rows and sheet.text(i, 1)]
     if problems:
         raise Unreadable(*problems)
@@ -115,11 +117,25 @@ def _stat_label(sheet, i):
     return label or None if not name else None
 
 
+def _refuse_text_beside_stats(sheet, end):
+    """統計區的 A 欄有字（例如直向合併的「統計」）的列，會被當成測試項目，或當成缺少標籤，所以停下。從最後一個認得的標籤往上看。"""
+    is_label = lambda i: sheet.text(i, 2) in STAT_LABELS or _stat_label(sheet, i) in STAT_LABELS
+    cells = []
+    for i in range(max(filter(is_label, range(end)), default=-1), -1, -1):
+        if not sheet.is_blank(i) and not is_label(i):
+            break
+        if sheet.text(i, 2) in STAT_LABELS and sheet.text(i, 1) not in ("", sheet.text(i, 2)):
+            cells.insert(0, common.a1(sheet.nums[i], 1))
+    if cells:
+        raise Unreadable(f"{'、'.join(cells)} 有字，但同一列的 B 欄是統計區的標籤；統計區的 A 欄要空白，是合併的就先取消合併再清空")
+
+
 def _find_stats(sheet):
-    """最後的統計區：從第幾列開始，以及每個標籤的列號。中間可以有空白列。"""
+    """最後的統計區：從第幾列開始，以及每個標籤的列號。中間可以有空白列，不能有別的內容。"""
     end = len(sheet.rows)
     while end and sheet.is_blank(end - 1):
         end -= 1
+    _refuse_text_beside_stats(sheet, end)
     labels = [i for i in range(end) if _stat_label(sheet, i) in STAT_LABELS]
     below = [i for i in range(labels[-1] + 1, end) if not sheet.is_blank(i)] if labels else []
     if any(_stat_label(sheet, i) is None for i in below):  # 都只有 B 欄有字的話，是下面會說明的不認得的標籤
@@ -128,11 +144,19 @@ def _find_stats(sheet):
     start = end
     while start and (sheet.is_blank(start - 1) or _stat_label(sheet, start - 1)):
         start -= 1
+    cut_off = max((i for i in labels if i < start), default=None)
+    if cut_off is not None:  # A、B 欄合併時，不認得的標籤跟測試項目看起來一樣，上面的標籤也會變成項目
+        other = next(i for i in range(cut_off + 1, start) if not sheet.is_blank(i))
+        raise Unreadable(f"第 {sheet.nums[cut_off]} 列的「{_stat_label(sheet, cut_off)}」是統計區的標籤，下面第 {sheet.nums[other]} 列的「{sheet.text(other, 1)}」不是；"
+                         "統計區要在最後，中間不能有別的內容：是測試項目就移到統計區上面，不是就刪掉那一列")
     found = [(_stat_label(sheet, i), sheet.nums[i]) for i in range(start, end) if not sheet.is_blank(i)]
     rows = dict(found)
-    problems = [f"第 {num} 列：統計區沒有「{label}」這個標籤" for label, num in found if label not in STAT_LABELS]
-    problems += [f"最後的統計區缺少「{label}」" for label in VERDICT_LABELS.values() if label not in rows]
+    problems = [f"第 {num} 列：A 欄空白，B 欄的「{label}」也不是統計區的標籤；是測試項目就在 A 欄補上名稱，不是就刪掉這一列{sheet.merged_note()}"
+                for label, num in found if label not in STAT_LABELS]
+    problems += [f"最後的統計區缺少「{label}」{sheet.hidden_note()}" for label in VERDICT_LABELS.values() if label not in rows]
     problems += [f"統計區有 {times} 個「{label}」" for label, times in repeated(label for label, _ in found)]
+    if {sheet.text(start - 1, col) for col in sheet.filled(start - 1)} == {STATS}:
+        problems.append(f"第 {sheet.nums[start - 1]} 列：只有「{STATS}」，會被當成測試項目；是統計區的標題就刪掉這一列，是測試項目就在 B 欄寫說明")
     if problems:
         raise Unreadable(*problems)
     return start, rows
@@ -179,7 +203,7 @@ def _section_items(sheet, start, end, type_name, section):
         name, desc = sheet.text(i, 1), sheet.text(i, 2)
         if not name:
             if not sheet.is_blank(i):
-                problems.append(f"第 {sheet.nums[i]} 列：項目名稱空白")
+                problems.append(f"第 {sheet.nums[i]} 列：項目名稱空白{sheet.merged_note()}")
             continue
         times[name] = nth = times.get(name, 0) + 1
         items.append({
@@ -327,6 +351,19 @@ def _group_title(sheet, i, columns):
     return title if connected and all(sheet.text(i, col) == title for col in filled) else None
 
 
+def _is_covered_by_merges(sheet, i, columns):
+    """這一列是不是上面的合併儲存格多蓋住的空白列：有字的每一格都跟上一列相同，而且只有主測試項目、次項目、子項目有字，或整列只是一個標題。
+
+    只有瀏覽器讀的才會這樣；csv 裡合併的只有第一格有字，蓋住的列是空白的。
+    別欄有字的不算：最後一項的文字被清掉、只剩結果時，看起來也是這樣。
+    """
+    filled = sheet.filled(i)
+    if sheet.from_csv or not filled or any(sheet.text(i, col) != sheet.text(i - 1, col) for col in filled):
+        return False
+    groups = {columns[key] for key in ("main", "sub", "detail")}
+    return groups.issuperset(filled) or _group_title(sheet, i, columns) is not None
+
+
 def _numbered_rows(sheet, columns):
     """（每一項 case 的 [第幾列, 項次, 路徑], 群組標題）。路徑是主測試項目、次項目、子項目，前面兩個空白時沿用上面那一列。
 
@@ -334,8 +371,7 @@ def _numbered_rows(sheet, columns):
     沒有寫主測試項目的，標題就是它的主測試項目。
     除了空白列與群組標題，每一列都要有項次：不管是哪一欄有字，都不能當成沒有這一列。
     寫在一格裡的 case 看起來跟標題一樣，所以下面沒有 case 的標題、數字開頭的標題都停下，
-    其他的標題連同下面的項次（cases）都回傳，列在確認畫面。跟上面的主測試項目一樣的，是合併的儲存格
-    多蓋住的空白列，不算標題（cases 是空的）；csv 裡合併的只有第一格有字，不會有這種列。
+    其他的標題連同下面的項次（cases）都回傳，列在確認畫面。合併的儲存格多蓋住的空白列也列出來（cases 是空的）。
     """
     found, titles, problems = [], [], []
     group = {"title": "", "cases": []}  # 現在的群組標題；第一個標題之前是空的
@@ -349,6 +385,9 @@ def _numbered_rows(sheet, columns):
 
     for i in range(1, len(sheet.rows)):
         cells = {key: sheet.text(i, columns[key]) for key in CASE_TEXT_COLUMNS}
+        if _is_covered_by_merges(sheet, i, columns):
+            titles.append({"row": sheet.nums[i], "title": "／".join(dict.fromkeys(sheet.text(i, col) for col in sheet.filled(i))), "cases": []})
+            continue
         title = _group_title(sheet, i, columns)
         if title and title[0].isdigit():
             problems.append(f"第 {sheet.nums[i]} 列：「{title}」開頭是數字；是一項 case 就把項次與內容分開填，是標題就去掉前面的數字")
@@ -356,8 +395,6 @@ def _numbered_rows(sheet, columns):
             continue
         if title:
             titles.append({"row": sheet.nums[i], "title": title, "cases": []})
-            if title == main and not sheet.from_csv:
-                continue
             refuse_unused()
             group, main, sub, unused, inherits = titles[-1], title, "", True, False
             continue
@@ -379,7 +416,8 @@ def _numbered_rows(sheet, columns):
             problems.append(f"第 {sheet.nums[i]} 列：項次不是數字：{cells['no']}")
         elif not sheet.is_blank(i):
             where = "".join(f"「{sheet.text(0, col) or common.a1(sheet.nums[i], col)}」" for col in sheet.filled(i))
-            problems.append(f"第 {sheet.nums[i]} 列：項次空白，但{where}有字；是一項 case 就補上項次；是標題就只留標題，其他格清空")
+            merged = "" if sheet.from_csv else "；在表單上是空白列的話，是合併的儲存格蓋到，刪掉這一列"
+            problems.append(f"第 {sheet.nums[i]} 列：項次空白，但{where}有字；是一項 case 就補上項次；是標題就只留標題，其他格清空{merged}")
     refuse_unused()
     wrong = next(((i, number, nth) for nth, (i, number, _) in enumerate(found, 1) if number != nth), None)
     if wrong:
@@ -401,19 +439,22 @@ def _read_cases(sheet, names):
             replaced[name] += count
         return text
 
-    items, rows, values_seen = [], {}, []
+    items, rows, values_seen, times = [], {}, [], collections.Counter()
     numbered, titles = _numbered_rows(sheet, columns)
     for i, number, path in numbered:
         path = [without_name(text) for text in path]
         action, expected = (without_name(sheet.lines(i, columns[key])) for key in ("action", "expected"))
         links = (norm(link) for link in re.split(r"[、\n]", sheet.raw(i, columns["link"])))
+        content = common.canon([[norm(text) for text in path], norm(action), norm(expected)])
+        times[content] += 1
         items.append({
             "id": f"case/{number}",
             "no": number,
             "path": path,
             "action": action,
             "expected": expected,
-            "hash": common.sha256_text(common.canon(["case", number, [norm(text) for text in path], norm(action), norm(expected)])),
+            # 不含項次：中間刪掉一項、後面的往前遞補時，內容沒變的就還是同一項，確認過的測法與決定可以沿用。內容完全相同的用第幾次出現區分
+            "hash": common.sha256_text(common.canon(["case", times[content], content])),
             "links": [link for link in links if link],
         })
         rows[f"case/{number}"] = sheet.nums[i]

@@ -61,7 +61,7 @@ class EndToEnd(unittest.TestCase):
         put_index(self, self.raw, "index-template", "BOOKTMPL0001", "公版", TMPL)
         named = [arg for name, type_name in self.PROVIDERS.items() for arg in ("--provider", f"{name}:{type_name}")]
         tabs = self.ok("book_tabs.py", *named)
-        self.assertEqual(tabs["to_create"], ["全檢表：電子", "全檢表：捕魚", "測試案例：甲", "測試案例：乙", "投注紀錄"])
+        self.assertEqual(tabs["to_create"], ["電子遊戲", "捕魚遊戲", "測試案例-甲", "測試案例-乙", "投注紀錄"])
         self.assertEqual((list(tabs["cases"]), tabs["to_compare"]), (["甲", "乙"], []))
         self.to_capture = {entry["key"]: entry for entry in tabs["to_capture"]}
         self.assertEqual(list(self.to_capture), ["checklist-電子", "checklist-捕魚", "cases-甲", "cases-乙"])
@@ -101,7 +101,7 @@ class EndToEnd(unittest.TestCase):
         r = self.go("plan_render.py")
         self.assertEqual(r.returncode, 0, r.stderr)
         for text in (
-            "目前缺：全檢表：電子、全檢表：捕魚、測試案例：甲、測試案例：乙、投注紀錄",
+            "目前缺：電子遊戲、捕魚遊戲、測試案例-甲、測試案例-乙、投注紀錄",
             "甲：讀公版，「樣板商」換成「甲」共 3 處",
             "乙：讀公版，「樣板商」換成「乙」共 3 處",
             "捕魚：由 csv 讀入",

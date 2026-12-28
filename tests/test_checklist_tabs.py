@@ -24,12 +24,20 @@ class Tabs(unittest.TestCase):
     def test_workbook_with_only_a_buglist_gets_everything_from_the_templates(self):
         j = last_json(self.go(["甲:電子"], [{"name": "Buglist", "gid": "14"}]))
         self.assertEqual((j["types"]["電子"]["use"], j["cases"]), ("template", {"甲": {"use": "template", "book": None}}))
-        self.assertEqual(j["to_create"], ["全檢表：電子", "測試案例：甲", "投注紀錄"])
+        self.assertEqual(j["to_create"], ["電子遊戲", "測試案例-甲", "投注紀錄"])
         self.assertEqual(self.caps(j), [("checklist-電子", "template", "BOOKTMPL0001", "21"), ("cases-甲", "template_cases", "BOOKCASE0001", "42")])
         self.assertEqual(j["to_compare"], [])
 
     def test_new_workbook_also_needs_a_buglist(self):
-        self.assertEqual(last_json(self.go(["甲:電子"], ONE_TAB))["to_create"], ["全檢表：電子", "測試案例：甲", "Buglist", "投注紀錄"])
+        j = last_json(self.go(["甲:電子"], ONE_TAB))
+        self.assertEqual((j["to_create"], j["unused_tabs"]), (["電子遊戲", "測試案例-甲", "Buglist", "投注紀錄"], ["工作表1"]))
+
+    def test_the_names_of_missing_tabs_are_names_the_program_accepts(self):
+        """測試人員照列出來的名稱把分頁加進表單，就要讀得到。"""
+        providers = ["甲:電子", "乙:小遊戲", "丙:真人"]
+        missing = last_json(self.go(providers, ONE_TAB))["to_create"]
+        added = last_json(self.go(providers, [{"name": name, "gid": str(n)} for n, name in enumerate(missing, 11)]))
+        self.assertEqual((len(missing), added["to_create"], added["unmatched_case_tabs"], added["unused_tabs"]), (7, [], [], []))
 
     def test_tabs_already_in_the_workbook_win(self):
         j = last_json(
@@ -50,7 +58,8 @@ class Tabs(unittest.TestCase):
     def test_two_providers_one_named_case_tab(self):
         j = last_json(self.go(["甲:電子", "乙:小遊戲"], [{"name": "測試案例-甲", "gid": "15"}, {"name": "測試案例-丙", "gid": "16"}]))
         self.assertEqual((j["cases"]["甲"]["use"], j["cases"]["乙"]["use"], j["unmatched_case_tabs"]), ("book", "template", ["測試案例-丙"]))
-        self.assertIn("測試案例：乙", j["to_create"])
+        self.assertIn("測試案例-乙", j["to_create"])
+        self.assertEqual(j["unused_tabs"], [])  # 對不上的 test case 分頁已經另外列出
 
     def test_type_without_a_case_template(self):
         j = last_json(self.go(["丙:真人"], ONE_TAB))
@@ -61,7 +70,7 @@ class Tabs(unittest.TestCase):
         env = NO_CASES_ENV.replace("TEMPLATE_BUGLIST=https://docs.google.com/spreadsheets/d/BOOKBUGS0001/edit?gid=7", "TEMPLATE_BUGLIST=none")
         no_bets = [t for t in TMPL if t["name"] != "投注記錄"]
         j = last_json(self.go(["甲:電子"], ONE_TAB, env_text=env, template=no_bets))
-        self.assertEqual((j["cases"], j["to_create"], [c["key"] for c in j["to_capture"]]), ({}, ["全檢表：電子"], ["checklist-電子"]))
+        self.assertEqual((j["cases"], j["to_create"], [c["key"] for c in j["to_capture"]]), ({}, ["電子遊戲"], ["checklist-電子"]))
         self.assertEqual(last_json(self.go(["甲:電子"], [{"name": "測試案例", "gid": "15"}], env_text=env))["cases"]["甲"]["use"], "book")
 
     def test_provider_name_is_literal(self):
@@ -75,6 +84,8 @@ class Tabs(unittest.TestCase):
             ("case_of_letters_is_ignored", ["QX:電子"], "測試案例-qx", "QX"),
             ("plain_tab_and_one_provider_with_cases", ["甲:電子", "丙:真人"], "測試案例", "甲"),
             ("full_width_hyphen", ["甲:電子"], "測試案例－甲", "甲"),
+            ("full_width_colon", ["甲:電子"], "測試案例：甲", "甲"),
+            ("colon", ["甲:電子"], "測試案例:甲", "甲"),
             ("underscore", ["Zed 9:電子"], "測試案例_zed9", "Zed 9"),
         ):
             with self.subTest(name):

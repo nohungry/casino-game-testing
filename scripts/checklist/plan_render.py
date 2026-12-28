@@ -68,13 +68,16 @@ def workbook_lines(tabs):
         lines = [f"{title}需要的分頁都有（這一版不寫入表單）"]
     if tabs["unmatched_case_tabs"]:
         lines.append(f"表單裡的測試案例分頁對不上這次的遊戲商，沒有使用：{join(tabs['unmatched_case_tabs'])}")
+    if tabs["unused_tabs"]:
+        lines.append(f"表單裡這次沒有用到的分頁：{join(tabs['unused_tabs'])}")
     return lines
 
 
 def change_note(diff):
     if diff["first_use"]:
         return "第一次使用這份清單，請核對項數"
-    return f"跟上次確認的比：新增 {len(diff['added'])}、刪除 {len(diff['removed'])}、修改 {len(diff['changed'])}"
+    moved = f"，另外 {len(diff['renumbered'])} 項只有項次不同" if diff["renumbered"] else ""
+    return f"跟上次確認的比：新增 {len(diff['added'])}、刪除 {len(diff['removed'])}、修改 {len(diff['changed'])}{moved}"
 
 
 def checklist_lines(snapshot):
@@ -83,6 +86,9 @@ def checklist_lines(snapshot):
         source = "讀表單" if checklist["from"] == "book" else "讀公版"
         note = change_note(snapshot["diff"][f"checklist/{type_name}"])
         lines.append(f"全檢表 {type_name} {len(checklist['items'])} 項、事前確認 {len(checklist['prechecks'])} 題（{source}）：{note}")
+        changed = snapshot["diff"][f"checklist/{type_name}"].get("changed", [])
+        if changed:
+            lines.append("　說明跟上次不同：" + join(item["name"] for item in (*checklist["prechecks"], *checklist["items"]) if item["id"] in changed))
         difference = snapshot["vs_template"].get(type_name, {})
         parts = (("表單少了", "only_in_template"), ("表單多了", "only_in_book"), ("說明不同", "changed"))
         found = [f"{words} {join(difference[key])}" for words, key in parts if difference.get(key)]
@@ -109,7 +115,7 @@ def case_source_text(provider, source, template_name):
 
 def group_title_lines(provider, titles):
     """test case 分頁裡沒有項次、當成群組標題的列。寫在一格裡的 case 看起來也是這樣，所以每一列都列出來。"""
-    below = lambda cases: "case " + "～".join(dict.fromkeys(map(str, (cases[0], cases[-1])))) if cases else "跟上面的主測試項目相同，當成空白列"
+    below = lambda cases: "case " + "～".join(dict.fromkeys(map(str, (cases[0], cases[-1])))) if cases else "跟上一列合併，當成空白列"
     shown = [f"第 {title['row']} 列「{common.fill_name(title['title'], provider)}」（{below(title['cases'])}）" for title in titles]
     return [f"　{provider}：沒有項次、當成群組標題的列（是一項 case 就在表單補上項次）：{join(shown)}"] if shown else []
 
@@ -162,10 +168,21 @@ def attention_lines(snapshot, texts):
     blank = blank_cells(snapshot)
     for name, source in sources.items():
         lines += source_lines(name, source, blank.get(name))
-    removed = [texts.label_with_type(item["id"], item["label"]) for diff in snapshot["diff"].values() for item in diff.get("removed", [])]
+    last_time = lambda item: "上次的 " if item["id"].startswith("case/") else ""  # 項次會遞補，這次同一個編號可能是別的 case
+    removed = [last_time(item) + texts.label_with_type(item["id"], item["label"]) for diff in snapshot["diff"].values() for item in diff.get("removed", [])]
     if removed:
         lines.append(f"這次清單少了：{join(removed)}")
-    return lines
+    return lines + rewritten_lines(snapshot, texts)
+
+
+def rewritten_lines(snapshot, texts):
+    """改過的 case，連同上次的文字。是不是同一項由程式照文字判斷，兩邊都列出來，對錯了才看得出來。"""
+    def what(item, before):
+        same = build_snapshot.without_number(before) == build_snapshot.without_number(texts.index[item]["label"])
+        return "名稱與測試內容跟上次相同，請核對預期結果" if same else f"上次：{texts.fill(before, item)}"
+
+    found = [f"  - {texts.label(item)}（{what(item, before)}）" for item, before in snapshot["diff"].get("cases", {}).get("changed", {}).items()]
+    return ["改過的 test case（請核對）：", *found] if found else []
 
 
 def skipped_lines(plan, texts):

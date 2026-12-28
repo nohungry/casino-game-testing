@@ -575,20 +575,34 @@ class Build(unittest.TestCase):
         x = self.st()["cases"]["case/2"]
         self.assertEqual((x["state"], x["reason"]), ("pending_human", "all_cannot_test"))
 
+    def test_cannot_test_confirmed_game_by_game_is_not_asked_again(self):
+        """逐款遊戲都裁決無法測試以後，不用再問一次整項。"""
+        self.games("case/2", MAIN, **self.CT)
+        review_all(self, self.s)
+        found = lambda: (lambda x: (x["state"], x["reason"]))(self.st()["cases"]["case/2"])
+        for game in MAIN[1:]:
+            self.rule("case/2", "--game", game, "--verdict", "cannot_test")
+        self.assertEqual(found(), ("pending_human", "all_cannot_test"))
+        self.rule("case/2", "--game", MAIN[0], "--verdict", "cannot_test")
+        self.assertEqual(found(), ("cannot_test", "ruled"))
+        self.rule("case/2", "--game", MAIN[0], "--verdict", "no_feature")
+        self.assertEqual(found(), ("cannot_test", "ruled"))
+
     def test_failure_in_one_game_does_not_hide_the_games_left(self):
         def anim():
             p = self.st(s, home)
-            return p["completion"], p["reasons"]["failed_unfinished"], p["checklist"][self.ANIM]["state"], p["checklist"][self.ANIM]["unfinished"]
+            found = p["checklist"][self.ANIM]
+            return p["completion"], p["reasons"]["failed_unfinished"], found["state"], found["unfinished"], found["to_test"]
 
         s, home = self.full(skip=("遊戲動畫#1",))
         for _ in range(2):
             self.games("遊戲動畫#1", MAIN[:1], s, verdict="fail")
         review_all(self, s)
-        self.assertEqual(anim(), ("incomplete", 1, "fail", list(MAIN[1:])))
+        self.assertEqual(anim(), ("incomplete", 1, "fail", list(MAIN[1:]), list(MAIN[1:])))
         self.games("遊戲動畫#1", MAIN[1:], s)
-        self.assertEqual(anim(), ("incomplete", 1, "fail", list(MAIN[1:])))  # not reviewed yet
+        self.assertEqual(anim(), ("incomplete", 1, "fail", list(MAIN[1:]), []))  # 只差複查，不用再測
         review_all(self, s)
-        self.assertEqual(anim(), ("complete", 0, "fail", []))
+        self.assertEqual(anim(), ("complete", 0, "fail", [], []))
 
     def test_failed_case_does_not_hide_the_own_part_of_the_item(self):
         s, home = self.full(skip=("遊戲入口圖#1", "case/2"))
@@ -598,6 +612,40 @@ class Build(unittest.TestCase):
         p = self.st(s, home)
         self.assertEqual((p["completion"], p["checklist"][self.ITEM]["state"], p["checklist"][self.ITEM]["unfinished"]), ("incomplete", "fail", list(MAIN)))
         self.assertEqual((p["cases"]["case/2"]["state"], p["cases"]["case/2"]["unfinished"]), ("fail", []))
+
+    def test_own_part_that_could_not_be_tested_still_waits_behind_a_failed_case(self):
+        """自己的檢查無法測試、case 未通過：整項是未通過，但無法測試的部分還是要問測試人員。"""
+        s, home = self.full(skip=("遊戲入口圖#1", "case/2"))
+        for _ in range(2):
+            self.games("case/2", MAIN, s, verdict="fail")
+        self.games("遊戲入口圖#1", MAIN, s, **self.CT)
+        review_all(self, s)
+
+        def found():
+            p = self.st(s, home)
+            item = p["checklist"][self.ITEM]
+            return p["completion"], p["can_do"], item["state"], item["unfinished"], item["to_test"], {target["reason"] for target in item["targets"].values()}
+
+        self.assertEqual(found(), ("incomplete", 1, "fail", list(MAIN), [], {"all_cannot_test"}))
+        for game in MAIN:
+            self.rule(self.ITEM, "--game", game, "--verdict", "cannot_test", s=s, home=home)
+        self.assertEqual(found(), ("complete", 0, "fail", [], [], {"ruled"}))
+
+    def test_a_ruling_without_a_result_does_not_hide_a_failed_case(self):
+        """測試人員確認的是自己的檢查沒有結果；判定它的 case 未通過，整項還是未通過。說整項通過的，照裁決。"""
+        s, home = self.full(skip=("遊戲入口圖#1", "case/2"))
+        for _ in range(2):
+            self.games("case/2", MAIN, s, verdict="fail")
+        self.games("遊戲入口圖#1", MAIN, s, **self.CT)
+        review_all(self, s)
+        for verdict, state in (("cannot_test", "fail"), ("no_feature", "fail"), ("pass", "pass")):
+            with self.subTest(verdict):
+                self.rule(self.ITEM, "--verdict", verdict, s=s, home=home)
+                p = self.st(s, home)
+                item = p["checklist"][self.ITEM]
+                self.assertEqual((p["completion"], item["state"], item["unfinished"], item["to_test"]), ("complete", state, [], []))
+        self.games("case/2", MAIN[:1], s, verdict="fail")
+        self.assertEqual(self.st(s, home)["checklist"][self.ITEM]["reason"], "new_rows_after_ruling")
 
     def test_ruling_on_the_whole_item_covers_the_games_left(self):
         s, home = self.full(skip=("遊戲動畫#1",))

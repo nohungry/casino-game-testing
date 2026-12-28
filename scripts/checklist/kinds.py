@@ -99,16 +99,21 @@ def _judge_visual(row, entry):
     return row["verdict"]
 
 
+def texts_differ(observed):
+    """文字比對的兩處寫的不同；沒有兩處可以比的是 False。"""
+    texts = [norm(observed[side]["text"]) for side in ("a", "b") if side in observed]
+    return len(texts) == 2 and texts[0] != texts[1]
+
+
 def _judge_text_match(row):
     sides = [row["observed"].get(side) for side in ("a", "b")]
     if not all(isinstance(side, dict) and is_said(side.get("where")) and isinstance(side.get("text"), str) for side in sides):
         raise NotCounted("observed_missing")
     if norm(sides[0]["where"]) == norm(sides[1]["where"]):  # 同一個地方跟自己比，永遠相同
         raise NotCounted("same_place")
-    texts = [norm(side["text"]) for side in sides]
-    if not all(texts):
+    if not all(norm(side["text"]) for side in sides):
         raise NotCounted("empty_side")
-    return "pass" if texts[0] == texts[1] else "fail"
+    return "fail" if texts_differ(row["observed"]) else "pass"
 
 
 def _judge_precheck(row, entry):

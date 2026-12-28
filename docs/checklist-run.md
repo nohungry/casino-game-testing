@@ -86,7 +86,8 @@
 | `cases.<遊戲商>` | test case 用表單還是公版；沒有用到 test case 的遊戲商不在裡面 |
 | `unmatched_case_tabs` | 對不上這次任何遊戲商、沒有使用的 test case 分頁 |
 | `bet_record`、`buglist` | 投注紀錄分頁、Buglist 分頁：`book` 是表單的、`template` 是公版的；沒有是 `null` |
-| `to_create` | 表單缺少的分頁 |
+| `to_create` | 表單缺少的分頁，寫成程式認得的分頁名稱 |
+| `unused_tabs` | 表單裡這次沒有用到的分頁；`unmatched_case_tabs` 的不在這裡 |
 | `to_capture`、`to_compare` | 要讀的分頁；`to_compare` 是用來跟表單比對差異的公版分頁。每一個有：`key` 擷取檔的名稱、`from` 從哪裡讀（`book` 表單、`template` 全檢表公版、`template_cases` case 公版）、`book_id`、`gid`、`tab_name` 分頁名稱（case 公版是 `null`） |
 
 ### lists/test-list.json
@@ -97,7 +98,7 @@
 | `verdict_labels` | 四種結果在表單上的寫法 |
 | `checklists.<類型>` | 全檢表；沒有用到的類型不在裡面 |
 | `cases` | test case；這次沒有遊戲商用到時是 `null` |
-| `diff.<清單名稱>` | 跟上次確認過的同一種清單比：第一次使用時 `first_use` 是 `true`；不是第一次時，`added` 新增、`removed` 刪除（`id`、`label`）、`changed` 內容改了 |
+| `diff.<清單名稱>` | 跟上次確認過的同一種清單比：第一次使用時 `first_use` 是 `true`；不是第一次時，`added` 新增、`removed` 刪除（上次的 `id`、`label`）、`changed` 內容改了（`<識別碼>` 對應上次的 `label`）、`renumbered` 內容沒變、只有項次不同。case 照內容對，不照項次：先對內容完全相同的，再對文字最像的 |
 | `vs_template.<類型>` | 表單的全檢表跟公版的差異：`only_in_book` 只有表單有、`only_in_template` 只有公版有、`changed` 說明不同。確認畫面上的差異會重新比對，不用這裡的 |
 | `sha256` | 清單內容的雜湊（不含 `built_at`、`diff`、`vs_template`） |
 
@@ -125,7 +126,7 @@
 
 | 欄位 | 說明 |
 |---|---|
-| `items[]` | 各項 case：`id` 識別碼、`no` 項次、`path` 主測試項目／次項目／子項目（上面有群組標題時，最前面多一個標題）、`action` 測試內容、`expected` 預期結果、`links` 「對應全檢表」欄寫的項目、`hash` 內容的雜湊 |
+| `items[]` | 各項 case：`id` 識別碼、`no` 項次、`path` 主測試項目／次項目／子項目（上面有群組標題時，最前面多一個標題）、`action` 測試內容、`expected` 預期結果、`links` 「對應全檢表」欄寫的項目、`hash` 內容的雜湊（不含項次；內容完全相同的，用第幾次出現區分） |
 | `list_sha256` | 整份 case 的雜湊 |
 | `sources.<遊戲商>` | 這間遊戲商的 case 從哪裡讀的，以及下表的欄位 |
 
@@ -137,11 +138,11 @@
 | `rows` | 每一項在第幾列 |
 | `replaced` | 每個名稱換掉幾處 |
 | `leftover_template_name` | 表單的分頁裡還留著幾處公版的名稱 |
-| `group_titles[]` | 沒有項次、當成群組標題的列：`row` 第幾列、`title` 寫了什麼、`cases` 下面有哪幾項；跟上面的主測試項目相同、當成空白列的，`cases` 是空的 |
+| `group_titles[]` | 沒有項次、當成群組標題的列：`row` 第幾列、`title` 寫了什麼、`cases` 下面有哪幾項；合併的儲存格多蓋住、當成空白列的，`cases` 是空的 |
 | `near_misses[]` | 寫法不同、沒有換掉的名稱：`id` 哪一項、`field` 哪一欄（`path`、`action`、`expected`）、`text` 原文 |
 
 - **識別碼**：`<類型>/<區段>/<名稱>#<第幾次出現>` 或 `case/<項次>`。同名的項目各有自己的識別碼。
-- **`{遊戲商}`**：文字裡的遊戲商名稱一律存成 `{遊戲商}`，顯示時才換成這次的遊戲商。同一項 case 換一間遊戲商測，雜湊不變，確認過的測法可以沿用。
+- **`{遊戲商}`**：文字裡的遊戲商名稱一律存成 `{遊戲商}`，顯示時才換成這次的遊戲商。同一項 case 換一間遊戲商測、或只有項次改了，雜湊不變，確認過的測法可以沿用。
 
 ### lists-seen.json
 
@@ -199,7 +200,7 @@
 
 ## 4. 計畫（plan.json）
 
-由 AI 寫，`plan_validate.py` 檢查。`method.text`、`expect`、`fail_when`、`search_places` 要提到遊戲商時寫 `{遊戲商}`；寫了名稱、或很像名稱的字，都會被擋下。
+由 AI 寫，`plan_validate.py` 檢查。`method.text`、`expect`、`fail_when`、`search_places` 要提到遊戲商時寫 `{遊戲商}`；寫了名稱、或很像名稱的字，都會被擋下。也不寫 case 的編號（`case 3`、案例 3）或「同上」：表單增刪以後會變，記住的測法就指到別的 case。
 
 | 欄位 | 說明 |
 |---|---|
@@ -257,6 +258,7 @@
 |---|---|
 | `seq`、`ts` | 編號、寫入時間；由程式給 |
 | `item_id`、`provider`、`platform` | 哪一項、哪間遊戲商、固定是 `PC` |
+| `label` | 寫入當時這一項的名稱，遊戲商寫成 `{遊戲商}`；清單改過以後，報告照這個名稱列；由程式填 |
 | `target` | 對象：`game` 哪款遊戲、`entrance` 哪個入口；整間測一次的兩個都是 `null` |
 | `kind`、`scope` | 寫入當時計畫的檢查種類與範圍 |
 | `basis_sha256` | 寫入當時這一項的內容、做法、預期、未通過的情況、檢查種類、範圍、`motion`、是不是只由 case 判定，合起來的雜湊；之後清單或計畫改了其中任何一個，這一筆就不算數 |
@@ -267,7 +269,7 @@
 | `reason_code` | 無法測試的原因；其他是 `null` |
 | `note` | 補充說明 |
 
-寫入時給程式的檔案不用寫 `type`、`seq`、`ts`、`scope`、`basis_sha256`、`method`，`evidence` 只寫路徑（`evidence/<檔名>`）。
+寫入時給程式的檔案不用寫 `type`、`seq`、`ts`、`label`、`scope`、`basis_sha256`、`method`，`evidence` 只寫路徑（`evidence/<檔名>`）。
 
 證據檔要是截圖（png、jpg、webp），直接放在 `evidence/` 裡、不分子資料夾。同一張截圖不能當成同一項同一個對象的第二次觀測；重新操作後要存成新的檔名。重新截的圖內容剛好完全相同時可以寫入，會註記 `same_image`，列在報告最前面。
 
@@ -275,7 +277,7 @@
 
 | 欄位 | 說明 |
 |---|---|
-| `seq`、`ts`、`item_id`、`provider`、`scope`、`basis_sha256` | 同結果列 |
+| `seq`、`ts`、`item_id`、`label`、`provider`、`scope`、`basis_sha256` | 同結果列 |
 | `target` | 只裁決一款遊戲或一個入口；兩個都是 `null` 時裁決整項 |
 | `verdict`、`answer` | 測試人員決定的結果；事前確認是 `answered` 加上答案 |
 | `quote` | 測試人員的原話 |
@@ -294,8 +296,8 @@
 
 | `type` | 欄位 |
 |---|---|
-| `skip` 這次不測、`unskip` 改回要測 | `item_id`、`item_hash` 當時這一項內容的雜湊、`provider`（`null` 是全部遊戲商）、`quote`。以最新的一筆為準；清單改過、雜湊不同時不再適用 |
-| `substitute` 換替補 | `provider`、`from` 打不開的遊戲、`to` 替補。同一個 `is_launch` 的項目在那款遊戲算數的未通過要有三次，打得開以後重新算；最後一次打得開、或測試人員裁決打得開的不能換。計畫改過以後，`from` 不再要測、或 `to` 不是計畫的替補時不再適用 |
+| `skip` 這次不測、`unskip` 改回要測 | `item_id`、`label` 與 `item_hash` 當時這一項的名稱與內容的雜湊、`provider`（`null` 是全部遊戲商）、`quote`。以最新的一筆為準；清單改過、雜湊不同時不再適用 |
+| `substitute` 換替補 | `provider`、`from` 打不開的遊戲、`to` 替補。同一個 `is_launch` 的項目在那款遊戲算數的未通過要有三次。打得開（通過，或測試人員裁決通過）以後重新算，最後一次打得開的不能換；測試人員裁決這款未通過時，之前的未通過全部算（對整項裁決未通過，不算對這款遊戲的裁決）。計畫改過以後，`from` 不再要測、或 `to` 不是計畫的替補時不再適用 |
 
 ## 9. 驗證結果（checks-validated.json）
 
@@ -306,7 +308,7 @@
 | `rows[]` | 每一筆結果：`key`（項目、遊戲商、遊戲、入口）、`kind`、`evaluated` 有沒有算出結果、`valid` 算不算數、`verdict` 結果、`answer` 答案、`allowed` 事前確認可選的答案、`evidence` 證據檔、`problems` 不算數的原因、`flags` 註記、`needs_audit` 要不要複查、`row_sha256` 內容的雜湊。截圖後來被改過或不見的，有結果但不算數 |
 | `open` | 要重測的結果的編號：不算數，那個對象現在還要測，之後沒有算數的結果、也沒有裁決 |
 | `bad_lines`、`voided_lines` | 三個紀錄檔裡讀不出來的行；已經作廢的行。都有 `log`、`line` |
-| `rulings`、`stale_rulings` | 有效的裁決；計畫改過、不再適用的裁決 |
+| `rulings`、`stale_rulings` | 有效的裁決；清單或計畫改過、不再適用的裁決 |
 | `counts` | 筆數：`rows`、`valid`、`rejected`、`open`、`late`、`bad_lines` |
 
 `problems` 的代碼：
@@ -325,9 +327,9 @@
 | `answer_not_allowed` | 答案不在可選的答案裡 |
 | `verdict_not_allowed` | 這種檢查不能填這個結果 |
 | `evidence_changed` | 證據檔在登記後被改過或不見了 |
-| `entry_changed` | 清單或計畫改過，這筆不再算數 |
+| `entry_changed` | 清單或計畫改過，這筆不再算數：項目的內容或判斷方式跟寫入時不同，或這間遊戲商現在不測這一項（類型改過、從計畫拿掉） |
 
-`flags`：`ai_verdict_differs` 程式算的結果跟 AI 填的不同，用程式的；`late_write` 寫入時間比證據晚 30 分鐘以上；`same_image` 截圖內容跟同一項、同一個對象前一次的觀測完全相同。
+`flags`：`ai_verdict_differs` 程式算的結果跟 AI 填的不同，用程式的；`late_write` 寫入時間比證據晚 30 分鐘以上；`same_image` 有截圖的內容跟同一項、同一個對象之前的觀測完全相同，是哪幾張列在 `same_images`。
 
 ## 10. 複查
 
@@ -377,11 +379,11 @@
 ### 合成一項的狀態
 
 - 逐款遊戲的項目看每款主要遊戲，換過替補的看替補；`is_launch` 的項目另外保留原本打不開的那一款。逐個入口的項目只看主要入口。
-- 有任何一個是未通過、待人工確認、待複查、沒測，就是它（照這個順序）；其餘有一個通過就是通過；全部無此功能才是無此功能；全部無法測試時待人工確認。
-- 只有一個對象、而且是無法測試時，也是待人工確認。
+- 有任何一個是未通過、待人工確認、待複查、沒測，就是它（照這個順序）；其餘有一個通過就是通過；全部無此功能才是無此功能；全部無法測試時待人工確認，已經由測試人員逐個裁決過的就是無法測試。
+- 只有一個對象、而且是無法測試時，也是待人工確認。這兩種，還沒裁決過的對象都標成待人工確認；整項因為 case 算在未通過時，也還是要測試人員確認。
 - 全檢表的一項由自己的結果與 `derive_from` 的 case 合起來，規則相同。
 - 事前確認答「是」的功能，`governs` 列出的項目不能整間是無此功能，改為待人工確認。測試人員裁決整項無此功能時已經答「是」的，照裁決；裁決以後才變成「是」的，要重新確認。
-- 對整項的裁決優先於以上規則。之後要測的遊戲、入口或依據的 case 變了，它或它的 case 多了結果列、依據的那幾筆變了，或又對其中一部分做了不同的裁決，就是待人工確認。
+- 對整項的裁決優先於以上規則；只有裁決無此功能或無法測試、而判定它的 case 有未通過的，整項還是未通過。之後要測的遊戲、入口或依據的 case 變了，它或它的 case 多了結果列、依據的那幾筆變了，或又對其中一部分做了不同的裁決，就是待人工確認。
 
 ### 原因
 
@@ -424,7 +426,7 @@
 | `can_do` | 還有事可以做的項數：要測、要複查、要測試人員決定、要重測的。這一版不能測的、指定不測的不算。`completion` 是 `incomplete`、這裡是 0，就是只剩這一版不能測的 |
 | `reasons` | `not_tested`、`unaudited`、`pending_human` 各幾項；`failed_unfinished` 未通過、但還有遊戲沒有結果的項數；`rejected_rows` 被拒絕的紀錄、`to_redo` 其中要重測的（第 9 節的 `open`）、`late_writes` 事後補登、`bad_lines` 讀不出來的行；`approval` 確認紀錄不符的代碼 |
 | `counts` | 全檢表 `checklist`、test case `cases`、事前確認 `prechecks` 各狀態的項數 |
-| `checklist`、`cases`、`prechecks` | 每一項的 `state`、`reason`、`targets`（各對象的狀態與結果列編號）、`unfinished`（還沒有結果的遊戲或入口；對整項決定過的是空的）；事前確認另有 `answer`，全檢表另有 `parts`（`own` 自己的狀態、`cases` 各 case 的狀態） |
+| `checklist`、`cases`、`prechecks` | 每一項的 `state`、`reason`、`targets`（各對象的狀態與結果列編號）、`unfinished`（沒測、待複查或待人工確認的遊戲或入口，`-` 是整間測一次的；對整項決定過的是空的）、`to_test`（其中沒測、要去測的）；事前確認另有 `answer`，全檢表另有 `parts`（`own` 自己的狀態、`cases` 各 case 的狀態） |
 | `other_games` | 不影響結果的遊戲（被換掉的、替補、第二個會員的），有算數的結果才列：`<遊戲>.<識別碼>` 的 `state`、`reason`、`rows` |
 | `other_entrances` | 主要入口以外的入口，寫法同上；不影響完成度 |
 | `sampled` | `main` 計畫的主要遊戲、`substitutes` 換過的替補、`total_games` 大廳的遊戲數 |

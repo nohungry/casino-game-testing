@@ -35,6 +35,7 @@ class Append(unittest.TestCase):
         self.assertEqual([add_row(self, self.s, x).returncode for x in ("case/1", "廠商名稱#1")], [0, 0])
         a, b = jsonl(self.s, "checks.jsonl")
         self.assertEqual((a["seq"], b["seq"], a["type"], a["scope"]), (1, 2, "row", "provider"))
+        self.assertEqual(a["label"], "case 1 遊戲入口／遊戲商入口／電腦版：看{遊戲商}的遊戲商入口")
         self.assertRegex(a["ts"], r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$")
         self.assertEqual(len(a["evidence"][0]["sha256"]), 64)
 
@@ -248,6 +249,7 @@ class Append(unittest.TestCase):
         says("計畫沒有要測", "unskip", "--item", "電子/測試內容/金額顯示#1")
         done("skip", "--item", "case/1", "--provider", "甲")
         says("計畫沒有遊戲商「丙」", "unskip", "--item", "case/1", "--provider", "丙")
+        says("清單裡沒有 case/9", "unskip", "--item", "case/9", "--provider", "乙")
         says("沒有「這次不測」的決定", "unskip", "--item", "case/1", "--provider", "乙")  # 不測的是甲
         done("unskip", "--item", "case/1")
         replace = lambda name, old, new: ("substitute", "--provider", name, "--from", old, "--to", new)
@@ -357,6 +359,8 @@ class Append(unittest.TestCase):
         self.assertEqual(self.cli("skip", "--item", item, stdin="這次不用測"), 0)
         self.assertEqual([back(words=""), back(item="case/9"), back("--provider", "丙"), back(), back()], [2, 2, 2, 0, 2])
         self.assertEqual([x["type"] for x in jsonl(self.s, "plan-changes.jsonl")], ["skip", "unskip"])
+        left_out = "電子/測試內容/金額顯示#1"  # 計畫本來就不測的，說錯了也要能改回來
+        self.assertEqual((back(item=left_out), self.cli("skip", "--item", left_out, stdin="金額不用測"), back(item=left_out), back(item=left_out)), (2, 0, 0, 2))
 
     def test_substitute_only_after_three_failed_launches_and_in_order(self):
         s, _ = self.fresh()  # 計畫裡「開啟遊戲」的項目是遊戲入口圖
@@ -409,12 +413,24 @@ class Append(unittest.TestCase):
         passed = lambda s: self.assertEqual(add_row(self, s, "遊戲入口圖#1", target=self.G("G1")).returncode, 0)
         ruled = lambda *args: lambda s: self.assertEqual(self.ruling(img, *args, s=s), 0)
 
+        def another_game(s):  # 打得開；對整項裁決未通過，說的是別款遊戲
+            passed(s)
+            for _ in range(2):
+                add_row(self, s, "遊戲入口圖#1", target=self.G("G2"), verdict="fail")
+            self.assertEqual(self.ruling(img, "--verdict", "fail", s=s), 0)
+
+        def another_game_opens(s):  # 裁決通過的是別款遊戲
+            add_row(self, s, "遊戲入口圖#1", target=self.G("G2"), verdict="fail")
+            self.assertEqual(self.ruling(img, "--game", "G2", "--verdict", "pass", s=s), 0)
+
         def lost(s):  # 打得開那一次的截圖後來不見了，不會因此變成打不開
             passed(s)
             os.remove(os.path.join(s, jsonl(s, "checks.jsonl")[-1]["evidence"][0]["path"]))
 
         for name, after, rc in (("passed_later", passed, 2), ("passed_then_lost", lost, 2), ("ruled_pass", ruled("--game", "G1", "--verdict", "pass"), 2),
-                                ("ruled_fail", ruled("--game", "G1", "--verdict", "fail"), 0), ("whole_item_ruled_pass", ruled("--verdict", "pass"), 2)):
+                                ("ruled_fail", ruled("--game", "G1", "--verdict", "fail"), 0), ("whole_item_ruled_pass", ruled("--verdict", "pass"), 2),
+                                ("whole_item_ruled_fail", ruled("--verdict", "fail"), 0), ("ruled_fail_because_of_another_game", another_game, 2),
+                                ("another_game_ruled_pass", another_game_opens, 0)):
             with self.subTest(name):
                 s, _ = self.fresh()
                 for _ in range(3):
@@ -429,6 +445,26 @@ class Append(unittest.TestCase):
         for _ in range(3):
             add_row(self, s, "遊戲入口圖#1", target=self.G("G1"), verdict="fail")
         self.assertEqual(self.cli("substitute", "--provider", "甲", "--from", "G1", "--to", "G6", s=s), 0)  # 先打得開，後來三次都打不開
+
+    def test_failed_launches_are_counted_again_after_the_game_opened(self):
+        """打得開（通過，或測試人員裁決通過）以後，又有三次打不開就能換；測試人員說這款打不開時，之前的全部算。"""
+        img = "電子/測試內容/遊戲入口圖#1"
+        steps = {"一筆未通過": lambda s: add_row(self, s, "遊戲入口圖#1", target=self.G("G1"), verdict="fail"), "一筆通過": lambda s: add_row(self, s, "遊戲入口圖#1", target=self.G("G1")),
+                 "這款裁決通過": lambda s: self.ruling(img, "--game", "G1", "--verdict", "pass", s=s), "這款裁決未通過": lambda s: self.ruling(img, "--game", "G1", "--verdict", "fail", s=s),
+                 "整項裁決通過": lambda s: self.ruling(img, "--verdict", "pass", s=s), "整項裁決未通過": lambda s: self.ruling(img, "--verdict", "fail", s=s),
+                 "動畫裁決通過": lambda s: (add_row(self, s, "遊戲動畫#1", target=self.G("G1")), self.ruling("電子/測試內容/遊戲動畫#1", "--game", "G1", "--verdict", "pass", s=s))}
+        bad, good = "一筆未通過", "一筆通過"
+        for done, rc, words in (
+            ((bad, good, "這款裁決通過", bad, bad), 2, "未通過 2 次"), ((bad, good, "這款裁決通過", bad, bad, bad), 0, ""), ((bad, "整項裁決通過", bad, bad, bad, "整項裁決未通過"), 0, ""),
+            ((bad, bad, bad, "這款裁決通過", "這款裁決未通過"), 0, ""), ((bad, bad, good, "這款裁決未通過"), 2, "未通過 2 次"), ((bad, bad, bad, "動畫裁決通過"), 0, ""),
+            ((bad, bad, bad, "這款裁決未通過", good), 2, "打得開（"), ((bad, bad, bad, "這款裁決未通過", good, bad, bad), 2, "未通過 2 次"),
+        ):
+            with self.subTest(done):
+                s, _ = self.fresh()
+                for step in done:
+                    steps[step](s)
+                r = run("checks_append.py", "substitute", "--session", s, "--provider", "甲", "--from", "G1", "--to", "G6")
+                self.assertEqual((r.returncode, words in r.stdout), (rc, True), r.stdout)
 
     def test_failed_launches_are_counted_for_one_item(self):
         """全檢表與 case 都標成開啟遊戲時，一次打不開會寫兩筆；兩次不能當成四次。"""

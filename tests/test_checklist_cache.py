@@ -44,6 +44,13 @@ class Cache(unittest.TestCase):
         self.assertIn(self.ITEM + "廠商名稱#1", j["unknown"])
         self.assertEqual(j["known"]["電子/事前確認/是否有大廳#1"]["governs"], [self.ITEM + "遊戲動畫#1"])
 
+    def test_cases_that_only_got_another_number_are_known(self):
+        """中間刪掉一項，後面的往前遞補：確認過的測法還是要認得。"""
+        _, home = self.stored()
+        j = self.suggest(std_session(self, home=home, case_rows=cases_rows(CASES[1:]))[0], home)
+        self.assertEqual((j["known"]["case/1"]["scope"], j["known"][self.ITEM + "遊戲入口圖#1"]["derive_from"]), ("game", ["case/1"]))  # 原本的 case 2
+        self.assertIn(self.ITEM + "廠商入口圖#1", j["unknown"])  # 它依據的 case 刪掉了
+
     def test_methods_carry_over_to_another_provider(self):
         _, home = self.stored()
         j = self.suggest(std_session(self, provider="乙", home=home)[0], home)
