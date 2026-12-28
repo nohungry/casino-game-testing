@@ -9,6 +9,7 @@
 """
 import atexit
 import contextlib
+import csv
 import hashlib
 import importlib
 import io
@@ -249,6 +250,16 @@ def put_capture(tc, d, key, rows, nums=None, book_id="BOOKPROV0001", gid="1"):
     return _put(tc, d, key, sheet_payload(rows, nums, book_id, gid))
 
 
+def put_csv(tc, d, key, rows, book_id="BOOKPROV0001", gid="1"):
+    """測試人員自己下載的 csv 存成的擷取檔，回傳路徑。"""
+    source = os.path.join(temp_dir(tc), "tab.csv")
+    with open(source, "w", encoding="utf-8-sig", newline="") as f:
+        csv.writer(f).writerows(rows)
+    r = call("sheet_capture.py", "put-csv", "--dir", d, "--name", key, "--file", source, "--book-id", book_id, "--gid", gid)
+    tc.assertEqual(r.returncode, 0, r.stderr)
+    return os.path.join(d, key + ".json")
+
+
 def put_index(tc, d, key, book_id, title, tabs):
     """一本試算表分頁清單的擷取檔，回傳路徑。"""
     return _put(tc, d, key, index_payload(title, tabs, book_id))
@@ -399,7 +410,7 @@ _FROM_CASE = {"method": {"source": "case", "text": "照 test case"}}
 _PLAN_BY_NAME = {
     "廠商入口圖": {"derive": "case/1", "only_by_case": True},
     "廠商名稱": {"kind": "text_match", "method": {"source": "supplement", "text": "比對前台顯示的{遊戲商}名稱與後台的遊戲商名稱"}},
-    "遊戲入口圖": {"scope": "game", "derive": "case/2"},
+    "遊戲入口圖": {"scope": "game", "derive": "case/2", "is_launch": True},
     "金額顯示": {"scope": "game", **_NOT_YET},
     "遊戲動畫": {"scope": "game", "motion": True},
     "case 1": _FROM_CASE,
@@ -433,6 +444,8 @@ def _plan_entry(item, case_ids):
     }
     if only_by_case and entry["derive_from"]:
         entry.update(own_test=False, **_FROM_CASE)
+    if entry["will_test"] is False and entry["skip_reason"] is None:
+        raise AssertionError(f"樣本 {item['name']} 不會測，要寫原因")
     return json.loads(json.dumps(entry))  # 各項不共用同一個物件
 
 

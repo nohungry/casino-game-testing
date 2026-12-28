@@ -233,8 +233,8 @@ class ProviderStatus:
 
     @staticmethod
     def completion(found, reasons):
-        if reasons["bad_lines"] or reasons["approval"] or reasons["failed_unfinished"] or any(state in OPEN for state in found):
-            return "incomplete"
+        if not found or reasons["bad_lines"] or reasons["approval"] or reasons["failed_unfinished"] or any(state in OPEN for state in found):
+            return "incomplete"  # 一項都沒有，是清單沒有準備好
         return "complete_with_exclusions" if "excluded" in found else "complete"
 
 

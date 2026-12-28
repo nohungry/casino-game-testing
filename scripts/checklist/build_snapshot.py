@@ -244,8 +244,8 @@ def _read_inputs(session):
         raise Refused(f"--session：{session} 裡的檔案不完整，要先執行 book_tabs.py（{type(e).__name__}）")
 
 
-def build(session):
-    """lists/test-list.json 的內容。"""
+def read_lists(session):
+    """現在讀到的分頁整理成的清單內容，不含產生的時間與跟其他清單的差異。"""
     tabs, entries, template_cases = _read_inputs(session)
 
     checklists = {}
@@ -263,8 +263,22 @@ def build(session):
         items = one_case_list(case_lists)
         cases = {"items": items, "list_sha256": common.sha256_text(common.canon([[case["id"], case["hash"]] for case in items])), "sources": sources}
 
-    snapshot = {"schema": 1, "built_at": common.now_ts(), "verdict_labels": VERDICT_LABELS, "checklists": checklists, "cases": cases}
-    return {**snapshot, **differences(session, snapshot, tabs), "sha256": content_hash(snapshot)}
+    return {"schema": 1, "verdict_labels": VERDICT_LABELS, "checklists": checklists, "cases": cases}
+
+
+def is_current(session, snapshot):
+    """清單存檔是不是照現在讀到的分頁產生的。遊戲商或分頁改過、沒有重新產生清單時，少掉的項目在存檔裡看不出來。"""
+    try:
+        return content_hash(read_lists(session)) == content_hash(snapshot)
+    except Refused:
+        return False
+
+
+def build(session):
+    """lists/test-list.json 的內容。"""
+    snapshot = read_lists(session)
+    tabs = common.read_session(session, "lists", "tabs.json")
+    return {**snapshot, "built_at": common.now_ts(), **differences(session, snapshot, tabs), "sha256": content_hash(snapshot)}
 
 
 def counts(snapshot):

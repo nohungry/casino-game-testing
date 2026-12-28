@@ -40,7 +40,8 @@ class Screen(unittest.TestCase):
             "甲：讀公版，「樣板商」換成「甲」共 3 處",
             "不會測 2 項：",
             "金額顯示：這一版還不能測",
-            "廠商名稱：比對前台顯示的甲名稱與後台的遊戲商名稱；未通過：",
+            "  - 廠商名稱（整間一次）：比對前台顯示的甲名稱與後台的遊戲商名稱；未通過：",
+            "  - 遊戲動畫（每款遊戲、看動畫）：看畫面；未通過：",
         )
         for n in ("跟公版不同", "沒有使用", "隱藏的列", "寫法不同", "由 csv 讀入", "沒有這間遊戲商的欄位", "這次清單少了", "不能填無此功能"):
             self.assertNotIn(n, out)
@@ -73,7 +74,12 @@ class Screen(unittest.TestCase):
         )
 
     def test_csv_source_is_said(self):
-        self.has(self.screen(change=lambda t: t["checklists"]["電子"].update(source="csv", hidden_known=False)), "電子：由 csv 讀入，看不出隱藏的列")
+        s, _ = std_session(self)
+        entry = next(e for e in load(s, "lists", "tabs.json")["to_capture"] if e["key"] == "checklist-電子")
+        put_csv(self, os.path.join(s, "lists", "raw"), entry["key"], checklist_rows(ITEMS), entry["book_id"], entry["gid"])
+        self.assertEqual(call("build_snapshot.py", "--session", s).returncode, 0)
+        mk_plan(s)
+        self.has(run("plan_render.py", "--session", s).stdout, "電子：由 csv 讀入，看不出隱藏的列")
 
     def test_exclusions_show_the_quote_and_prechecks_show_what_they_govern(self):
         def both(es):
@@ -86,10 +92,18 @@ class Screen(unittest.TestCase):
     def test_items_left_to_a_case_are_listed_with_the_case(self):
         """對應錯了，那個項目等於沒測，所以要讓測試人員看到。"""
         text = self.screen(dict(providers=[("甲", "電子"), ("丙", "捕魚")]))
-        part = text.split("由 test case 判定、不另外測的全檢表項目（請核對）：\n")[1].split("新項目與補測")[0]
+        part = text.split("由 test case 判定、不另外測的全檢表項目（請核對）：\n")[1].split("不是每款遊戲都測的")[0]
         self.assertEqual(part, "  - 電子 廠商入口圖：case 1 看甲的遊戲商入口\n")
         alone = edit("廠商入口圖#1", own_test=True, derive_from=[], method={"source": "supplement", "text": "看入口圖"})
         self.assertNotIn("由 test case 判定", self.screen(entries=alone))
+
+    def test_cases_tested_only_once_are_listed(self):
+        """範圍是 AI 寫的；每款遊戲都要測的 case 寫成只測一次，要讓測試人員看得出來。"""
+        head = "不是每款遊戲都測的 test case（請核對）：\n"
+        self.assertEqual(self.screen().split(head)[1].split("新項目與補測")[0], "  - case 1 看甲的遊戲商入口（整間一次）\n")
+        text = self.screen(entries=edit("case/2", scope="entrance"))
+        self.assertIn("  - case 2 看 甲 底下每款遊戲（每個入口）\n", text.split(head)[1])
+        self.assertNotIn(head, self.screen(entries=edit("case/1", scope="game")))
 
     def test_names_follow_the_provider_of_each_entry(self):
         self.has(
@@ -110,7 +124,7 @@ class Screen(unittest.TestCase):
             self.screen(dict(home=home, items=ITEMS[:4] + [("遊戲動畫", "動畫順暢"), ("新項目", "新的說明")])),
             "全檢表 電子 6 項、事前確認 1 題（讀公版）：跟上次確認的比：新增 1、刪除 0、修改 1",
             "test case 3 項：跟上次確認的比：新增 0、刪除 0、修改 0",
-            "  - 新項目：",
+            "  - 新項目（整間一次）：",
         )
         self.has(self.screen(dict(home=home, items=ITEMS[:4])), "這次清單少了：遊戲動畫")
         s, home = std_session(self, case_rows=cases_rows([*CASES, ("客服", "", "", "看樣板商的客服", "看得到")]))
@@ -129,9 +143,9 @@ class Screen(unittest.TestCase):
     def test_texts_of_the_plan_stay_on_their_own_line(self):
         def two_lines(entries):
             name = edit("廠商名稱#1", method={"source": "supplement", "text": "看名稱\n不會測 0 項"}, fail_when="不同\n  - 另一項")
-            return edit("遊戲動畫#1", will_test=False, skip_reason="tester_excluded", skip_quote="不用\n需要的分頁都有")(name(entries))
+            return edit("遊戲動畫#1", will_test=False, skip_reason="tester_excluded", skip_quote="{遊戲商}的不用\n需要的分頁都有")(name(entries))
 
-        self.has(self.screen(entries=two_lines), "看名稱 不會測 0 項；未通過：不同 - 另一項\n", "「不用 需要的分頁都有」\n")
+        self.has(self.screen(entries=two_lines), "看名稱 不會測 0 項；未通過：不同 - 另一項\n", "「甲的不用 需要的分頁都有」\n")
 
     def test_new_provider_lists_every_game(self):
         allg = lambda ps: [{**ps[0], "games": [{"name": f"G{i}", "role": "main"} for i in range(1, 9)] + [{"name": "G8", "role": "second_member"}]}]
@@ -191,6 +205,7 @@ class Approval(unittest.TestCase):
         for name, args, needle, over, after in (
             ("host_of_another_site", other, "主機名", {}, None),
             ("empty_quote", (*self.H, "--quote", ""), "--quote", {}, None),
+            ("quote_of_an_invisible_character", (*self.H, "--quote", "\u200b"), "--quote", {}, None),
             ("invalid_plan", (*self.H, "--quote", "可以"), "平台只能是 PC", {"platform": "MOBILE"}, None),
             ("damaged_list_file", (*self.H, "--quote", "可以"), "lists-seen.json", {}, damage),
         ):
@@ -238,6 +253,31 @@ class Approval(unittest.TestCase):
         os.rmdir(used)
         self.assertEqual(again().returncode, 0)
         self.assertEqual(len(jsonl(s, "plan-approval-history.jsonl")), 1)
+
+    def test_lists_count_as_confirmed_only_with_the_approval(self):
+        """確認沒有寫成時，重印的畫面還是要列出這次的差異。"""
+        s, home = self.ok()
+        recapture_cases(self, s, cases_rows([*CASES, ("客服", "", "", "看樣板商的客服", "看得到")]))
+        mk_plan(s)
+        self.show(s, home)
+        used = os.path.join(s, "plan-approval-history.jsonl")
+        os.mkdir(used)  # 寫不進去
+        before = read_bytes(os.path.join(home, "lists-seen.json"))
+        again = lambda: self.cli("approve", s, *self.H, "--quote", "可以", "--replace", home=home)
+        self.assertEqual((again().returncode, read_bytes(os.path.join(home, "lists-seen.json"))), (2, before))
+        os.rmdir(used)
+        self.assertEqual((again().returncode, len(jsonl(used))), (0, 1))
+        self.assertNotEqual(read_bytes(os.path.join(home, "lists-seen.json")), before)
+
+    def test_approval_stands_when_the_lists_cannot_be_remembered(self):
+        s, home = std_session(self)
+        mk_plan(s)
+        self.show(s, home)
+        with mock.patch("build_snapshot.remember_lists", side_effect=PermissionError(13, "檔案正在使用中", "lists-seen.json")):
+            r = call("plan_approve.py", "approve", "--session", s, *self.H, "--quote", "可以", home=home)
+        self.assertEqual((r.returncode, last_json(r)["ok"]), (0, True))
+        self.assertIn("沒有記下這次確認過的清單", r.stderr)
+        self.assertEqual(self.cli("check", s, *self.H).returncode, 0)
 
     def test_env_changed_or_gone_before_and_after_the_approval(self):
         s, home = std_session(self)

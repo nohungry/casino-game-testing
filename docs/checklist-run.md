@@ -194,10 +194,11 @@
 
 ## 4. 計畫（plan.json）
 
-由 AI 寫，`plan_validate.py` 檢查。`method.text`、`expect`、`fail_when`、`search_places` 要提到遊戲商時寫 `{遊戲商}`。
+由 AI 寫，`plan_validate.py` 檢查。`method.text`、`expect`、`fail_when`、`search_places` 要提到遊戲商時寫 `{遊戲商}`；寫了名稱、或很像名稱的字，都會被擋下。
 
 | 欄位 | 說明 |
 |---|---|
+| `schema` | 固定是 1 |
 | `snapshot_sha256` | 計畫依據的清單（`test-list.json` 的 `sha256`） |
 | `platform` | 固定是 `PC` |
 | `providers[]` | 每間遊戲商：`name`、`type`、`entrances`、`total_games`、`games_evidence`、`games` |
@@ -214,14 +215,14 @@
 | `id` | 清單的識別碼 |
 | `scope` | 範圍：`game` 每款遊戲、`entrance` 每個入口、`provider` 整間遊戲商 |
 | `kind` | 檢查種類（第 3 節） |
-| `method` | `text` 是做法。`source` 是 `case` 照 test case（適用的每一間遊戲商都要有那個 case），或 `supplement` 補測，由 AI 自己寫 |
-| `own_test`、`derive_from` | 全檢表項目：自己測，或由哪些 case 判定；`own_test` 是 `false` 時只看那些 case。那些 case 這次都要測；有一個不測，這一項要改成自己測，或也寫不會測 |
+| `method` | `text` 是做法。`source` 是 `case` 照 test case，或 `supplement` 補測，由 AI 自己寫。全檢表項目只由 case 判定的寫 `case`，自己測的寫 `supplement`；事前確認寫 `supplement` |
+| `own_test`、`derive_from` | 全檢表項目：自己測，或由哪些 case 判定；`own_test` 是 `false` 時只看那些 case，適用的每一間遊戲商都要有。那些 case 這次都要測；有一個不測，這一項要改成自己測，或也寫不會測 |
 | `expect`、`fail_when` | 預期、什麼情況算未通過 |
 | `search_places` | 要找過哪些地方，才能說沒有這個功能 |
 | `needs` | 需要的能力：`look` 看畫面、`bet` 下注、`reports` 讀報表、`second_account` 第二個帳號、`settings` 改設定、`activity` 活動 |
-| `will_test`、`skip_reason`、`skip_quote` | 會不會測；不會測的原因（第 3 節）；測試人員指定不測時的原話 |
+| `will_test`、`skip_reason`、`skip_quote` | 會不會測；不會測的原因（第 3 節）；測試人員指定不測時的原話。會測的項目，原因與原話是 `null` |
 | `motion` | 動畫或視訊：要三張不同時間的截圖 |
-| `is_launch` | 「開啟遊戲」的項目：打不開就是這一項未通過，換替補遊戲也不會消失 |
+| `is_launch` | 「開啟遊戲」的項目：打不開就是這一項未通過，換替補遊戲也不會消失。有列替補的遊戲商至少要有一個；範圍是 `game`，而且要有自己的結果：全檢表項目只由 case 判定時，標在那個 case |
 | `governs` | 只有事前確認：這一題答「是」時，哪些項目不能整間填無此功能 |
 
 ## 5. 確認紀錄（plan-approval.json）

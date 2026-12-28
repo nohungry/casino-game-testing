@@ -331,7 +331,7 @@ class Build(unittest.TestCase):
         self.assertEqual(item(), ("pending_human", "new_rows_after_ruling"))  # a row of a case it is answered by reopens it too
 
     def test_substitute_replaces_the_game_for_other_items_but_not_for_the_launch_item(self):
-        s, home = self.fresh(entries=edit("遊戲入口圖#1", is_launch=True))
+        s, home = self.fresh()
         for _ in range(3):
             self.games("遊戲入口圖#1", ("G1",), s, verdict="fail")
         self.cli("substitute", "--provider", "甲", "--from", "G1", "--to", "G6", s=s)
@@ -349,7 +349,7 @@ class Build(unittest.TestCase):
         )
 
     def test_rows_on_games_that_do_not_count_are_listed(self):
-        s, home = self.fresh(entries=edit("遊戲入口圖#1", is_launch=True))
+        s, home = self.fresh()
         for _ in range(2):
             self.games("遊戲動畫#1", ("G1", "G7"), s, verdict="fail")
         for _ in range(3):
@@ -431,7 +431,7 @@ class Build(unittest.TestCase):
         )
 
     def test_decisions_for_one_provider_do_not_count_for_another(self):
-        s, home = self.fresh(dict(providers=[("甲", "電子"), ("乙", "電子")]), entries=edit("遊戲入口圖#1", is_launch=True))
+        s, home = self.fresh(dict(providers=[("甲", "電子"), ("乙", "電子")]))
         here = dict(s=s, home=home)
         self.cli("skip", "--item", self.ANIM, "--provider", "甲", "--quote", "這次不用測", **here)
         add_row(self, s, "case/1", verdict="fail")
@@ -494,6 +494,13 @@ class Build(unittest.TestCase):
         self.rule(self.ITEM, "--verdict", "fail")
         self.rule(self.ITEM, "--verdict", "pass")
         self.assertEqual(self.st()["checklist"][self.ITEM]["state"], "pass")
+
+    def test_nothing_to_test_is_not_complete(self):
+        """清單裡沒有這間遊戲商的項目：是清單沒有準備好，不是測完了。"""
+        nothing = {"bad_lines": 0, "approval": [], "failed_unfinished": 0}
+        for found, want in (([], "incomplete"), (["pass"], "complete"), (["pass", "excluded"], "complete_with_exclusions")):
+            with self.subTest(found):
+                self.assertEqual(status.ProviderStatus.completion(found, nothing), want)
 
     def test_complete(self):
         p = self.st(*self.full())

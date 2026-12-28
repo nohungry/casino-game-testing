@@ -147,7 +147,7 @@ def skipped_lines(plan, texts):
         return []
     lines = [f"不會測 {len(skipped)} 項："]
     for entry in skipped:
-        quote = f"「{common.norm(entry['skip_quote'])}」" if entry["skip_reason"] == "tester_excluded" else ""
+        quote = f"「{texts.fill(entry['skip_quote'], entry['id'])}」" if entry["skip_reason"] == "tester_excluded" else ""
         lines.append(f"  - {texts.label_with_type(entry['id'])}：{kinds.SKIP_REASONS[entry['skip_reason']]}{quote}")
     return lines
 
@@ -165,6 +165,13 @@ def left_to_cases_lines(plan, texts):
     return ["由 test case 判定、不另外測的全檢表項目（請核對）：", *lines] if lines else []
 
 
+def not_every_game_lines(plan, texts):
+    """不是每款遊戲都測的 case。範圍是 AI 寫的，寫錯了等於只看一次，所以每一項都列出來。"""
+    lines = [f"  - {texts.label(entry['id'])}（{plan_validate.SCOPES[entry['scope']]}）" for entry in plan["entries"]
+             if entry["will_test"] and entry["id"].startswith("case/") and entry["scope"] != "game"]
+    return ["不是每款遊戲都測的 test case（請核對）：", *lines] if lines else []
+
+
 def look_closer_lines(plan, snapshot, texts):
     """新的、改過的、由 AI 草擬測法的項目：測試人員最需要看的部分。"""
     changed = {item for diff in snapshot["diff"].values() for key in ("added", "changed") for item in diff.get(key, [])}
@@ -173,7 +180,8 @@ def look_closer_lines(plan, snapshot, texts):
         wanted = entry["id"] in changed or entry["method"]["source"] == "supplement"
         if entry["will_test"] and entry["kind"] != "precheck" and wanted:
             method, fail_when = (texts.fill(text, entry["id"]) for text in (entry["method"]["text"], entry["fail_when"]))
-            lines.append(f"  - {texts.label_with_type(entry['id'])}：{method}；未通過：{fail_when}")
+            how = plan_validate.SCOPES[entry["scope"]] + ("、看動畫" if entry["motion"] else "")
+            lines.append(f"  - {texts.label_with_type(entry['id'])}（{how}）：{method}；未通過：{fail_when}")
     return ["新項目與補測（請特別看）：", *lines] if lines else []
 
 
@@ -196,6 +204,7 @@ def render(session):
         *skipped_lines(plan, texts),
         *governs_lines(plan, texts),
         *left_to_cases_lines(plan, texts),
+        *not_every_game_lines(plan, texts),
         *look_closer_lines(plan, snapshot, texts),
     ]
 

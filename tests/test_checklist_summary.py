@@ -232,7 +232,7 @@ class Summary(unittest.TestCase):
             self.times(3, "遊戲入口圖#1", target=self.G("G1"), verdict="fail")(s)
             self.cli(s, "substitute", "--provider", "甲", "--from", "G1", "--to", "G6")
 
-        self.has(self.make(entries=edit("遊戲入口圖#1", is_launch=True), extra=extra)[1], "遊戲抽測 5／8 款：G1、G2、G3、G4、G5", "替補：G1→G6")
+        self.has(self.make(extra=extra)[1], "遊戲抽測 5／8 款：G1、G2、G3、G4、G5", "替補：G1→G6")
 
     def test_records_of_one_provider_stay_out_of_the_other_report(self):
         got = []
@@ -355,7 +355,7 @@ class Summary(unittest.TestCase):
             self.times(3, "遊戲入口圖#1", target=self.G("G1"), verdict="fail")(s)
             self.cli(s, "substitute", "--provider", "甲", "--from", "G1", "--to", "G6")
 
-        text = self.make(entries=edit("遊戲入口圖#1", is_launch=True), extra=extra)[1]
+        text = self.make(extra=extra)[1]
         self.has(text.split("不影響結果")[1].split("這次沒有涵蓋")[0], "G1", "遊戲動畫", "未通過", "畫面卡住")
 
     def test_quotes_and_exclusions_are_listed(self):

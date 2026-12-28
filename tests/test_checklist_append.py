@@ -256,9 +256,11 @@ class Append(unittest.TestCase):
         self.assertEqual([(x["type"], x["provider"]) for x in jsonl(self.s, "plan-changes.jsonl")], [("skip", None)])
 
     def test_substitute_only_after_three_failed_launches_and_in_order(self):
-        s, _ = self.fresh(entries=edit("遊戲入口圖#1", is_launch=True))
+        s, _ = self.fresh()  # 計畫裡「開啟遊戲」的項目是遊戲入口圖
         sub = lambda to, frm="G1": self.cli("substitute", "--provider", "甲", "--from", frm, "--to", to, s=s)
-        fail = lambda g="G1": add_row(self, s, "遊戲入口圖#1", target=self.G(g), verdict="fail")
+        fail = lambda g="G1", item="遊戲入口圖#1": add_row(self, s, item, target=self.G(g), verdict="fail")
+        for _ in range(3):
+            fail(item="遊戲動畫#1")  # 別的項目未通過，不是打不開
         self.assertEqual(sub("G6"), 2)
         fail()
         fail()
@@ -271,12 +273,9 @@ class Append(unittest.TestCase):
         self.assertEqual(sub("G7", "G8"), 2)  # G8 is not a main game
         line = jsonl(s, "plan-changes.jsonl")[0]
         self.assertEqual((line["type"], line["provider"], line["from"], line["to"]), ("substitute", "甲", "G1", "G6"))
-        for _ in range(3):
-            add_row(self, self.s, "遊戲入口圖#1", target=self.G("G1"), verdict="fail")
-        self.assertEqual(self.cli("substitute", "--provider", "甲", "--from", "G1", "--to", "G6"), 2)  # not a launch item in the default plan
 
     def test_a_replaced_game_is_not_replaced_again_but_its_backup_can_be(self):
-        s, _ = self.fresh(entries=edit("遊戲入口圖#1", is_launch=True))
+        s, _ = self.fresh()
         sub = lambda frm, to: self.cli("substitute", "--provider", "甲", "--from", frm, "--to", to, s=s)
         for g in ("G1", "G6"):
             for _ in range(3):
@@ -285,7 +284,7 @@ class Append(unittest.TestCase):
         self.assertEqual([(x["from"], x["to"]) for x in jsonl(s, "plan-changes.jsonl")], [("G1", "G6"), ("G6", "G7")])
 
     def test_failed_launches_that_do_not_count_do_not_allow_a_substitute(self):
-        s, _ = self.fresh(entries=edit("遊戲入口圖#1", is_launch=True))
+        s, _ = self.fresh()
         sub = lambda: self.cli("substitute", "--provider", "甲", "--from", "G1", "--to", "G6", s=s)
         fail = lambda **kw: self.assertEqual(add_row(self, s, "遊戲入口圖#1", target=self.G("G1"), verdict="fail", **kw).returncode, 0)
         for _ in range(3):

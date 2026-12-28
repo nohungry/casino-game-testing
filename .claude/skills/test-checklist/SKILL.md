@@ -117,11 +117,12 @@ AI 可以做什麼，以 `CLAUDE.md`「按清單測試的額外授權」為準�
 
 - **種類與範圍**照 `docs/checklist-run.md` 第 3、4 節。兩處名稱要一致的用 `text_match`；看圖、動畫、語系用 `visual`；事前確認用 `precheck`、範圍 `provider`。
 - **遊戲商名稱**：測法、預期、未通過的情況、要找的地方，一律寫 `{遊戲商}`，不寫真的名稱。
-- **case 涵蓋全檢表項目**：case 的測試內容與預期結果有寫到那個項目的重點，才放進 `derive_from`。沒有對應的 case，或只碰到一部分，`own_test` 寫 `true`，自己寫測法，`method.source` 是 `supplement`。
+- **case 涵蓋全檢表項目**：case 的測試內容與預期結果有寫到那個項目的重點，才放進 `derive_from`，`own_test` 寫 `false`、`method.source` 寫 `case`。沒有對應的 case，或只碰到一部分，`own_test` 寫 `true`，自己寫測法，`method.source` 寫 `supplement`。
+- **case 的範圍**：case 沒有寫只看一次的，就是 `game`，每款遊戲都測。
 - **未通過的情況**要具體，看截圖就能判斷，例如「圖片破圖、空白，或顯示別間遊戲商的圖」。
 - **要找的地方**：事前確認以外，每一項都要列出要看過哪些畫面，才能說沒有這個功能。
 - **動畫、視訊**：`motion` 寫 `true`。
-- **開啟遊戲的項目**：`is_launch` 寫 `true`。
+- **開啟遊戲的項目**：`is_launch` 寫 `true`，換替補要靠它的結果。全檢表項目只由 case 判定時，寫在那個 case。
 - **事前確認問「有沒有某功能」的**：把跟那個功能有關的項目列進 `governs`。
 - **這一版還不能測的**：需要下注、讀報表、第二個帳號、改設定、活動的，照實寫進 `needs`，`will_test` 寫 `false`、`skip_reason` 寫 `capability_off`。不要為了多測幾項，把金額類的改成看畫面。
 - **用到不測的 case**：全檢表項目依據的 case 不會測時，改成自己測，或也寫不會測。

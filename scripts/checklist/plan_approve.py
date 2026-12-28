@@ -14,7 +14,7 @@ approve：計畫沒有問題、確認畫面印的就是現在這份計畫、主�
 check：重新算計畫、清單、設定、分頁、大廳遊戲清單的雜湊，跟確認時的比。確認只對這個資料夾有效，複製到別處就不算。
 
 最後一行輸出 {"ok": true}，或 {"ok": false, "problems": [代碼]}；代碼的意思見 LABELS。
-退出碼：0 成功；1（check）跟確認時不同；2（approve）不能確認，沒有寫入任何東西。
+退出碼：0 成功；1（check）跟確認時不同；2（approve）不能確認，確認紀錄沒有變。
 """
 import os
 import re
@@ -121,7 +121,7 @@ def reasons_not_to_approve(a):
     if not problems and not was_shown(a.session):
         problems.append("確認畫面還沒印過，或印出之後計畫、清單改過：重新執行 plan_render.py，請測試人員看過再確認")
     problems += [LABELS[code] for code in host_check.host_problems(a.session, a.front_host, a.admin_host)]
-    if not a.quote.strip():
+    if not common.norm(a.quote):
         problems.append("--quote：要照抄測試人員的回覆，不能是空白")
     if not env_still_gives(a.session, config.content_hash(common.read_session(a.session, "config.json"))):
         problems.append(LABELS["env_changed"])
@@ -148,12 +148,15 @@ def do_approve(a):
         "quote": a.quote,
         "approved_at": common.now_ts(),
     }
-    # 到這裡都只有讀。確認紀錄最後才寫：前面任何一個檔案寫不進去，原本有沒有確認都不變，排除後再執行一次就好
+    # 到這裡都只有讀。確認紀錄在其他檔案之後才寫：前面任何一個寫不進去，原本有沒有確認都不變，排除後再執行一次就好
     common.write_text_atomic(os.path.join(a.session, SUPPLEMENTS), text)
-    build_snapshot.remember_lists(snapshot)
     if earlier:
         common.append_jsonl(os.path.join(a.session, HISTORY), earlier)
     common.write_json_atomic(path, record)
+    try:  # 確認成立以後才算「上次確認過的清單」；先記的話，確認沒寫成時，重印的畫面就看不到這次的增減
+        build_snapshot.remember_lists(snapshot)
+    except (OSError, Refused) as e:
+        print(f"注意：計畫已確認，但沒有記下這次確認過的清單，下次會再列一次這次的增減（{e}）", file=sys.stderr)
     common.emit({"ok": True})
     return common.EXIT_OK
 

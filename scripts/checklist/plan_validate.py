@@ -6,12 +6,13 @@
   python3 scripts/checklist/plan_validate.py --session <測試階段資料夾>
 
 檢查的是 AI 寫的 plan.json（欄位見 docs/checklist-run.md）。先看欄位的型態，都對了才檢查內容：
-  - 計畫是照現在這份清單寫的；遊戲商、入口、要測的遊戲都符合規定。
+  - 計畫是照現在這份清單寫的，清單也是照現在讀到的分頁產生的；遊戲商、入口、要測的遊戲都符合規定。
   - 清單的每一項剛好出現一次。
   - 會測的項目有測法、預期、什麼情況算未通過；需要的能力這一版已經有；用來判定它的 case 也都會測。
   - 金額類的項目不能只靠看畫面或比對文字判定。
+  - 有列替補遊戲時，要有「開啟遊戲」的項目：打不開才換替補，依據是它的結果。
   - 不會測的項目，原因在規定的幾種之內，而且是真的（例如這一版做得到的，不能寫這一版還不能測）。
-  - 文字裡不直接寫遊戲商名稱，要寫 {遊戲商}：確認過的測法會沿用到下一間遊戲商。
+  - 文字裡不直接寫遊戲商名稱，要寫 {遊戲商}：確認過的測法會沿用到下一間遊戲商。很像名稱的字也要改掉。
 
 最後一行輸出 {"ok", "problems": [{"code", "id", "text"}], "counts"}；欄位型態不對時 counts 是 null。
 退出碼：0 沒有問題；1 計畫有問題；2 檔案讀不到。
@@ -23,9 +24,9 @@ import sys
 import build_snapshot
 import common
 import kinds
-from shapes import has_shape, is_count, is_evidence_path, is_flag, is_list_of, is_one_line, is_text, is_text_or_none, is_texts, one_of
+from shapes import has_shape, is_count, is_evidence_path, is_flag, is_list_of, is_one_line, is_text, is_text_or_none, is_texts, one_of, wrong_keys
 
-SCOPES = ("game", "entrance", "provider")
+SCOPES = {"game": "每款遊戲", "entrance": "每個入口", "provider": "整間一次"}  # 範圍，與給人看的說法
 ROLES = ("main", "backup", "second_member")
 SOURCES = ("case", "supplement")
 REGRESSION_GAMES = 5  # 回歸測試每間遊戲商測幾款
@@ -33,6 +34,7 @@ REGRESSION_GAMES = 5  # 回歸測試每間遊戲商測幾款
 TEXTS = {
     "bad_shape": "缺少欄位，或欄位的型態不對",
     "snapshot_mismatch": "計畫不是照現在這份清單寫的（清單改過，或 snapshot_sha256 抄錯）",
+    "lists_outdated": "清單不是照現在讀到的分頁產生的：重新執行 build_snapshot.py，再照新的清單改計畫",
     "platform_not_pc": "平台只能是 PC",
     "provider_mismatch": "遊戲商跟這次要測的不同",
     "entrance_main": "主要入口要剛好一個",
@@ -51,12 +53,16 @@ TEXTS = {
     "needs_unknown": "沒有這種能力",
     "precheck_kind": "事前確認的種類要是 precheck、範圍要是 provider；其他項目不能用 precheck",
     "launch_scope": "只有範圍是 game 的項目可以標成開啟遊戲",
+    "launch_not_recorded": "由 case 判定的項目沒有自己的結果，不能標成開啟遊戲；標在判定它的那個 case",
+    "launch_missing": "有列替補，但是沒有一個會測的項目標成開啟遊戲（is_launch），遊戲打不開時沒辦法換替補",
     "derive_unknown": "只有測試項目可以用 derive_from，而且只能寫清單裡的 case",
     "derive_not_tested": "用來判定它的 case 這次不會測：拿掉那個 case 改成自己測，或這一項也寫不會測",
     "no_method": "沒有辦法得到結果：不自己測，也沒有適用這間遊戲商的 case",
-    "source_not_case": "測法的來源寫 case，但是沒有適用這間遊戲商的 case；AI 自己寫的測法要寫 supplement",
+    "source_wrong": "測法的來源不對：只由 case 判定的項目寫 case；自己測的項目與事前確認，測法是 AI 寫的，要寫 supplement",
     "governs_unknown": "governs 只能由事前確認使用，而且要是同一個類型的測試項目",
     "provider_name_in_text": "文字裡不要直接寫遊戲商名稱，改寫 {遊戲商}",
+    "provider_name_alike": "文字裡有很像遊戲商名稱的字；是名稱就改寫 {遊戲商}，不是就換個說法",
+    "skip_not_used": "這一項會測，不測的原因與原話（skip_reason、skip_quote）要是 null",
     "skip_reason_bad": "不會測的原因不在規定的幾種之內",
     "skip_quote_missing": "測試人員指定不測的，要附原話",
     "skip_reason_untrue": "不會測的原因跟計畫寫的不符",
@@ -69,14 +75,15 @@ TEXTS = {
 }
 
 
-def problem(code, item_id=None):
-    return {"code": code, "id": item_id, "text": TEXTS[code]}
+def problem(code, item_id=None, detail=None):
+    return {"code": code, "id": item_id, "text": f"{TEXTS[code]}：{detail}" if detail else TEXTS[code]}
 
 
 # ---- 欄位的型態 ----
 
 
-PLAN_SHAPE = {"snapshot_sha256": is_text, "platform": is_text, "providers": is_list_of(), "entries": is_list_of()}
+PLAN_SHAPE = {"schema": lambda value: is_count(value) and value == 1, "snapshot_sha256": is_text, "platform": is_text,
+              "providers": is_list_of(), "entries": is_list_of()}
 PROVIDER_SHAPE = {
     "name": is_text,
     "type": is_text,
@@ -106,10 +113,17 @@ ENTRY_SHAPE = {
 
 
 def shape_problems(plan):
-    if not has_shape(plan, PLAN_SHAPE):
-        return [problem("bad_shape")]
-    parts = [(p, PROVIDER_SHAPE, "name") for p in plan["providers"]] + [(e, ENTRY_SHAPE, "id") for e in plan["entries"]]
-    return [problem("bad_shape", part.get(key) if isinstance(part, dict) else None) for part, shape, key in parts if not has_shape(part, shape)]
+    """哪裡的哪幾個欄位不對。名稱或識別碼本身不對時，用第幾個（從 0 起）指出來。"""
+    wrong = wrong_keys(plan, PLAN_SHAPE)
+    if wrong:
+        return [problem("bad_shape", detail="、".join(wrong))]
+    found = []
+    for key, shape, name in (("providers", PROVIDER_SHAPE, "name"), ("entries", ENTRY_SHAPE, "id")):
+        for nth, part in enumerate(plan[key]):
+            wrong = wrong_keys(part, shape)
+            if wrong:
+                found.append(problem("bad_shape", f"{key}[{nth}]" if name in wrong else part[name], "、".join(wrong)))
+    return found
 
 
 # ---- 計畫整體與各遊戲商 ----
@@ -148,7 +162,7 @@ def provider_problems(session, provider, mode):
     if lobby is None or provider["total_games"] != len(lobby):
         codes.append("games_evidence")
     lobby = lobby or []
-    if len(set(main + backups)) != len(main + backups):
+    if any(len(set(games)) != len(games) for games in (main + backups, second)):
         codes.append("games_duplicate")
     if not {game["name"] for game in provider["games"]} <= set(lobby):
         codes.append("games_not_in_lobby")
@@ -168,6 +182,8 @@ def plan_problems(session, plan, snapshot, tabs):
     codes = []
     if plan["snapshot_sha256"] != build_snapshot.content_hash(snapshot):
         codes.append("snapshot_mismatch")
+    if not build_snapshot.is_current(session, snapshot):
+        codes.append("lists_outdated")
     if plan["platform"] != "PC":
         codes.append("platform_not_pc")
     planned, wanted = (sorted((p["name"], p["type"]) for p in source["providers"]) for source in (plan, tabs))
@@ -205,6 +221,16 @@ class EntryChecks:
     def section(self, item_id):
         return self.index[item_id]["section"] if item_id in self.index else None
 
+    def judged_by_cases(self, entry):
+        """只由 case 判定的全檢表項目：沒有自己的結果。"""
+        return self.section(entry["id"]) == "item" and not entry["own_test"]
+
+    def launch_problems(self, plan):
+        """有列替補的遊戲商，要有一個會測的「開啟遊戲」項目。"""
+        launch = [e["id"] for e in plan["entries"] if e["is_launch"] and e["will_test"] and not self.judged_by_cases(e)]
+        return [problem("launch_missing", provider["name"]) for provider in plan["providers"]
+                if names_with_role(provider, "backup") and not any(build_snapshot.applies(self.snapshot, i, provider) for i in launch)]
+
     def words(self, entry):
         """種類、範圍、能力要是認得的字，而且互相搭配。"""
         codes = []
@@ -219,6 +245,8 @@ class EntryChecks:
             codes.append("precheck_kind")
         if entry["is_launch"] and entry["scope"] != "game":
             codes.append("launch_scope")
+        if entry["is_launch"] and self.judged_by_cases(entry):
+            codes.append("launch_not_recorded")
         return codes
 
     def relations(self, entry):
@@ -227,10 +255,11 @@ class EntryChecks:
         section = self.section(entry["id"])
         if any(self.section(case) != "case" for case in entry["derive_from"]) or (entry["derive_from"] and section != "item"):
             codes.append("derive_unknown")
-        if section == "item" and not entry["own_test"] and self.left_without_a_case(entry):
+        if self.judged_by_cases(entry) and self.left_without_a_case(entry):
             codes.append("no_method")
-        if entry["method"]["source"] == "case" and section != "case" and self.left_without_a_case(entry):
-            codes.append("source_not_case")
+        source = "case" if self.judged_by_cases(entry) else "supplement"
+        if section in ("item", "precheck") and entry["method"]["source"] != source:  # 確認畫面與補測檔只列 supplement 的測法
+            codes.append("source_wrong")
         if entry["governs"] and not (section == "precheck" and all(self.same_type_item(entry["id"], i) for i in entry["governs"])):
             codes.append("governs_unknown")
         return codes
@@ -245,10 +274,13 @@ class EntryChecks:
         return self.section(item_id) == "item" and self.index[item_id]["type"] == self.index[precheck_id]["type"]
 
     def texts(self, entry):
-        """AI 寫的文字不能直接寫遊戲商名稱。"""
+        """AI 寫的文字不能直接寫遊戲商名稱，也不能有很像名稱的字。看的是整理過空白的文字，跟印出來的一樣。"""
         texts = (entry["method"]["text"], entry["expect"], entry["fail_when"], *entry["search_places"])
-        found = any(sum(build_snapshot.canonicalise(text, self.names)[1].values()) for text in texts)
-        return ["provider_name_in_text"] if found else []
+        replaced = [build_snapshot.canonicalise(common.norm(text), self.names) for text in texts]
+        codes = ["provider_name_in_text"] if any(sum(times.values()) for _, times in replaced) else []
+        if any(build_snapshot.near_misses(text, name) for text, _ in replaced for name in self.names if name):
+            codes.append("provider_name_alike")
+        return codes
 
     @staticmethod
     def needs_later_stage(entry):
@@ -293,6 +325,8 @@ class EntryChecks:
         about_money = item and any(term in item["name"] + item["text"] for term in kinds.MONEY_TERMS)
         if about_money and entry["kind"] in ("visual", "text_match"):
             codes.append("money_visual")
+        if entry["skip_reason"] is not None or entry["skip_quote"] is not None:
+            codes.append("skip_not_used")
         return codes
 
 
@@ -305,7 +339,7 @@ def validate(session):
     snapshot = common.read_session(session, "lists", "test-list.json")
     tabs = common.read_session(session, "lists", "tabs.json")
     checks = EntryChecks(plan, snapshot, tabs, common.read_session(session, "config.json"))
-    found = plan_problems(session, plan, snapshot, tabs) + missing_or_repeated(plan, checks.index)
+    found = plan_problems(session, plan, snapshot, tabs) + checks.launch_problems(plan) + missing_or_repeated(plan, checks.index)
     return found + [each for entry in plan["entries"] for each in checks.problems(entry)]
 
 

@@ -89,7 +89,7 @@ class EveryField(unittest.TestCase):
     def whole_session(self):
         """一次測試從頭走到尾，每一種檔案、每一種紀錄都寫過。"""
         session, home = std_session(self, book=[{"name": "電子", "gid": "11"}, {"name": "Buglist", "gid": "14"}])
-        mk_plan(session, entries=edit("遊戲入口圖#1", is_launch=True))
+        mk_plan(session)
         approve(self, session, home)
         approve(self, session, home, replace=True)
         self.ok("plan_cache.py", "store", "--session", session, home=home)

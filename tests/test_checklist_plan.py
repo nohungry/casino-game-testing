@@ -55,13 +55,20 @@ class Plan(unittest.TestCase):
         ("no_method", dict(entries=edit("廠商入口圖#1", derive_from=[]))),
         ("no_method", dict(entries=edit("金額顯示#1", own_test=False))),
         ("launch_scope", dict(entries=edit("廠商名稱#1", is_launch=True))),
+        ("launch_not_recorded", dict(entries=edit("廠商入口圖#1", is_launch=True, scope="game"))),
+        ("launch_missing", dict(entries=edit("遊戲入口圖#1", is_launch=False))),
+        ("launch_missing", dict(entries=edit("遊戲入口圖#1", will_test=False, skip_reason="tester_excluded", skip_quote="不用"))),
         ("governs_unknown", dict(entries=edit("是否有大廳#1", governs=["電子/測試內容/不存在#1"]))),
         ("governs_unknown", dict(entries=edit("廠商名稱#1", governs=["電子/測試內容/遊戲動畫#1"]))),
         ("provider_name_in_text", dict(entries=edit("廠商名稱#1", method={"source": "supplement", "text": "比對前台顯示的甲名稱"}))),
         ("provider_name_in_text", dict(entries=edit("遊戲動畫#1", search_places=["樣板商大廳"]))),
+        ("provider_name_in_text", dict(entries=edit("廠商名稱#1", method={"source": "supplement", "text": "比對前台的樣\u200b板商名稱"}))),
+        ("provider_name_alike", dict(entries=edit("廠商名稱#1", method={"source": "supplement", "text": "比對前台的樣板\n商名稱"}))),
+        ("provider_name_alike", dict(entries=edit("廠商名稱#1", expect="看到樣板・商"))),
         ("entrance_main", dict(providers=lambda ps: [{**ps[0], "entrances": [{**e, "main": True} for e in ps[0]["entrances"]]}])),
         ("games_count", dict(providers=lambda ps: [{**ps[0], "games": ps[0]["games"][1:]}])),
         ("games_duplicate", dict(providers=lambda ps: [{**ps[0], "games": ps[0]["games"] + [{"name": "G1", "role": "backup"}]}])),
+        ("games_duplicate", dict(providers=lambda ps: [{**ps[0], "games": ps[0]["games"] + [{"name": "G8", "role": "second_member"}]}])),
         ("games_not_in_lobby", dict(providers=game1("G99"))),
         ("second_member_same", dict(providers=game1("G1"))),
         ("second_member_missing", dict(providers=lambda ps: [{**ps[0], "games": [g for g in ps[0]["games"] if g["role"] != "second_member"]}])),
@@ -90,8 +97,12 @@ class Plan(unittest.TestCase):
         ("method_missing", dict(entries=edit("廠商名稱#1", method={"source": "supplement", "text": "\u200b \n"}))),
         ("search_places_missing", dict(entries=edit("廠商名稱#1", search_places=["遊戲選單", " "]))),
         ("fail_when_missing", dict(entries=edit("廠商名稱#1", fail_when="\u200b"))),
-        ("source_not_case", dict(entries=edit("廠商名稱#1", method={"source": "case", "text": "看名稱"}))),
-        ("source_not_case", dict(entries=edit("是否有大廳#1", method={"source": "case", "text": "看大廳"}))),
+        ("source_wrong", dict(entries=edit("廠商名稱#1", method={"source": "case", "text": "看名稱"}))),
+        ("source_wrong", dict(entries=edit("是否有大廳#1", method={"source": "case", "text": "看大廳"}))),
+        ("source_wrong", dict(entries=edit("遊戲入口圖#1", method={"source": "case", "text": "只看第一款，其他當成一樣"}))),  # 自己測又有 case：畫面不會列出這個測法
+        ("source_wrong", dict(entries=edit("廠商入口圖#1", method={"source": "supplement", "text": "逐款打開核對"}))),  # 只由 case 判定：這個測法不會有人做
+        ("skip_not_used", dict(entries=edit("廠商名稱#1", skip_reason="capability_off"))),
+        ("skip_not_used", dict(entries=edit("廠商名稱#1", skip_quote="不用"))),
         ("entrance_id", dict(providers=lambda ps: [{**ps[0], "entrances": [{**ps[0]["entrances"][0], "id": " "}]}])),
         ("entrance_id", dict(providers=lambda ps: [{**ps[0], "entrances": [{**ps[0]["entrances"][0], "id": "9001/1\n不會測 0 項"}]}])),
         ("entrance_id", dict(providers=lambda ps: [{**ps[0], "entrances": [{**e, "id": "9001/1"} for e in ps[0]["entrances"]]}])),
@@ -104,6 +115,65 @@ class Plan(unittest.TestCase):
                 self.assertEqual(rc, 1)
                 self.assertIn(code, codes)
 
+    def test_other_spellings_of_a_name_with_a_space(self):
+        spelled = lambda text: self.codes(dict(provider="Zed 9"), entries=edit("廠商名稱#1", method={"source": "supplement", "text": f"看 {text} 大廳"}))
+        for text, code in (("Zed  9", "provider_name_in_text"), ("Zed\n9", "provider_name_in_text"), ("Zed9", "provider_name_alike"), ("Ｚed 9", "provider_name_alike")):
+            with self.subTest(text):
+                self.assertEqual(spelled(text), (1, [code]))
+        self.assertEqual(spelled("{遊戲商}"), (0, []))
+
+    def test_wrong_fields_are_named(self):
+        s, _ = std_session(self)
+        without = lambda *names: lambda es: [{k: v for k, v in e.items() if k not in names} if e["id"].endswith("遊戲動畫#1") else e for e in es]
+        nth = [e["id"] for e in mk_plan(s)["entries"]].index("電子/測試內容/遊戲動畫#1")
+        for name, over, want in (
+            ("two_missing", dict(entries=without("motion", "needs")), ("電子/測試內容/遊戲動畫#1", "needs、motion")),
+            ("wrong_type", dict(entries=edit("遊戲動畫#1", will_test="false")), ("電子/測試內容/遊戲動畫#1", "will_test")),
+            ("no_name", dict(entries=without("id")), (f"entries[{nth}]", "id")),
+            ("provider", dict(providers=lambda ps: [{**ps[0], "total_games": "8"}]), ("甲", "total_games")),
+            ("no_schema", dict(schema=None), (None, "schema")),
+            ("another_schema", dict(schema=2), (None, "schema")),
+        ):
+            with self.subTest(name):
+                mk_plan(s, **over)
+                found, = last_json(run("plan_validate.py", "--session", s))["problems"]
+                self.assertEqual((found["code"], found["id"], found["text"].rpartition("：")[2]), ("bad_shape", *want))
+
+    def test_launch_item_may_be_a_case_and_is_not_needed_without_backups(self):
+        plain = edit("遊戲入口圖#1", is_launch=False)
+        self.assertEqual(self.codes(entries=lambda es: edit("case/2", is_launch=True)(plain(es))), (0, []))
+        self.assertEqual(self.codes(dict(games=("G1", "G2", "G3")), entries=plain), (0, []))
+
+    def test_launch_item_is_needed_for_each_provider(self):
+        two = dict(providers=[("甲", "電子"), ("乙", "捕魚")])
+        rc, codes = self.codes(two, entries=edit("捕魚/測試內容/遊戲入口圖#1", is_launch=False))
+        self.assertEqual((rc, codes), (1, ["launch_missing"]))
+
+    def test_lists_must_come_from_the_tabs_read_now(self):
+        """重做 book_tabs.py 或重讀分頁之後沒有重新整理清單：少掉的項目在畫面與報告上都看不出來。"""
+        def providers_are(*names):
+            def change(s):
+                self.assertEqual(call("book_tabs.py", "--session", s, *(arg for name in names for arg in ("--provider", name))).returncode, 0)
+                write_json(os.path.join(s, "evidence", "games-乙.json"), {**load(s, "evidence", "games-甲.json"), "provider": "乙"})
+            return change
+
+        def more_cases(s):
+            entry = next(e for e in load(s, "lists", "tabs.json")["to_capture"] if e["key"] == "cases-甲")
+            put_capture(self, os.path.join(s, "lists", "raw"), "cases-甲", cases_rows([*CASES, CASES[0]]), book_id=entry["book_id"], gid=entry["gid"])
+
+        def a_tab_is_gone(s):
+            os.remove(os.path.join(s, "lists", "raw", "checklist-電子.json"))
+
+        for name, change in (("added_provider_of_another_type", providers_are("甲:電子", "乙:捕魚")), ("renamed_provider", providers_are("乙:電子")),
+                             ("added_provider_of_the_same_type", providers_are("甲:電子", "乙:電子")), ("tab_read_again", more_cases), ("tab_gone", a_tab_is_gone)):
+            with self.subTest(name):
+                s, _ = std_session(self)
+                change(s)
+                mk_plan(s)
+                r = run("plan_validate.py", "--session", s)
+                self.assertEqual(r.returncode, 1)
+                self.assertIn("lists_outdated", [p["code"] for p in last_json(r)["problems"]])
+
     def test_item_of_a_skipped_case_is_decided_in_the_plan_too(self):
         skip = dict(will_test=False, skip_reason="tester_excluded", skip_quote="不用")
         for name, item in (("skipped_as_well", skip), ("tested_by_itself", dict(own_test=True, derive_from=[], method={"source": "supplement", "text": "看圖"}))):
@@ -114,7 +184,7 @@ class Plan(unittest.TestCase):
         self.assertEqual(self.codes(entries=edit("遊戲動畫#1", will_test=False, skip_reason="no_method", method={"source": "supplement", "text": " "})), (0, []))
 
     def test_methods_are_never_from_a_case_without_test_cases(self):
-        self.assertIn("source_not_case", self.codes(dict(env_text=NO_CASES_ENV), entries=edit("廠商名稱#1", method={"source": "case", "text": "看名稱"}))[1])
+        self.assertIn("source_wrong", self.codes(dict(env_text=NO_CASES_ENV), entries=edit("廠商名稱#1", method={"source": "case", "text": "看名稱"}))[1])
 
     def test_money_in_the_path_of_a_case_counts(self):
         case = lambda *path: dict(case_rows=cases_rows([*CASES, (*path, "開啟遊戲看畫面", "顯示正確")]))
@@ -178,7 +248,7 @@ class Plan(unittest.TestCase):
     def test_item_left_to_a_case_needs_that_case_at_every_provider(self):
         two = dict(providers=[("丙", "捕魚"), ("丁", "捕魚")], book=({"name": "測試案例-丙", "gid": "15"},))
         self.assertIn("no_method", self.codes(two)[1])  # 丁 has no test cases
-        self.assertEqual(self.codes(two, entries=edit("廠商入口圖#1", own_test=True)), (1, ["source_not_case"]))
+        self.assertEqual(self.codes(two, entries=edit("廠商入口圖#1", own_test=True)), (1, ["source_wrong"]))
         self.assertEqual(self.codes(two, entries=edit("廠商入口圖#1", own_test=True, method={"source": "supplement", "text": "看圖"})), (0, []))
 
 
