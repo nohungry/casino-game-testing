@@ -7,12 +7,19 @@
 
 設定檔放在本機，不進 repo：.env 放公版（TEMPLATE_KEYS），每一站一個 .env.<站點>，放站點的資料（SITE_KEYS）。
 由 sites.py 寫入，測試人員不用自己編輯；AI 不直接開設定檔，只看程式印出的結果。
+公版另外有一份預設值，跟著工具進 repo：scripts/checklist/default-templates.env，格式跟設定檔相同，只用裡面公版的五個鍵。
+新電腦沒有 .env 時就用它，不用問測試人員。沒有這個檔也可以，這時跟以前一樣：缺的鍵就是沒有填。
 
 規則：
   - 檔名只能是 .env 或 .env.<名稱>，不接受 .env.example。
-  - .env.<名稱> 裡沒有寫的公版，用同一個資料夾的 .env 的。站點的資料一定要寫在自己的檔案裡，少寫就停下，不會用到別站的。
+  - 公版的鍵一個一個找，照這個順序：.env.<名稱> 自己寫的 → 同一個資料夾的 .env 有填的 → 預設檔有填的。
+    .env 與預設檔裡空白的不算有填，往下一個找；.env.<名稱> 自己寫了卻空白的不往下找，是填錯。
+    預設檔的值跟設定檔的值用同一套檢查；不對的時候，說明會寫明「用的是預設檔 … 的值」，沒有寫的就是設定檔填的。
+    預設檔的位置從設定檔的資料夾算起；設定檔在 repo 根目錄，所以就是 repo 裡的那一個。
+  - 站點的資料一定要寫在自己的檔案裡，少寫就停下，不會用到別站的，也不從預設檔拿。
   - 一行一個 KEY=value，值是第一個 = 之後到行尾的全部內容；整行以 # 開頭才是註解，值的後面不能加註解（試算表連結本身有 #）。
   - 每個鍵都要填，而且只寫一次；沒有就填 none。缺鍵與空白都是錯誤，這樣分得出「刻意不填」與「忘了填」。
+    公版的鍵是上面三個地方都沒有填才算缺。預設檔有填、這台電腦不要用的 case 或 Buglist 公版，在 .env 填 none。
   - 站點名稱會用在資料夾與檔案的名稱，不能有檔名不能用的字。
   - 前台、後台主機名必須帶測試環境標記，不會把正式站當成測試站。網域的結尾（例如 .dev、.qa）不算標記，
     xn-- 開頭的那一段（中文網域的編碼）裡剛好有的字也不算。
@@ -37,6 +44,7 @@ REQUIRED_KEYS = SITE_KEYS + TEMPLATE_KEYS
 # 可以填 none 的鍵；TEMPLATE_CASES_TYPES 只有在 TEMPLATE_CASES 也是 none 時才可以，見 check_none
 NONE_ALLOWED = ("TEMPLATE_CASES", "TEMPLATE_CASES_TYPES", "TEMPLATE_CASES_NAME", "TEMPLATE_BUGLIST", "TEST_ACCOUNTS")
 SHARED = ".env"  # 放公版的設定檔
+DEFAULTS = "scripts/checklist/default-templates.env"  # 公版的預設值，進 repo；位置從設定檔的資料夾（repo 根目錄）算起
 
 ENV_NAME = re.compile(r"\.env(\..+)?")
 HOST = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+")
@@ -53,6 +61,7 @@ SHEET_FORM = SHEETS + "<編號>/edit"  # 印在說明裡的連結樣子
 WHICH_LINK = "用編輯頁面網址列上的，不是「發布到網路」的"
 OTHER_COMMAND = "模擬正式環境請用 /test-game-brand run"
 WRITTEN_BY = "設定檔用 sites.py 寫：站點用 add，公版用 templates；要換掉原本填的，加 --replace"
+FROM_DEFAULTS = f"用的是預設檔 {DEFAULTS} 的值；"  # 加在說明的前面：不對的值不在設定檔裡
 
 
 def sheet_link(text, need_gid=False):
@@ -172,14 +181,56 @@ def pairs_in(lines):
     return [(key_of(line), line.partition("=")[2].strip()) for line in lines if key_of(line)]
 
 
-def read_pairs(path):
-    """一個設定檔用到的（鍵, 文字）：自己寫的，加上沒有寫、改用 .env 的公版。站點的鍵不從 .env 拿，見檔頭。"""
+def written_in(path):
+    """一個檔案自己寫的（鍵, 文字）；檔案不存在是空的，讀不到就丟 Refused。"""
+    return pairs_in(read_lines(path)) if os.path.exists(path) else []
+
+
+def defaults_in(folder):
+    """預設檔寫的（鍵, 文字）；沒有預設檔是空的。folder 是設定檔的資料夾。"""
+    return written_in(os.path.join(folder, *DEFAULTS.split("/")))
+
+
+def shared_templates(folder, keys=TEMPLATE_KEYS, shared=None):
+    """keys 這幾個公版的鍵用的（鍵, 文字），以及其中哪幾個用的是預設檔的。folder 是設定檔的資料夾。
+
+    一個鍵一個鍵找：.env 有填就用 .env 的，沒填才用預設檔的；有一行不是空白才算有填。
+    兩邊都沒填的，留著寫了卻空白的那幾行（先看 .env），檢查時才說得出是空白的。
+    預設檔在 .env 沒有填齊時才讀：用不到的時候，它讀不出來也沒關係。shared 是已經讀好的 .env，沒給就在這裡讀。
+    """
+    if shared is None:
+        shared = written_in(os.path.join(folder, SHARED))
+    texts = lambda pairs, key: [text for each, text in pairs if each == key]
+    defaults = [] if all(any(texts(shared, key)) for key in keys) else defaults_in(folder)
+    pairs, defaulted = [], []
+    for key in keys:
+        mine, theirs = texts(shared, key), texts(defaults, key)
+        if any(mine) or not theirs or (mine and not any(theirs)):  # .env 有填；預設檔沒有寫；兩邊都只有空白
+            pairs += [(key, text) for text in mine]
+        else:
+            pairs += [(key, text) for text in theirs]
+            defaulted.append(key)
+    return pairs, defaulted
+
+
+def read_sources(path):
+    """一個設定檔用到的（鍵, 文字），以及其中哪幾個公版的鍵用的是預設檔的值。
+
+    .env.<名稱> 自己寫的公版就用自己的，空白也算有寫；沒有寫的，還有 .env 自己的公版，照 shared_templates() 找。
+    站點的鍵只用自己寫的，不從別的檔案拿，見檔頭。
+    """
     own = pairs_in(read_lines(path))
-    missing = set(TEMPLATE_KEYS) - {key for key, _ in own}
-    shared = os.path.join(os.path.dirname(path), SHARED)
-    if missing and os.path.exists(shared):
-        own += [(key, text) for key, text in pairs_in(read_lines(shared)) if key in missing]
-    return own
+    is_shared = os.path.basename(path).lower() == SHARED
+    missing = [key for key in TEMPLATE_KEYS if is_shared or key not in dict(own)]
+    if not missing:
+        return own, []
+    found, defaulted = shared_templates(os.path.dirname(path), missing, own if is_shared else None)
+    return [pair for pair in own if pair[0] not in missing] + found, defaulted
+
+
+def read_pairs(path):
+    """一個設定檔用到的（鍵, 文字），見 read_sources()。"""
+    return read_sources(path)[0]
 
 
 def filled_text(key, pairs):
@@ -215,14 +266,17 @@ def effective_value(key, pairs):
     return None if text == "none" and key in NONE_ALLOWED else PARSERS[key](text)
 
 
-def check(keys, pairs):
-    """keys 各鍵的有效值，回傳（{鍵: 值}, 全部的問題）；有問題的鍵不在裡面。"""
+def check(keys, pairs, defaulted=()):
+    """keys 各鍵的有效值，回傳（{鍵: 值}, 全部的問題）；有問題的鍵不在裡面。
+
+    defaulted 是用預設檔的值的鍵（read_sources() 的第二項）：這幾個鍵有問題時，說明寫明值是預設檔的。
+    """
     values, problems = {}, []
     for key in keys:
         try:
             values[key] = effective_value(key, pairs)
         except ValueError as e:
-            problems.append(f"{key}：{e}")
+            problems.append(f"{key}：{FROM_DEFAULTS if key in defaulted else ''}{e}")
     return values, problems
 
 
@@ -269,7 +323,7 @@ def load(env_path, images=None):
     if not is_settings_file(name):
         return None, ["設定檔的檔名只能是 .env 或 .env.<名稱>，不能用 .env.example"]
     try:
-        values, problems = check(REQUIRED_KEYS, read_pairs(env_path))
+        values, problems = check(REQUIRED_KEYS, *read_sources(env_path))
     except Refused as e:
         return None, list(e.args)
     return (None, problems) if problems else (build_config(name, values, images), [])

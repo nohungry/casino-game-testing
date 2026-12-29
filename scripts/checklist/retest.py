@@ -56,6 +56,7 @@ start 與 host 另外有 --dir <資料夾>：設定檔（sites.py 寫的 .env �
 
 會擋下的（紀錄與清單都不變）：
   - 格式不對：缺欄位、多了不認得的欄位、text 不是一行或有 = & ;（瀏覽器工具會把這種內容遮住，寫完讀不回來核對）。
+    text 裡有 〔數字N位#HHHHHHHH〕 這種記號的也擋下：那是讀取時代替很長數字的記號（見 common.mark_numbers），不是原本的數字，寫進表單沒有意義。
   - 截圖不在這個資料夾的 evidence/ 裡、不是圖片、比這次複驗開始的時間還早、已經用在另一站的結果。
   - 列號不在清單裡；站點不是那一條勾的；那一站還沒有用 host 核對過主機名；那一條已經做完。
   - 擷取檔不是這次的表單、不是列清單時的那個分頁、存檔以後被改過；表頭找不到問題說明、處理狀態、站點。
@@ -138,9 +139,17 @@ def quoted(text):
     return f"「{text}」" if text else "空白"
 
 
+def as_read(line):
+    """一行字讀回來以後、比對用的樣子：很長的數字換成記號（common.mark_numbers），去掉多餘的空白。已經是這個樣子的，再做一次不會變。
+
+    擷取檔裡是記號；這次要寫的字、更早列的清單裡是原本的數字。兩邊都用它換過才比得起來；數字不同，記號就不同。
+    """
+    return common.mark_numbers(norm(common.mark_numbers(line)))
+
+
 def check_code(text):
-    """跟 retest_writer.js 算的核對碼相同：去掉多餘的空白以後，雜湊的前 12 個字。"""
-    return common.sha256_text(norm(text))[:12]
+    """跟 retest_writer.js 算的核對碼相同：一行一行換成比對用的樣子（as_read），空白的行不算，用空格接起來，雜湊的前 12 個字。"""
+    return common.sha256_text(" ".join(filter(None, map(as_read, text.split("\n")))))[:12]
 
 
 # ---- 複驗資料夾 ----
@@ -202,8 +211,8 @@ KNOWN = {heading(title): name for name, titles in COLUMNS.items() for title in t
 
 
 def lines_in(cell):
-    """一格的每一行；空白的行不算。"""
-    return [line for line in map(norm, cell.split("\n")) if line]
+    """一格的每一行，比對用的樣子（as_read）；空白的行不算。"""
+    return [line for line in map(as_read, cell.split("\n")) if line]
 
 
 def sites_in(cell):
@@ -224,7 +233,7 @@ class Sheet:
     """Buglist 分頁的內容；name 是說明裡給人看的擷取檔名稱。列與欄都從 1 起。少了必要的欄位，或同一個欄位有兩欄，丟 Refused。"""
 
     def __init__(self, capture, name):
-        self.rows = dict(zip(capture["nums"], capture["rows"]))
+        self.rows = dict(zip(capture["nums"], sheet_capture.marked_rows(capture)))  # 更早存的擷取檔裡，很長的數字還不是記號
         titles = {row: [KNOWN.get(heading(cell)) for cell in line] for row, line in self.rows.items()}
         self.header = max(titles, key=lambda row: len(set(titles[row]) - {None}))  # 上面可能還有標題列
         found = titles[self.header]
@@ -558,6 +567,9 @@ def read_result(path):
     used = [char for char in NOT_IN_TEXT if char in found["text"]]
     if used:
         raise Refused(f"text 不能有 {' '.join(used)}：瀏覽器工具會把這種內容遮住，寫進表單以後讀不回來核對；換個寫法，例如用全形的符號或用文字說明")
+    mark = common.NUMBER_MARK.search(found["text"])
+    if mark:
+        raise Refused(f"text 裡有「{mark[0]}」：那是讀取時代替很長數字的記號，不是原本的數字，不能寫進表單；照這一站畫面上看到的數字寫，看不到就不要寫那串數字")
     return found
 
 
@@ -660,7 +672,7 @@ def refuse_unless_same(sheet, bug, name, hidden):
     if bug["row"] in hidden:
         raise Refused(f"{which(bug)}在 {name} 裡是隱藏的（或被篩選掉），讀不到內容，不能寫；請測試人員清除篩選、取消隱藏，再重新讀取")
     now = sheet.bug(bug["row"]) if bug["row"] in sheet.bugs else None
-    changed = [COLUMNS[each][0] for each, same in (("no", now and now["no"] == bug["no"]), ("text", now and now["lines"] == bug["lines"]),
+    changed = [COLUMNS[each][0] for each, same in (("no", now and now["no"] == bug["no"]), ("text", now and now["lines"] == list(map(as_read, bug["lines"]))),
                                                    ("status", now and now["status"] == bug["status"]), ("site", now and now["sites"] == bug["sites"])) if not same]
     if not changed:
         return
@@ -724,7 +736,7 @@ BY_HAND = """\
 def steps_text(folder, info, gid, bug, plan):
     """寫進表單的每一步。plan 是這次要寫的內容。"""
     script, cells, lines, names = writer_script(), plan["cells"], plan["lines"], [image["name"] for image in plan["images"]]
-    call = lambda op, cell, text, now: writer_call(script, op, cell, text, " ".join(now), info, gid)
+    call = lambda op, cell, text, now: writer_call(script, op, cell, text, "\n".join(now), info, gid)
     changes = [f"{cells['status']} 處理狀態{quoted(plan['was'])}→「{plan['status']}」" if plan["was"] != plan["status"] else f"{cells['status']} 處理狀態已經是「{plan['status']}」",
                f"{cells['text']} 問題說明下面加 {len(lines)} 行" + (f"、放 {len(names)} 張圖" if names else "") if lines else f"{cells['text']} 問題說明不加字"]
     link = f"{config.SHEETS}{info['book']['id']}/edit?gid={gid}#gid={gid}"
@@ -825,14 +837,15 @@ def differences(bug, plan, before, after):
     if (before.header, before.cols) != (after.header, after.cols):
         return ["表頭的位置跟寫之前不同：有人增加、刪除或移動了列或欄，位置對不上了，不要再貼"]
     status, old, lines = norm(after.cell(row, "status")), before.lines(row, "text"), after.lines(row, "text")
-    added = plan["lines"] + [image["name"] for image in plan["images"]]
+    added = list(map(as_read, plan["lines"] + [image["name"] for image in plan["images"]]))  # 讀回來的是記號，要寫的是原本的數字：換過再比
     if status != plan["status"]:
         found.append(f"{cells['status']}（處理狀態）：應該是「{plan['status']}」，現在是{quoted(status)}")
     if lines[:len(old)] != old:
         found.append(f"{cells['text']}（問題說明）：原文跟寫之前不同，現在是{quoted(' '.join(lines))}，原本是{quoted(' '.join(old))}")
     elif lines[len(old):] != added:
         found.append(f"{cells['text']}（問題說明）：原文下面應該{'加上' + quoted(' '.join(added)) if added else '沒有加字'}，現在{'多的是' + quoted(' '.join(lines[len(old):])) if lines[len(old):] else '沒有加'}")
-    moved = [each for each in after.bugs if each != row and norm(after.cell(each, "no")) == bug["no"] and after.lines(each, "text")[:len(bug["lines"])] == bug["lines"]]
+    listed = list(map(as_read, bug["lines"]))
+    moved = [each for each in after.bugs if each != row and norm(after.cell(each, "no")) == bug["no"] and after.lines(each, "text")[:len(listed)] == listed]
     if found and moved:
         found.append(f"這一條的內容現在在第 {common.join(moved)} 列：有人增加或刪除了列")
     return found

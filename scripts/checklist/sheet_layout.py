@@ -34,7 +34,7 @@ import sheet_batch
 import sheet_capture
 import sheet_parse
 from common import Refused, a1, norm
-from sheet_batch import quoted, texts
+from sheet_batch import as_shown, quoted, texts
 
 STATE = "layout.json"
 # at 最後一次執行 layout 的時間；steps 上次列的步驟；read 列步驟時看的是哪一份擷取檔；columns 新增的欄（照哪一欄複製）；before 存了原本樣子的分頁；
@@ -181,7 +181,7 @@ class Grid:
         return self.now.get((row, col), "")
 
     def put(self, row, col, value, about):
-        self.now[(row, col)], self.puts[(row, col)] = norm(value), (value, about)
+        self.now[(row, col)], self.puts[(row, col)] = as_shown(value), (value, about)
 
     def clear(self, col, rows):
         for row in rows:
@@ -198,7 +198,7 @@ class Grid:
 
     def cells(self):
         return [{"row": row, "col": col, "value": value, "about": about, **({"was": self.shown[(row, col)]} if (row, col) in self.shown else {})}
-                for (row, col), (value, about) in sorted(self.puts.items()) if norm(value) != self.shown.get((row, col), "")]
+                for (row, col), (value, about) in sorted(self.puts.items()) if as_shown(value) != self.shown.get((row, col), "")]
 
     def recomputed(self):
         """寫完以後會跟著變的公式格（sheet_batch.new 的 recomputed）。"""
@@ -473,7 +473,7 @@ class Layout:
                         spot, loose = (cell["row"], cell["col"]), sheet_batch.is_formula(cell) or sheet_batch.only_reminds(cell)
                         (formulas.add if loose else formulas.discard)(spot)
                         if not loose:
-                            want[spot] = norm(cell["value"])
+                            want[spot] = as_shown(cell["value"])
         if formulas:
             spots = sorted(formulas)
             listed = "、".join(a1(*spot) for spot in spots[:sheet_batch.MOST_LISTED]) + (f" 等 {len(spots)} 格" if len(spots) > sheet_batch.MOST_LISTED else "")

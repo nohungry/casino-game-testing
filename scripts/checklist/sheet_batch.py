@@ -23,6 +23,8 @@
   - 同一個分頁的上一批要先核對過，或確定不寫了。寫之前的內容要是 30 分鐘內讀的，也不能早於上一批核對時讀的。
   - 試算表會改掉的文字，貼上時前面加單引號，讀回來就是原本的字：開頭是 = + - @ 的會變成公式，開頭的引號會不見，007 會變成 7。
     一般的數字（例如 -5）不加，公式才算得到。
+  - 很長的數字（例如注單號）讀回來是記號，不是原本的數字（換法見 common.mark_numbers）。要寫的內容照原本的數字寫；
+    比對時兩邊都先換成記號（as_shown），數字不同、記號就不同。要寫的內容裡有記號的不能寫：寫進去，原本的數字就不見了。
 
 各動作：
   - show：印出要寫的分頁、步驟、每一塊的範圍與貼上的呼叫。
@@ -114,9 +116,17 @@ def quoted(text):
     return f"「{text}」" if text else "空白"
 
 
+def as_shown(text):
+    """一段文字讀回來以後、比對用的樣子：很長的數字換成記號，去掉多餘的空白與換行。
+
+    讀取腳本是在原文上換的，所以先換再去空白；去掉空白以後才連在一起的數字再換一次。已經是這個樣子的文字，再做一次不會變。None 是空字串。
+    """
+    return common.mark_numbers(common.norm(common.mark_numbers(text or "")))
+
+
 def texts(capture):
-    """{(列, 欄): 文字}，只有有字的格子。"""
-    return {(row, col): text for row, line in zip(capture["nums"], capture["rows"]) for col, cell in enumerate(line, 1) if (text := common.norm(cell))}
+    """{(列, 欄): 文字}，只有有字的格子。文字是比對用的樣子（as_shown）：更早存的擷取檔裡原本的數字，在這裡也換成記號。"""
+    return {(row, col): text for row, line in zip(capture["nums"], capture["rows"]) for col, cell in enumerate(line, 1) if (text := as_shown(cell))}
 
 
 def is_cell_text(value):
@@ -125,8 +135,11 @@ def is_cell_text(value):
 
 
 def same(value, shown):
-    """表單上顯示的文字（shown，已經去掉多餘的空白與換行）是不是 value。純數字只看數值：試算表會照那一格的格式顯示，例如 1234.5 變成 1,234.50。"""
-    return shown == common.norm(value) or (PLAIN_NUMBER.fullmatch(value) is not None and money.amount(shown) == Decimal(value))
+    """表單上顯示的文字（shown，已經去掉多餘的空白與換行）是不是 value。純數字只看數值：試算表會照那一格的格式顯示，例如 1234.5 變成 1,234.50。
+
+    很長的數字在 shown 裡是記號，value 是原本的數字：兩邊都換成記號再比（as_shown）。
+    """
+    return as_shown(shown) == as_shown(value) or (PLAIN_NUMBER.fullmatch(value) is not None and money.amount(shown) == Decimal(value))
 
 
 def as_typed(value):
@@ -293,6 +306,11 @@ def cell_problems(capture, cells, recomputed):
             yield f"{title(cell)}：第 {cell['row']} 列是隱藏的，看不到內容，不能寫；請測試人員取消隱藏，再重新讀取"
     for cell in cells:
         found = shown.get(place(cell))
+        mark = common.NUMBER_MARK.search(cell["value"]) if may_write(cell) else None
+        if mark and not same(cell["value"], found or ""):
+            yield (f"{title(cell)}：要寫的內容裡有「{mark[0]}」。那是讀取時代替很長數字的記號，寫進去原本的數字就不見了，不能寫。"
+                   "自己寫的內容改成原本的數字；程式從表單讀來的，這一格請測試人員直接改，再重新讀取")
+            continue
         if not found or not may_replace(cell) or not may_write(cell) or same(cell["value"], found):
             continue
         if "was" not in cell:
@@ -429,7 +447,8 @@ def compare(session, n, after):
     moves = [moved(batch["cells"], own, before, now, axis) for axis in (0, 1)]
     misplaced = [spot for axis in (0, 1) for spot in on_another_item(batch["cells"], moves[axis], before, now, axis)]
     notes = []
-    if capture["sha256"] == was["sha256"]:
+    # 更早存的擷取檔裡，很長的數字還沒有換成記號：換過以後每一格都相同，也是完全相同
+    if capture["sha256"] == was["sha256"] or (capture["nums"], sheet_capture.marked_rows(capture)) == (was["nums"], sheet_capture.marked_rows(was)):
         differences = [NOTHING_WRITTEN]
     else:
         differences = [line for axis in (0, 1) for line in about_moves(batch["cells"], moves[axis], axis)] + ([MISPLACED.format("、".join(misplaced))] if misplaced else [])

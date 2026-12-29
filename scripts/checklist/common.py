@@ -33,6 +33,9 @@ PLACEHOLDER = "{遊戲商}"  # 項目與測法的文字裡，用它代表這次�
 # 看不見的字元：零寬空格與連接字元、斷字符號、文字方向的控制字元
 ZERO_WIDTH = re.compile("[\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufeff\uffa0]")
 NOT_FOR_FILE_NAMES = re.compile(r'[/\\:*?"<>|\x00-\x1f\x7f-\x9f]')
+# 很長的數字：至少 13 個數字，數字之間最多夾一個空白或一個 -。瀏覽器工具會把這種內容當成卡號遮住；NUMBER_MARK 是 mark_numbers() 換上去的記號
+LONG_NUMBER = re.compile("[0-9](?:[ -]?[0-9]){12,}")
+NUMBER_MARK = re.compile("〔數字[0-9]+位#[0-9a-f]{8}〕")
 
 
 class Refused(Exception):
@@ -104,6 +107,23 @@ def sha256_file(path):
 def norm(s):
     """比對用的文字：去掉看不見的字元與頭尾空白，中間連續的空白（含換行）變成一個空格；None 是空字串。"""
     return " ".join(ZERO_WIDTH.sub("", s or "").split())
+
+
+def mark_numbers(text):
+    """文字裡每一段很長的數字（LONG_NUMBER，取最長的一段）整段換成記號 〔數字N位#HHHHHHHH〕。
+
+    N 是那一段有幾個數字，HHHHHHHH 是那一段原文（含中間的空白與 -）的 32 位元 FNV-1a 雜湊。換過的文字再換一次不會變。
+    試算表的讀取與寫入腳本（sheet_reader.js、sheet_writer.js、retest_writer.js）裡各有同樣的一份，結果要逐字相同：
+    讀回來的格子裡是記號，看不到原本的數字，只看得出有沒有變。程式手上的文字（原本的數字）要跟讀回來的比對時，先用它換過。
+    """
+
+    def mark(found):
+        code = 0x811C9DC5
+        for byte in found[0].encode("ascii"):
+            code = (code ^ byte) * 0x01000193 & 0xFFFFFFFF
+        return f"〔數字{sum(map(str.isdigit, found[0]))}位#{code:08x}〕"
+
+    return LONG_NUMBER.sub(mark, text)
 
 
 def is_said(value):

@@ -4,6 +4,8 @@
 資料全部是編造的。每條檢查都有必須擋下與應該通過的樣本：
 - 設定檔：RED 是必須擋下的寫法，並確認每一種都是因為指到的那個鍵被擋下，不是碰巧被別條規則擋下。
 - 公版放在 .env、每一站一個 .env.<站點>：沒有寫的公版用 .env 的，沒有寫的站點資料一定擋下。
+- 公版的預設檔（DefaultTemplates）：.env 沒填的公版用預設檔的；預設檔的值用同一套檢查，填錯時說出是預設檔的值。
+  預設檔都是假的，放在設定檔的暫存資料夾裡；repo 裡真的那一份只檢查五個鍵有沒有填對。
 - 測試階段資料夾：輸入不對時什麼都不建立；同一分鐘開兩次不互相覆蓋；一次好幾站時，要嘛全部建立，要嘛一個都沒有。
 - 主機名核對、共用工具（逐行紀錄檔寫到一半當機、寫檔失敗、共用資料夾位置）。
 """
@@ -291,6 +293,146 @@ class SharedTemplates(unittest.TestCase):
                 write_bytes(os.path.join(os.path.dirname(path), ".env"), TEMPLATE_LINES.encode("cp950"))
                 problems = config.load(path)[1]
                 self.assertEqual([problem.split(" 不是 UTF-8")[0].endswith(".env") for problem in problems], [True] if says else [])
+
+
+class DefaultTemplates(unittest.TestCase):
+    """公版的預設值放在跟著工具進版的預設檔，新電腦沒有 .env 也不用問。
+
+    這裡的預設檔都是假的，放在設定檔的暫存資料夾裡：預設檔的位置從設定檔的資料夾算起，所以 repo 裡真的那一份用不到。
+    """
+
+    def folder(self, defaults=None, shared=None, own=SITE_LINES, name=".env.乙站"):
+        """一個資料夾：這一站的設定檔（own）、.env（shared）、預設檔（defaults）；None 是沒有那個檔。回傳這一站設定檔的位置。"""
+        import config
+        path = write_env(self, own, name)
+        if shared is not None:
+            write_text(os.path.join(os.path.dirname(path), ".env"), shared)
+        if defaults is not None:
+            target = os.path.join(os.path.dirname(path), *config.DEFAULTS.split("/"))
+            os.makedirs(os.path.dirname(target))
+            write_bytes(target, defaults if isinstance(defaults, bytes) else defaults.encode("utf-8"))
+        return path
+
+    def load(self, *args, **kw):
+        import config
+        return config.load(self.folder(*args, **kw))
+
+    def refused(self, *args, **kw):
+        """必須擋下；回傳（各條問題指到的鍵, 各條問題）。"""
+        got, problems = self.load(*args, **kw)
+        self.assertIsNone(got)
+        return [problem.split("：")[0] for problem in problems], problems
+
+    def test_the_defaults_are_beside_the_programs(self):
+        """設定檔在 repo 根目錄，從那裡算起，預設檔就在程式的那個資料夾。"""
+        import config
+        self.assertEqual(os.path.normpath(os.path.join(ROOT, config.DEFAULTS)), os.path.join(CK, "default-templates.env"))
+        self.assertIn(config.DEFAULTS, config.FROM_DEFAULTS)
+
+    def test_the_real_defaults_fill_every_template(self):
+        """repo 裡真的那一份：五個鍵都有填，而且過得了檢查，新電腦才不用問。只看有沒有問題，值不會印出來。"""
+        import config
+        if not os.path.exists(os.path.join(ROOT, config.DEFAULTS)):
+            self.skipTest(f"{config.DEFAULTS} 還沒有建立")
+        self.assertEqual(config.check(config.TEMPLATE_KEYS, config.defaults_in(ROOT))[1], [])
+
+    def test_a_new_computer_needs_no_env(self):
+        """只有站點的設定檔與預設檔：有效設定跟五個鍵都自己寫的一樣。"""
+        import config
+        path = self.folder(TEMPLATE_LINES)
+        got, problems = config.load(path)
+        self.assertEqual(problems, [])
+        self.assertEqual({**got, "env_file": ".env", "sha256": None}, {**config.load(write_env(self, GOOD_ENV))[0], "sha256": None})
+        r = run("config.py", "--env", path)
+        self.assertEqual((r.returncode, last_json(r)), (0, got))
+        self.assertEqual(self.refused(None)[0], list(config.TEMPLATE_KEYS))  # 沒有預設檔：跟以前一樣，缺的鍵就是沒有填
+
+    def test_each_key_is_taken_from_the_first_file_that_fills_it(self):
+        """站點的設定檔自己寫的 → .env 有填的 → 預設檔。none 也是有填；空白的不算，寫了兩行空白也一樣。"""
+        book, bugs = (f"https://docs.google.com/spreadsheets/d/{name}/edit?gid=8" for name in ("BOOKTMPL0002", "BOOKBUGS0002"))
+        shared = f"TEMPLATE_BOOK={book}\nTEMPLATE_BUGLIST=none\nTEMPLATE_CASES=\nTEMPLATE_CASES_NAME=\nTEMPLATE_CASES_NAME=\n"
+        got, problems = self.load(TEMPLATE_LINES, shared)
+        self.assertEqual(problems, [])
+        self.assertEqual((got["template_book"], got["template_buglist"], got["template_cases"]),
+                         ({"id": "BOOKTMPL0002"}, None, {"book_id": "BOOKCASE0001", "gid": "42", "types": ["電子", "小遊戲"], "name": "樣板商"}))
+        got, _ = self.load(TEMPLATE_LINES, shared, SITE_LINES + f"TEMPLATE_BUGLIST={bugs}\n")
+        self.assertEqual((got["template_book"], got["template_buglist"]), ({"id": "BOOKTMPL0002"}, {"book_id": "BOOKBUGS0002", "gid": "8"}))
+
+    def test_a_blank_written_in_the_site_file_is_not_filled_from_elsewhere(self):
+        """.env.<站點> 自己寫了卻空白是填錯：不拿 .env 或預設檔的來補，說明也不說是預設檔的。"""
+        import config
+        for shared in (None, TEMPLATE_LINES):
+            with self.subTest(shared is None):
+                keys, problems = self.refused(TEMPLATE_LINES, shared, SITE_LINES + "TEMPLATE_BOOK=\n")
+                self.assertEqual((keys, config.DEFAULTS in problems[0]), (["TEMPLATE_BOOK"], False))
+
+    def test_env_with_a_site_in_it_uses_the_defaults_for_the_templates_it_leaves_out(self):
+        """一個 .env 放全部的鍵（以前的寫法）：公版空白或沒寫的用預設檔的。範本照抄成 .env，只剩站點的鍵要填。"""
+        import config
+        usual = config.load(write_env(self, GOOD_ENV))[0]
+        for name, pattern, new in (("blank", "(?m)^(TEMPLATE_\\w+)=.*$", r"\1="), ("not_written", "(?m)^TEMPLATE_.*\n", "")):
+            with self.subTest(name):
+                own = re.sub(pattern, new, GOOD_ENV)
+                self.assertEqual(self.load(TEMPLATE_LINES, own=own, name=".env"), (usual, []))
+                self.assertEqual(self.refused(None, own=own, name=".env")[0], list(config.TEMPLATE_KEYS))  # 沒有預設檔就擋下
+        with open(os.path.join(ROOT, ".env.example"), encoding="utf-8") as f:
+            self.assertEqual(self.refused(TEMPLATE_LINES, own=f.read(), name=".env")[0], list(config.SITE_KEYS))
+
+    def test_the_defaults_are_checked_by_the_same_rules_and_named(self):
+        """Config.RED 裡公版的每一種填錯：寫在預設檔時擋下的說明，跟寫在 .env 時相同，只多了「用的是預設檔的值」。"""
+        import config
+        samples = [sample for sample in Config.RED if sample[3].startswith("TEMPLATE_")]
+        self.assertEqual(len(samples), 8)
+        for name, old, new, key in samples:
+            with self.subTest(name):
+                self.assertIn(old, TEMPLATE_LINES)
+                wrong = TEMPLATE_LINES.replace(old, new)
+                in_env, in_defaults = self.refused(None, wrong)[1], self.refused(wrong)[1]
+                written = re.search(f"(?m)^{key}=", wrong) is not None  # 整行拿掉的那一種：哪裡都沒有，沒有哪個檔可以說
+                self.assertEqual(([problem.split("：")[0] for problem in in_env], config.DEFAULTS in in_env[0]), ([key], False))
+                self.assertEqual(in_defaults, [problem.replace("：", "：" + config.FROM_DEFAULTS, 1) if written else problem for problem in in_env])
+
+    def test_a_key_written_twice_in_the_defaults(self):
+        import config
+        keys, problems = self.refused(TEMPLATE_LINES + "TEMPLATE_BOOK=https://docs.google.com/spreadsheets/d/BOOKTMPL0002/edit\n")
+        self.assertEqual((keys, problems[0].startswith("TEMPLATE_BOOK：" + config.FROM_DEFAULTS), "不只一次" in problems[0]), (["TEMPLATE_BOOK"], True, True))
+
+    def test_none_in_env_beside_defaults_that_are_not_none(self):
+        """.env 只把 TEMPLATE_CASES 填成 none：類型與名稱還是預設檔的，要擋下並說出是預設檔的值，不能悄悄當成沒有 case 公版。"""
+        import config
+        keys, problems = self.refused(TEMPLATE_LINES, "TEMPLATE_CASES=none\n")
+        self.assertEqual((keys, [config.FROM_DEFAULTS in problem for problem in problems]), (["TEMPLATE_CASES_TYPES", "TEMPLATE_CASES_NAME"], [True, True]))
+        got, problems = self.load(TEMPLATE_LINES, "TEMPLATE_CASES=none\nTEMPLATE_CASES_TYPES=none\nTEMPLATE_CASES_NAME=none\n")
+        self.assertEqual((problems, got["template_cases"], got["template_book"]), ([], None, {"id": "BOOKTMPL0001"}))
+
+    def test_defaults_that_cannot_be_read_are_named_when_they_are_needed(self):
+        """預設檔不是 UTF-8：用得到時說出是哪一個檔；.env 或站點的設定檔五個鍵都有填，就用不到它。"""
+        broken = TEMPLATE_LINES.encode("cp950")
+        problems = self.load(broken)[1]
+        self.assertEqual(len(problems), 1)
+        self.assertRegex(problems[0], r"default-templates\.env 不是 UTF-8")
+        for name, shared, own in (("env_fills_every_key", TEMPLATE_LINES, SITE_LINES), ("the_site_file_writes_every_key", None, GOOD_ENV)):
+            with self.subTest(name):
+                self.assertEqual(self.load(broken, shared, own)[1], [])
+
+    def test_what_belongs_to_a_site_is_never_taken_from_the_defaults(self):
+        """預設檔裡就算寫了站點的鍵，站點少寫的也不拿它的來補。"""
+        for key in ("SITE_LABEL", "SITE_FRONT_HOST", "SITE_ADMIN_HOST", "TEST_ACCOUNTS"):
+            with self.subTest(key):
+                self.assertEqual(self.refused(GOOD_ENV, own=re.sub(f"(?m)^{key}=.*\n", "", YI))[0], [key])
+
+    def test_what_is_worked_out_again_later_is_the_same(self):
+        """測到一半重新讀設定檔來比的地方（plan_approve.env_still_gives）：公版用預設檔時算出來一樣；只比站點的鍵，預設檔的公版換了不算。"""
+        import config, plan_approve
+        path = self.folder(TEMPLATE_LINES, own=JIA, name=".env.甲站")
+        r = call("session_init.py", "--env", path, "--mode", "regression", "--book", GOOD_BOOK, "--images", "none", "--root", temp_dir(self))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        session = last_json(r)["session"]
+        self.assertEqual((load(session, "config.json"), plan_approve.env_still_gives(session)), (config.load(path)[0], True))
+        write_text(os.path.join(os.path.dirname(path), *config.DEFAULTS.split("/")), TEMPLATE_LINES.replace("BOOKTMPL0001", "BOOKTMPL0002"))
+        self.assertEqual((config.load(path)[0]["template_book"], plan_approve.env_still_gives(session)), ({"id": "BOOKTMPL0002"}, True))
+        write_text(path, JIA.replace("dev-a-admin", "dev-c-admin"))
+        self.assertIs(plan_approve.env_still_gives(session), False)
 
 
 class Session(unittest.TestCase):

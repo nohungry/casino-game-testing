@@ -22,6 +22,10 @@
   - put-index：瀏覽器不能用時，人工輸入的分頁清單。
 同名的擷取檔會換成新的；沒有通過時，原本的不變。
 
+很長的數字（例如注單號）在擷取檔裡是記號 〔數字N位#HHHHHHHH〕，不是原本的數字：瀏覽器工具會把那種數字遮住，所以讀取腳本先換掉
+（換法見 common.mark_numbers）。put-csv 與 put-index 存檔時也照同樣的換法換，三種來源讀到的才一樣。
+更早存的擷取檔裡還是原本的數字；要跟現在讀的比對時用 marked_rows()。
+
 之後的程式只用 load_capture() 讀擷取檔。它重算一次雜湊與隱藏的列，存檔以後被改過的不會拿來用。
 
 最後一行輸出 {"ok": true, …}：reader-check 附 check，三個 put 附 capture（擷取檔的路徑）。
@@ -94,6 +98,11 @@ def load_capture(path):
     if not unchanged:
         return None, [f"{path} 存檔以後被改過，要重新讀取那個分頁"]
     return capture, []
+
+
+def marked_rows(capture):
+    """一個分頁每一格的文字，很長的數字都換成記號。現在存的擷取檔本來就換過了，再換一次不會變；更早存的還是原本的數字，換過才能跟現在讀的比對。"""
+    return [[common.mark_numbers(cell) for cell in row] for row in capture["rows"]]
 
 
 def is_filled(value):
@@ -270,15 +279,15 @@ def do_put_csv(a):
     if text.lstrip().lower().startswith(("<!doctype html", "<html")):
         raise Refused(f"{a.file} 是網頁，不是 csv 檔；可能下載時沒有登入，請重新下載")
     try:
-        rows = list(csv.reader(io.StringIO(text, newline=""), strict=True))
+        rows = [[common.mark_numbers(cell) for cell in row] for row in csv.reader(io.StringIO(text, newline=""), strict=True)]  # 跟讀取腳本一樣，很長的數字換成記號
     except csv.Error as e:
         raise Refused(f"{a.file} 不是完整的 csv 檔（{e}），請重新下載")
     return save(a, {"kind": "sheet", "book_id": a.book_id, "gid": a.gid, "complete": True, "rows": rows, "nums": list(range(1, len(rows) + 1))}, "csv")
 
 
 def do_put_index(a):
-    tabs = [{"name": name, "gid": gid} for name, _, gid in (tab.rpartition("=") for tab in a.tab)]
-    return save(a, {"kind": "index", "book_id": a.book_id, "complete": True, "title": a.title, "tabs": tabs}, "manual")
+    tabs = [{"name": common.mark_numbers(name), "gid": gid} for name, _, gid in (tab.rpartition("=") for tab in a.tab)]
+    return save(a, {"kind": "index", "book_id": a.book_id, "complete": True, "title": common.mark_numbers(a.title), "tabs": tabs}, "manual")
 
 
 def existing_folder(path):

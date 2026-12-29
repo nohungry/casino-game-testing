@@ -6,12 +6,16 @@
 #     JWT/雲端金鑰格式、URL 內含帳密、Google 試算表與雲端資料夾的連結或編號，
 #     以及誤加的敏感檔類型(截圖/reports/.mcp.json/.env/brands 參數…)、填了值的 .env.example、
 #     不是 UTF-8 的檔案（看不到內容，等於沒掃）、內容或檔名有本機詞表裡的詞。
+# 例外只有一個：scripts/checklist/default-templates.env（公版的預設值）可以進版，路徑要一字不差。
+#     裡面 TEMPLATE_BOOK、TEMPLATE_CASES、TEMPLATE_BUGLIST 三個鍵等號後面的試算表連結不擋；
+#     這個檔其他的內容照樣掃，別的檔案裡的試算表連結照樣擋。
 # 站點/帳號硬編這種「值本身合法、只是不該出現在通用工具」的情況 pattern 難通用偵測，
 # 靠 /git-commit skill 提示 + 人工 review 補；本腳本專抓可穩定 pattern 化的類型。
 set -u
 
 mode="${1:-staged}"
 self="scripts/secret-scan.sh"
+defaults="scripts/checklist/default-templates.env"   # 公版的預設值：唯一可以進版的 .env 檔，見 (1) 與 (2)
 fail=0
 report() { printf '  ✗ [%s] %s\n' "$1" "$2"; fail=1; }
 stop() { echo "❌ secret-scan：$1"; exit 1; }
@@ -116,6 +120,10 @@ bom=$'(\xef\xbb\xbf)?'
 allowed_in_example="^$bom[[:space:]]*(#.*|[A-Z][A-Z0-9_]*=[[:space:]]*)?\$"
 commented_value="^$bom[[:space:]]*#[#[:space:]]*[A-Z][A-Z0-9_]*[[:space:]]*[:=][[:space:]]*[^[:space:]]"
 
+# 公版的預設值裡可以進版的只有這一種：三個公版的鍵寫在行首，等號後面緊接試算表連結。掃描前把連結拿掉（到編號為止），
+# 那一行剩下的字照樣掃。連結的寫法跟 scripts/checklist/config.py 收的相同；「發布到網路」的連結（d/e/…）不算
+template_links="s#^$bom(TEMPLATE_BOOK|TEMPLATE_CASES|TEMPLATE_BUGLIST)=https://docs\\.google\\.com/spreadsheets/(u/[0-9]+/)?d/[A-Za-z0-9_-]{20,}#\\1\\2=#"
+
 # 在 $copy 裡搜尋，找到的放進 hits。grep 自己出錯不等於沒找到，要說出來
 search() { hits="$(grep -an "$@" "$copy")"; [ $? -le 1 ] || report "搜尋失敗" "$f（grep 出錯，沒有檢查完）"; }
 
@@ -148,6 +156,7 @@ for f in "${files[@]}"; do
     .venv/*|*/__pycache__/*|*.pyc)             kind="Python工件" ;;
   esac
   shopt -u nocasematch
+  [ "$f" = "$defaults" ] && kind=""   # 公版的預設值可以進版；大小寫不同、放在別的資料夾的都不算
   if [ -n "$kind" ]; then report "$kind" "$f（$why）"; continue; fi
 
   # (2) 內容 pattern（略過掃描器自身與 hook，其內含 pattern 定義會自我誤判）
@@ -155,6 +164,12 @@ for f in "${files[@]}"; do
 
   if ! getcontent "$f" > "$copy"; then report "讀不到" "$f（讀不到內容，沒辦法檢查）"; continue; fi
   if ! is_text "$copy"; then report "不是 UTF-8" "$f（看不到內容，沒辦法檢查；文字檔另存成 UTF-8 再加入）"; continue; fi
+
+  if [ "$f" = "$defaults" ]; then  # 拿掉可以進版的連結，剩下的照樣掃；行數不變
+    if ! kept="$(LC_ALL=C sed -E -e "$template_links" "$copy")" || ! printf '%s\n' "$kept" > "$copy"; then
+      report "搜尋失敗" "$f（sed 出錯，沒有檢查完）"; continue
+    fi
+  fi
 
   if [ -n "$example" ]; then
     LC_ALL=C search -vE -e "$allowed_in_example"

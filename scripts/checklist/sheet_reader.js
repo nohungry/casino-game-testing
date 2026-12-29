@@ -22,6 +22,10 @@
 //   - pack 是 sheet 與 index 取得網頁之後的步驟，不連網路，測試用它。
 //
 // 沒有選的下拉選單，格子裡是一個看不見的字元（U+200B），讀的時候去掉：它不是內容，AI 抄的時候也容易漏掉。
+// 很長的數字（至少 13 個數字，數字之間最多夾一個空白或一個 -，例如注單號）整段換成記號 〔數字N位#HHHHHHHH〕：
+//   瀏覽器工具會把這種數字當成卡號遮住，那一段的核對碼就對不上。N 是有幾個數字，HHHHHHHH 是那一段原文的 32 位元 FNV-1a 雜湊：
+//   看不到原本的數字，只看得出有沒有變。每一格的文字、分頁清單的名稱與標題，在算核對碼、分段以前就換好。
+//   marked 這個函式在 common.py（mark_numbers）、sheet_writer.js、retest_writer.js 各有同樣的一份，結果要逐字相同。
 // 標記行之間只放這個函式：核對碼由它的全部文字算出，AI 每次也要整段貼上，所以說明寫在這裡、不寫在裡面。
 
 // BEGIN reader
@@ -40,6 +44,12 @@ async function checklistReader(op, a, b) {
   const decodeJs = (text) => text.replace(/\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|(["'\\/nt]))/g,
     (_, x, u, char) => (char ? ESCAPES[char] || char : String.fromCharCode(parseInt(x || u, 16))));
 
+  const marked = (text) => text.replace(/[0-9](?:[ -]?[0-9]){12,}/g, (found) => {
+    let hash = 0x811c9dc5;
+    for (const char of found) hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193) >>> 0;
+    return `〔數字${found.replace(/[ -]/g, "").length}位#${hash.toString(16).padStart(8, "0")}〕`;
+  });
+
   const lettersOf = (n) => (n < 0 ? "" : lettersOf(Math.floor(n / 26) - 1) + String.fromCharCode(65 + (n % 26)));
 
   const readSheet = (html) => {
@@ -57,7 +67,7 @@ async function checklistReader(op, a, b) {
         if (attrs.includes("freezebar")) continue;
         fillFromAbove();
         const span = (name) => Number((attrs.match(new RegExp(`\\s${name}="(\\d+)"`)) || [0, 1])[1]);
-        const text = decodeHtml(inner.replace(/<br\b[^>]*>/gi, "\n").replace(/<[^>]*>/g, "")).replace(/\u200B/g, "");
+        const text = marked(decodeHtml(inner.replace(/<br\b[^>]*>/gi, "\n").replace(/<[^>]*>/g, "")).replace(/\u200B/g, ""));
         for (let n = span("colspan"); n > 0; n--) {
           merged[row.length] = { text, left: span("rowspan") - 1 };
           row.push(text);
@@ -73,9 +83,9 @@ async function checklistReader(op, a, b) {
 
   const readIndex = (html) => {
     const head = html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/);
-    const title = head ? decodeHtml(head[1]).replace(/^([\s\S]*) - Google .*$/, "$1") : "";
+    const title = head ? marked(decodeHtml(head[1]).replace(/^([\s\S]*) - Google .*$/, "$1")) : "";
     const items = html.matchAll(/items\.push\(\{name: "((?:[^"\\]|\\.)*)"(?:(?!items\.push\()[\s\S])*?gid: "(\d+)"/g);
-    const tabs = Array.from(items, ([, name, gid]) => ({ name: decodeJs(name), gid }));
+    const tabs = Array.from(items, ([, name, gid]) => ({ name: marked(decodeJs(name)), gid }));
     const listed = html.split("items.push(").length - 1;
     return { complete: title !== "" && listed > 0 && tabs.length === listed && html.includes("</html>"), title, tabs };
   };

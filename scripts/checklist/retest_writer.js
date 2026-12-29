@@ -20,6 +20,8 @@
 //   - 那一格現在的內容（去掉多餘的空白以後）的核對碼，等於呼叫裡給的：讀取以後有人改過，或列的位置變了，就不會寫。
 //     same、set 用「複製」事件讀選取的那一格；editing、append 讀編輯框裡的字。
 //     沒有進入編輯時編輯框是空的，核對碼對不上，所以 append 不會在沒有編輯的格子上貼（那樣會把整格換掉）。
+//     很長的數字（例如注單號）讀取時已經換成記號（見 sheet_reader.js），程式算核對碼用的也是記號：這裡把那一格現在的內容一行一行
+//     用同樣的換法換過再算（asRead；retest.py 的 check_code 相同）。數字不同，記號就不同，照樣擋下。要貼的字不換，照原本的數字貼。
 // 核對碼與雜湊算好以後，重新讀一次那一格；之後到貼上都沒有 await，核對過的內容不會在貼上之前變掉。
 // set 貼上以後再讀一次，要是新的值；append 貼上以後，編輯框裡的字要是原本的加上那一行。不是就丟錯誤：
 //   append 還沒有按 Enter，按 Esc 就放棄這次編輯，原本的內容不變。
@@ -36,6 +38,12 @@ async function checklistRetest(op, cell, text, check, book, gid, sha256) {
   };
   const norm = (value) => (value || "").replace(/[\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufeff\uffa0]/g, "")
     .split(/[\s\x1c-\x1f\x85]+/).filter(Boolean).join(" ");
+  const marked = (text) => text.replace(/[0-9](?:[ -]?[0-9]){12,}/g, (found) => {
+    let hash = 0x811c9dc5;
+    for (const char of found) hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193) >>> 0;
+    return `〔數字${found.replace(/[ -]/g, "").length}位#${hash.toString(16).padStart(8, "0")}〕`;
+  });
+  const asRead = (value) => (value || "").split("\n").map((line) => marked(norm(marked(line)))).filter(Boolean).join(" ");
   const script = checklistRetest.toString().replace(/\r\n?/g, "\n");
   const box = document.querySelector("#t-name-box");
   if (!box) throw new Error("這一頁沒有名稱框，不是試算表的編輯頁面");
@@ -68,9 +76,9 @@ async function checklistRetest(op, cell, text, check, book, gid, sha256) {
     const plain = now.getData("text/plain").replace(/\r\n?/g, "\n");
     const lines = plain.match(/^"((?:[^"]|"")*[\t\n](?:[^"]|"")*)"$/);
     if (!lines && /[\t\n]/.test(plain)) return null;
-    return { text: norm(lines ? lines[1].replaceAll('""', '"') : plain), formula: now.getData(table).includes('"=') };
+    return { text: asRead(lines ? lines[1].replaceAll('""', '"') : plain), formula: now.getData(table).includes('"=') };
   };
-  const read = editing ? () => ({ text: norm(input.innerText), formula: false }) : selected;
+  const read = editing ? () => ({ text: asRead(input.innerText), formula: false }) : selected;
   const place = () => {
     if ((location.pathname.match(/\/d\/([\w-]+)/) || [])[1] !== book) stop("開著的試算表不是要寫的那一本");
     if (openGid() !== gid) stop(`開著的分頁是 gid=${openGid()}，要寫的是 gid=${gid}`);
@@ -100,7 +108,7 @@ async function checklistRetest(op, cell, text, check, book, gid, sha256) {
   const pasted = new DataTransfer();
   pasted.setData("text/plain", text);
   if (!send("paste", pasted)) stop("試算表沒有接收貼上的內容；可能沒有編輯權限");
-  const after = norm(editing ? `${now.text}\n${text}` : text);
+  const after = [editing ? now.text : "", asRead(text)].filter(Boolean).join(" ");
   for (let tries = 0; (read() || {}).text !== after; tries++) {
     if (tries === 10 && editing) {
       throw new Error(`貼上以後，${cell} 編輯框裡的字不是原本的加上這一行：按 Esc 放棄這次編輯（還沒有按 Enter，原本的內容不會變），再重新讀取分頁，看這一格有沒有被改到`);

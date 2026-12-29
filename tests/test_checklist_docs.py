@@ -754,6 +754,10 @@ class SecretScanFiles(unittest.TestCase):
         "brands/_schema.yaml": "x: 1\n",
         "docs/說到密碼.md": "密碼：由測試人員輸入\n金鑰： **不**進版\n密碼：____\n密碼：<密碼>\n密碼：(人工輸入)\n帳號與密碼 bob 自己保管\n",
     }
+    # 公版的預設檔：唯一可以放試算表連結的檔案。連結的編號跟真的一樣長，放在別的檔案會被擋下
+    DEFAULTS = "scripts/checklist/default-templates.env"
+    LINKS = [LINK + "1" + "Ab-_" * 10 + "Abc" + "/edit?gid=1#gid=1", LINK + "A" * 44 + "/edit#gid=42", LINK + "B" * 44 + "/edit?gid=7"]
+    TEMPLATES = f"# 公版的預設值\nTEMPLATE_BOOK={LINKS[0]}\nTEMPLATE_CASES={LINKS[1]}\nTEMPLATE_CASES_TYPES=電子,小遊戲\nTEMPLATE_CASES_NAME=樣板商\nTEMPLATE_BUGLIST={LINKS[2]}\n"
 
     def repo(self, files):
         """一個新的 repo，files 都已經暫存。"""
@@ -782,8 +786,64 @@ class SecretScanFiles(unittest.TestCase):
 
     def test_files_without_real_data_pass(self):
         own = {path: read_text(os.path.join(ROOT, path)) for path in (".env.example", "scripts/secret-scan.sh", "hooks/pre-commit")}  # 掃描自己寫著要找的樣子，不會擋下自己
+        if os.path.exists(os.path.join(ROOT, self.DEFAULTS)):  # repo 裡真的公版預設檔：要過得了掃描，才進得了版
+            own[self.DEFAULTS] = read_text(os.path.join(ROOT, self.DEFAULTS))
         files = {**self.ALLOWED, **own}
         self.assertEqual(self.refused(self.repo(files), files), (0, set()))
+
+    def test_the_defaults_file_is_the_one_the_programs_read(self):
+        """掃描放行的路徑與鍵，就是 config.py 讀的預設檔與裡面填試算表連結的鍵；兩邊各寫一次，改了一邊這裡會變紅。"""
+        import config
+
+        script = read_text(os.path.join(ROOT, "scripts", "secret-scan.sh"))
+        self.assertEqual(self.DEFAULTS, config.DEFAULTS)
+        self.assertIn(f'\ndefaults="{config.DEFAULTS}"', script)
+        self.assertEqual(re.search(r"\((TEMPLATE_[A-Z_|]+)\)=https", script)[1].split("|"),
+                         [key for key in config.TEMPLATE_KEYS if config.PARSERS[key] in (config.parse_book, config.parse_tab)])
+
+    def test_template_links_pass_only_in_the_defaults_file(self):
+        """公版的預設檔可以進版，三個公版的鍵那幾行的試算表連結不擋。同樣的內容放在別的檔案照樣擋；
+
+        別的資料夾裡同名的、只差大小寫的，就算沒有連結，也跟其他 .env 檔一樣不能進版。
+        """
+        allowed = self.repo({self.DEFAULTS: self.TEMPLATES})
+        no_links = "TEMPLATE_CASES_TYPES=電子,小遊戲\nTEMPLATE_CASES_NAME=樣板商\n"
+        elsewhere = {"docs/公版.md": self.TEMPLATES, self.DEFAULTS + ".bak": self.TEMPLATES, "docs/default-templates.env": self.TEMPLATES,
+                     "docs/" + self.DEFAULTS: no_links, "scripts/checklist/Default-Templates.env": no_links}
+        refused = self.repo(elsewhere)
+        for args in ((), ("--all",)):
+            with self.subTest(args):
+                self.assertEqual(self.refused(allowed, [self.DEFAULTS], *args), (0, set()))
+                self.assertEqual(self.refused(refused, elsewhere, *args), (1, set(elsewhere)))
+
+    def test_the_rest_of_the_defaults_file_is_still_scanned(self):
+        """預設檔裡只放行那三個鍵的試算表連結：別的鍵或註解裡的連結、同一行多出來的字、像密碼或本機路徑的字，照樣擋，行號也對。"""
+        book = "TEMPLATE_BOOK=" + self.LINKS[0]
+        changed = {
+            "a_login_word": (self.TEMPLATES + "ADMIN_PASS" + "WORD=hunter2\n", 7),
+            "a_path_of_this_computer": (self.TEMPLATES + "# 檔案在 C:" + "\\Users\\bob\\x\n", 7),
+            "a_link_in_another_key": (self.TEMPLATES.replace("TEMPLATE_CASES_NAME=樣板商", "TEMPLATE_CASES_NAME=" + self.LINKS[1]), 5),
+            "a_link_in_a_key_that_is_not_a_template": (self.TEMPLATES + "OTHER_BOOK=" + self.LINKS[1] + "\n", 7),
+            "a_link_in_a_comment": (self.TEMPLATES.replace("# 公版的預設值", "# 舊的 " + self.LINKS[0]), 1),
+            "a_commented_key": (self.TEMPLATES.replace(book, "# " + book), 2),
+            "a_second_link_in_the_line": (self.TEMPLATES.replace(book, book + " " + self.LINKS[1]), 2),
+            "a_token_after_the_link": (self.TEMPLATES.replace(book, book + "&tok" + "en=abcdef"), 2),
+            "a_key_not_at_the_start_of_the_line": (self.TEMPLATES.replace(book, " " + book), 2),
+            "a_published_link": (self.TEMPLATES.replace(self.LINKS[2], self.LINK + "e/2PACX-" + "B" * 44 + "/pubhtml?gid=7"), 6),
+            "a_bare_id": (self.TEMPLATES.replace("樣板商", "1" + "Ab-_" * 10 + "Abc"), 5),
+        }
+        repo = self.repo({self.DEFAULTS: self.TEMPLATES})
+        for name, (text, line) in changed.items():
+            with self.subTest(name):
+                write_bytes(os.path.join(repo, *self.DEFAULTS.split("/")), text.encode("utf-8"))
+                SecretScanWordList.git(repo, "add", "-f", "--", self.DEFAULTS)
+                r = subprocess.run([repository_bash(), "scripts/secret-scan.sh"], cwd=repo, capture_output=True)
+                found = [said.split("] ")[1] for said in r.stdout.decode("utf-8").splitlines() if "✗" in said]
+                self.assertEqual((r.returncode, [said.split(":")[:2] for said in found]), (1, [[self.DEFAULTS, str(line)]]), found)
+        notepad = "\ufeff" + self.TEMPLATES.split("\n", 1)[1].replace("\n", "\r\n")  # 記事本存的（BOM 緊接第一個鍵、CRLF）也可以
+        write_bytes(os.path.join(repo, *self.DEFAULTS.split("/")), notepad.encode("utf-8"))
+        SecretScanWordList.git(repo, "add", "-f", "--", self.DEFAULTS)
+        self.assertEqual((notepad.startswith("\ufeffTEMPLATE_BOOK="), self.refused(repo, [self.DEFAULTS])), (True, (0, set())))
 
     def test_value_in_the_example_file_is_not_printed(self):
         example = "SITE_LABEL=QX站\n# SITE_ADMIN_HOST: QX.example.com\nSITE_FRONT_HOST QX.example.com\nQX\n"

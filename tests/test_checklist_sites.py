@@ -2,6 +2,7 @@
 """scripts/checklist/sites.py 測試：AI 問了以後，用它把站點與公版寫進設定檔。
 
 設定檔都在暫存資料夾裡，不碰這台電腦真的設定檔；資料全部是編造的。
+公版的預設檔也是假的，放在同一個暫存資料夾裡；repo 裡真的那一份，這裡用不到。
 每一種擋下的情況都確認設定檔一個字都沒有變，旁邊有應該通過的樣本。
 """
 
@@ -24,6 +25,10 @@ def without(key, text=GOOD_ENV):
     return re.sub(f"(?m)^{key}\\w*=.*\n", "", text)
 
 
+ONLY_TEMPLATES = without("(?:SITE|TEST)")  # 只有公版的五個鍵：預設檔的樣子
+READY = {"ready": True, "problems": [], "defaults": []}  # 公版五個鍵用的都是 .env 填的
+
+
 class Sites(unittest.TestCase):
     def setUp(self):
         self.folder = temp_dir(self)
@@ -32,11 +37,18 @@ class Sites(unittest.TestCase):
         return os.path.join(self.folder, name)
 
     def files(self):
-        """設定檔與內容。"""
-        return {name: read_text(self.at(name)) for name in sorted(os.listdir(self.folder))}
+        """設定檔與內容；資料夾不算（假的預設檔放在 scripts 資料夾裡）。"""
+        return {name: read_text(self.at(name)) for name in sorted(os.listdir(self.folder)) if os.path.isfile(self.at(name))}
 
     def write(self, name, text):
         write_text(self.at(name), text)
+
+    def defaults(self, text):
+        """在放設定檔的資料夾裡放一份預設檔，回傳它的位置。text 是位元組時原樣寫入。"""
+        path = self.at(os.path.join(*config.DEFAULTS.split("/")))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        write_bytes(path, text if isinstance(text, bytes) else text.encode("utf-8"))
+        return path
 
     def go(self, action, given=None, *more, **changed):
         """執行一個動作，回傳（退出碼, 最後一行）。given 是各參數；changed 換掉其中幾個（front="…"）。"""
@@ -62,14 +74,15 @@ class Sites(unittest.TestCase):
     # ---- list
 
     def test_nothing_written_yet(self):
+        """沒有 .env，也沒有預設檔：跟以前一樣，五個鍵都還沒有填。"""
         j = self.ok("list")
-        self.assertEqual((j["templates"]["ready"], len(j["templates"]["problems"]), j["sites"]), (False, 5, []))
+        self.assertEqual((j["templates"]["ready"], len(j["templates"]["problems"]), j["templates"]["defaults"], j["sites"]), (False, 5, [], []))
 
     def test_first_use(self):
         """第一次用：寫公版，再寫兩站，列出來就能直接開始測。"""
-        self.assertEqual(self.ok("templates", TEMPLATES), {"ok": True, "templates": {"ready": True, "problems": []}})
+        self.assertEqual(self.ok("templates", TEMPLATES), {"ok": True, "templates": READY})
         added = [self.ok("add", site)["site"] for site in (JIA, YI)]
-        self.assertEqual(self.ok("list"), {"ok": True, "templates": {"ready": True, "problems": []}, "sites": sorted(added, key=lambda site: site["env"])})
+        self.assertEqual(self.ok("list"), {"ok": True, "templates": READY, "sites": sorted(added, key=lambda site: site["env"])})
         self.assertEqual(added[0], {"label": "甲站", "env": common.absolute(self.at(".env.甲站")), "front_host": "dev-a.example.com", "admin_host": "dev-a-admin.example.com",
                                     "accounts": ["member01", "agent01"], "problems": []})
         self.assertEqual((added[1]["label"], added[1]["accounts"]), ("乙站", None))
@@ -116,6 +129,83 @@ class Sites(unittest.TestCase):
                 r = run("sites.py", *args, "--dir", self.folder)
                 said = r.stdout + r.stderr
                 self.assertEqual([word for word in ("hunter2", "BOOKTMPL0001", "BOOKCASE0001", "BOOKBUGS0001") if word in said], [])
+
+    # ---- 公版的預設檔
+
+    def test_a_new_computer_is_not_asked_for_the_templates(self):
+        """新電腦沒有 .env：預設檔五個鍵都有填，公版就是填好了，只要寫站點就能開始測。預設檔的連結一樣不印。"""
+        self.defaults(ONLY_TEMPLATES)
+        r = run("sites.py", "list", "--dir", self.folder)
+        self.assertEqual(last_json(r), {"ok": True, "templates": {"ready": True, "problems": [], "defaults": list(config.TEMPLATE_KEYS)}, "sites": []})
+        self.assertEqual([word for word in ("BOOKTMPL0001", "BOOKCASE0001", "BOOKBUGS0001") if word in r.stdout + r.stderr], [])
+        added = [self.ok("add", site)["site"] for site in (JIA, YI)]
+        self.assertEqual(([site["problems"] for site in added], sorted(self.files())), ([[], []], [".env.乙站", ".env.甲站"]))
+        for site in added:
+            effective, problems = config.load(site["env"])
+            self.assertEqual((problems, effective["template_book"], effective["template_cases"]["name"]), ([], {"id": "BOOKTMPL0001"}, "樣板商"))
+        r = call("session_init.py", "--env", added[0]["env"], "--env", added[1]["env"], "--mode", "regression", "--book", GOOD_BOOK, "--images", "none",
+                 "--root", temp_dir(self))
+        self.assertEqual([site["site"] for site in last_json(r)["sessions"]], ["甲站", "乙站"])
+
+    def test_env_is_used_before_the_defaults_key_by_key(self):
+        """.env 有填的用 .env 的（none 也是有填）；空白的、沒有寫的才用預設檔的。"""
+        self.defaults(ONLY_TEMPLATES)
+        self.write(".env", "TEMPLATE_BUGLIST=none\nTEMPLATE_BOOK=\n")
+        self.assertEqual(self.ok("list")["templates"],
+                         {"ready": True, "problems": [], "defaults": ["TEMPLATE_BOOK", "TEMPLATE_CASES", "TEMPLATE_CASES_TYPES", "TEMPLATE_CASES_NAME"]})
+        effective = config.load(self.ok("add", JIA)["site"]["env"])[0]
+        self.assertEqual((effective["template_book"], effective["template_buglist"]), ({"id": "BOOKTMPL0001"}, None))
+
+    def test_templates_are_written_to_env_and_the_defaults_are_left_alone(self):
+        """templates 照舊寫這台電腦的 .env，之後用 .env 的。跟預設檔不同不用加 --replace；預設檔一個字都不變。"""
+        path = self.defaults(ONLY_TEMPLATES)
+        new = {**TEMPLATES, "--book": LINK + "BOOKTMPL0002/edit", "--cases-name": "別的名稱"}
+        self.assertEqual(self.ok("templates", new)["templates"], READY)
+        self.assertEqual((read_text(path), sorted(self.files())), (ONLY_TEMPLATES, [".env"]))
+        effective = config.load(self.ok("add", JIA)["site"]["env"])[0]
+        self.assertEqual((effective["template_book"], effective["template_cases"]["name"]), ({"id": "BOOKTMPL0002"}, "別的名稱"))
+        self.assertRegex(self.refused("templates", TEMPLATES)[0], "--book、--cases-name.*--replace")  # 跟 .env 原本填的不同才要
+        self.assertEqual(read_text(path), ONLY_TEMPLATES)
+
+    def test_what_is_wrong_says_which_file_it_is_in(self):
+        """預設檔填錯的，說明寫明是預設檔的值；.env 填錯的不寫，也不會悄悄改用預設檔裡對的值。填錯的值都不印。"""
+        wrong = "TEMPLATE_BOOK=不是連結 hunter2"
+        self.defaults(re.sub("(?m)^TEMPLATE_BOOK=.*$", wrong, ONLY_TEMPLATES))
+        r = run("sites.py", "list", "--dir", self.folder)
+        found = last_json(r)["templates"]
+        self.assertEqual((found["ready"], found["defaults"], len(found["problems"])), (False, list(config.TEMPLATE_KEYS), 1))
+        self.assertTrue(found["problems"][0].startswith("TEMPLATE_BOOK：" + config.FROM_DEFAULTS), found["problems"])
+        self.assertIn(config.DEFAULTS, config.FROM_DEFAULTS)
+        self.assertNotIn("hunter2", r.stdout + r.stderr)
+        self.assertEqual(self.ok("add", JIA)["site"]["problems"], [])  # 公版的問題只列在 templates
+
+        self.defaults(ONLY_TEMPLATES)
+        self.write(".env", wrong + "\n")
+        r = run("sites.py", "list", "--dir", self.folder)
+        found = last_json(r)["templates"]
+        self.assertEqual((found["ready"], found["defaults"], self.options(found["problems"])), (False, list(config.TEMPLATE_KEYS[1:]), ["TEMPLATE_BOOK"]))
+        self.assertNotIn(config.DEFAULTS, found["problems"][0])
+        self.assertNotIn("hunter2", r.stdout + r.stderr)
+        self.assertIn("--book", self.refused("templates", TEMPLATES)[0])  # 填錯的也是填過，確定要換掉才加 --replace
+        self.assertEqual(self.ok("templates", TEMPLATES, "--replace")["templates"], READY)
+
+    def test_defaults_that_cannot_be_read(self):
+        """預設檔不是 UTF-8：用得到的時候說出是哪一個檔；.env 五個鍵都有填就用不到它，壞了也沒關係。"""
+        self.defaults(ONLY_TEMPLATES.encode("cp950"))
+        found = self.ok("list")["templates"]
+        self.assertEqual((found["ready"], found["defaults"], len(found["problems"])), (False, [], 1))
+        self.assertRegex(found["problems"][0], r"default-templates\.env 不是 UTF-8")
+        self.assertEqual(self.ok("add", JIA)["site"]["problems"], [])  # 讀不到的原因只列在 templates
+        self.write(".env", ONLY_TEMPLATES)
+        self.assertEqual(self.ok("list")["templates"], READY)
+
+    def test_the_defaults_are_never_a_site(self):
+        """預設檔裡就算寫了站點的鍵，它也不是一站；站點少寫的鍵不會拿它的來補。"""
+        self.defaults(GOOD_ENV)
+        self.assertEqual(self.ok("list")["sites"], [])
+        self.write(".env.乙站", "SITE_LABEL=乙站\nSITE_FRONT_HOST=dev-b.example.com\nTEST_ACCOUNTS=none\n")
+        site, = self.ok("list")["sites"]
+        self.assertEqual((site["admin_host"], self.options(site["problems"])), (None, ["SITE_ADMIN_HOST"]))
 
     # ---- add
 
@@ -220,7 +310,7 @@ class Sites(unittest.TestCase):
         new = {**TEMPLATES, "--book": LINK + "BOOKTMPL0002/edit", "--buglist": "none"}
         problem, = self.refused("templates", new)
         self.assertRegex(problem, "--book、--buglist.*--replace")
-        self.assertEqual(self.ok("templates", new, "--replace")["templates"], {"ready": True, "problems": []})
+        self.assertEqual(self.ok("templates", new, "--replace")["templates"], READY)
         self.assertEqual(config.load(self.at(".env"))[0]["template_book"], {"id": "BOOKTMPL0002"})
         self.assertEqual(without("TEMPLATE_", self.files()[".env"]), without("TEMPLATE_"))
 

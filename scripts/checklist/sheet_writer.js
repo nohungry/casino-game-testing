@@ -16,6 +16,8 @@
 //     做完這一批以後，測試人員可能剛好填了或改了其中一格。
 //     內容用「複製」事件讀：試算表會把選取的內容放進事件裡，不會動到這台電腦的剪貼簿。
 //     算出空白的公式，文字裡看不出來；試算表自己用的那一份（compact-table）才有，寫成開頭是 = 的字串。沒有那一份就不貼。
+//     很長的數字（例如注單號）讀取時已經換成記號（見 sheet_reader.js），was 裡是記號：格子現在的內容與 was 都先用同樣的換法換過再比。
+//     數字不同，記號就不同，照樣擋下；錯誤裡印的也是記號。要貼的內容（values）不換，照原本的數字貼。
 // 一格有好幾行時，整格用雙引號包起來（裡面的雙引號寫兩次），試算表才會放在同一格；複製出來的也是這樣，只有一行的不包。
 // 內容全部是空白的一塊是清空：送出 Delete 鍵，再讀一次看是不是真的空白。按鍵要送給複製之前的那個輸入位置，複製以後它會移走。
 // 貼上只表示試算表收下了；寫得對不對，要重新讀取整個分頁，用 sheet_batch.py check 核對。
@@ -58,6 +60,11 @@ async function checklistWriter(op, range, values, was, book, gid, sha256) {
   if (cell.id !== "waffle-rich-text-editor") refuse("輸入位置不在儲存格：還沒有按 Enter，或開著對話框");
   const send = (type, clipboardData) => !cell.dispatchEvent(new ClipboardEvent(type, { clipboardData, bubbles: true, cancelable: true }));
   const norm = (text) => text.replace(/[\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\u3164\ufeff\uffa0]/g, "").split(/\s+/).filter(Boolean).join(" ");
+  const marked = (text) => text.replace(/[0-9](?:[ -]?[0-9]){12,}/g, (found) => {
+    let hash = 0x811c9dc5;
+    for (const char of found) hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193) >>> 0;
+    return `〔數字${found.replace(/[ -]/g, "").length}位#${hash.toString(16).padStart(8, "0")}〕`;
+  });
   const shown = () => {
     const now = new DataTransfer(), table = "application/x-vnd.google-spreadsheet-compact-table+json", rows = [[]];
     if (!send("copy", now) || !["text/plain", table].every((type) => now.types.includes(type))) refuse("讀不到選取的格子現在的內容");
@@ -67,13 +74,13 @@ async function checklistWriter(op, range, values, was, book, gid, sha256) {
     if (JSON.stringify(content).includes('"=')) refuse("選取的格子有公式");
     const eachCell = /(?:"((?:[^"]|"")*[\t\n](?:[^"]|"")*)"(?=[\t\n]|$)|([^\t\n]*))(\t|\n|$)/gy;
     for (const [, lines, line, end] of now.getData("text/plain").replace(/\r\n?/g, "\n").matchAll(eachCell)) {
-      rows.at(-1).push(norm(lines === undefined ? line : lines.replaceAll('""', '"')));
+      rows.at(-1).push(norm(marked(lines === undefined ? line : lines.replaceAll('""', '"'))));
       if (!end) break;
       if (end === "\n") rows.push([]);
     }
     return rows;
   };
-  const at = (rows, r, c) => rows?.[r]?.[c] ?? "";
+  const at = (rows, r, c) => marked(rows?.[r]?.[c] ?? "");
   const before = shown();
   const clearing = values.flat().every((value) => value === "");
   // 合併的儲存格：讀取時每一格都是同樣的字，複製時只有第一格有。清空時，左邊或上面連著同樣的字、第一格還是那些字的空白格，當成合併的

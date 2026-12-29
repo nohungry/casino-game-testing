@@ -67,7 +67,7 @@ import runs
 import sheet_batch
 import sheet_capture
 from bug_records import FINDINGS, NOT_A_BUG, REGISTERING, STATES, Run, finding_key, place_of, read_declined, said_before, save_declined
-from bug_rules import COLUMNS, Buglist, alike, bet_lines, full_text, problem_only
+from bug_rules import COLUMNS, Buglist, alike, bet_lines, full_text
 from checks_append import is_image
 from common import Refused, norm
 from shapes import is_one_line, is_texts
@@ -86,6 +86,11 @@ NOT_WRITTEN = ("計畫寫這一項要下注才測得到，說明裡卻沒有下�
 
 def is_name(value):
     return is_one_line(value) and common.is_said(value)
+
+
+def problem_only(text, names):
+    """這次寫的說明裡問題的那一段（bug_rules.problem_only），很長的數字先換成記號：表單讀回來的是記號，換過才比得出是不是同一個問題。"""
+    return bug_rules.problem_only(common.mark_numbers(text), names)
 
 
 def is_string(value):
@@ -245,7 +250,8 @@ def read_buglist(session, name):
     if problems:
         raise Refused(*problems)
     tab = known or {"name": TAB, "gid": capture.get("gid")}
-    return tab["gid"], tab["name"], Buglist(sheet_batch.read_tab(session, tab["gid"], name))
+    capture = sheet_batch.read_tab(session, tab["gid"], name)
+    return tab["gid"], tab["name"], Buglist({**capture, "rows": sheet_capture.marked_rows(capture)})  # 更早存的擷取檔裡，很長的數字還不是記號
 
 
 def text_problems(provider, text):

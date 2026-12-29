@@ -10,21 +10,26 @@
 
 AI 問了測試人員以後用這支程式寫，不直接開設定檔；測試人員也不用自己編輯。檔案在 repo 根目錄，只留在這台電腦（.gitignore 擋著）。
 檔名、格式與每個鍵的規則見 config.py，各參數填什麼見 .env.example。
+公版另外有一份預設值 scripts/checklist/default-templates.env，跟著工具進 repo；這支程式只讀它，不寫它。
 
 list：公版填好了沒有（templates）、有哪幾站（sites）。每一站的 env 直接給 session_init.py --env。
-  公版的問題只列在 templates，不在每一站重複。.env 裡只有公版時不算一站。
+  公版的五個鍵一個一個找：.env 有填的用 .env 的，沒填的用預設檔的。五個都找得到、沒有問題，ready 就是 true，
+  新電腦沒有 .env 也一樣，不用問測試人員；用預設檔的鍵列在 defaults。
+  公版的問題只列在 templates，不在每一站重複；值是預設檔的，說明會寫明，沒有寫的就是 .env 填的。.env 裡只有公版時不算一站。
 add：把一站寫進 .env.<站點名稱>；那一站原本寫在別的檔案（例如跟公版一起放在 .env）時，改那個檔案。
   --front、--admin 可以貼網址列上的整個網址，只留下主機名。
   主機名跟別站相同就擋下，加 --replace 也一樣：會在同一個後台改兩次設定。前台與後台都跟同一站相同，就是那一站換了名稱。
-templates：把公版寫進 .env，檔案裡其他的行不變。
+templates：把公版寫進這台電腦的 .env，檔案裡其他的行不變；這台電腦之後用這裡寫的，不用預設檔的。預設檔不動。
+  要不要加 --replace 只跟 .env 原本填的比，不跟預設檔比。
 
 共同的規則：
   - 寫之前照 config.py 的規則檢查，有一個不對就什麼都不寫，一次列出全部問題。
   - 原本填的跟這次給的不同時擋下，測試人員確定要換掉才加 --replace；相同就照樣成功，什麼都不改。
-  - 只印站點名稱、主機名、帳號與公版有沒有填好；公版的連結、檔案裡其他的內容、填錯的值都不印。
+  - 只印站點名稱、主機名、帳號與公版有沒有填好；公版的連結（預設檔的也一樣）、檔案裡其他的內容、填錯的值都不印。
 
 最後一行輸出：
-  list       {"ok": true, "templates": {"ready", "problems"}, "sites": [{"label", "env", "front_host", "admin_host", "accounts", "problems"}, …]}
+  list       {"ok": true, "templates": {"ready", "problems", "defaults"}, "sites": [{"label", "env", "front_host", "admin_host", "accounts", "problems"}, …]}
+             defaults 是用預設檔的值的鍵（例如 ["TEMPLATE_BOOK", …]），都不是就是 []
              填錯或沒有填的是 null，原因在 problems；accounts 是 null、problems 裡沒有寫，就是填 none（不改任何設定）
   add        {"ok": true, "site": {…同上的一站…}}
   templates  {"ok": true, "templates": {…同上…}}
@@ -85,12 +90,23 @@ def own_pairs(path):
 
 
 def templates_in(folder):
-    """公版填好了沒有，還缺什麼。"""
+    """公版填好了沒有，還缺什麼，哪幾個鍵用的是預設檔的值。"""
     try:
-        _, problems = config.check(config.TEMPLATE_KEYS, own_pairs(os.path.join(folder, config.SHARED)))
+        pairs, defaults = config.shared_templates(folder)
+        _, problems = config.check(config.TEMPLATE_KEYS, pairs, defaults)
     except Refused as e:
-        problems = list(e.args)
-    return {"ready": not problems, "problems": problems}
+        problems, defaults = list(e.args), []
+    return {"ready": not problems, "problems": problems, "defaults": defaults}
+
+
+def do_case_template(a):
+    """Case 公版在哪一本、哪個分頁：開始時要先看它，才知道這次跑哪幾站。沒有填或填 none 是 None；公版有填錯的就丟 Refused。"""
+    pairs, defaults = config.shared_templates(a.dir)
+    values, problems = config.check(config.TEMPLATE_KEYS, pairs, defaults)
+    if problems:
+        raise Refused(*problems)
+    cases = values.get("TEMPLATE_CASES")
+    return {"cases": {key: cases[key] for key in ("book_id", "gid")} if isinstance(cases, dict) else None}
 
 
 def site_from(pairs):
@@ -200,13 +216,14 @@ def main(argv=None):
     common.setup_io()
     ap = common.ArgParser(description=__doc__.split("\n")[0])
     actions = ap.add_subparsers(dest="action", required=True)
-    for action, about, do, options in (("list", "列出公版與每一站", do_list, {}), ("add", "寫一站", do_add, SITE_OPTIONS), ("templates", "寫公版", do_templates, TEMPLATE_OPTIONS)):
+    for action, about, do, options in (("list", "列出公版與每一站", do_list, {}), ("add", "寫一站", do_add, SITE_OPTIONS), ("templates", "寫公版", do_templates, TEMPLATE_OPTIONS),
+                                       ("case-template", "Case 公版在哪一本、哪個分頁", do_case_template, {})):
         p = actions.add_parser(action, help=about)
         for key, option in options.items():
             p.add_argument(option, dest=key, required=True, help=f"設定檔的 {key}")
         if options:
             p.add_argument("--replace", action="store_true", help="換掉原本填的")
-        p.add_argument("--dir", default=REPO, help="設定檔在哪一個資料夾（預設 repo 根目錄）")
+        p.add_argument("--dir", default=REPO, help="設定檔在哪一個資料夾（預設 repo 根目錄）；公版的預設檔也從這個資料夾算起")
         p.set_defaults(do=do)
     a = ap.parse_args(argv)
     try:

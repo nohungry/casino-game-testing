@@ -71,7 +71,7 @@ AI 可以做什麼，以 `CLAUDE.md`「按清單測試的額外授權」為準�
 
 - **一站一站跑，還是同時多站跑**：這台電腦有 `mcp__playwright-2__…` 這些工具就同時跑（每一站一個測試員、一個瀏覽器視窗，最多同時四站），沒有就一站一站跑。開始時說一句是哪一種。測試人員自己說了要哪一種，照他說的。
 - **要跑哪幾站**：從 Case 分頁讀。測試人員自己說了這次只跑哪幾站，照他說的，他沒說到的站不加。沒說的話，在他說可以用 Chrome 以後：
-  1. 開這本表單，照 `sheet.md`「讀」的第 1～3 步讀分頁清單。有名稱是「測試案例」開頭的分頁就讀它；沒有就讀 Case 公版那個分頁（這台電腦還沒有公版的設定時，先做下面的「這台電腦第一次用」）。這一次只是看，不用存成擷取檔：讀完在同一頁執行 `JSON.parse(globalThis.checklistPayload).rows.filter((row, i) => i === 0 || row.some((cell) => cell.includes("其他站")))`，只拿表頭與寫著「其他站」的那幾列。
+  1. 開這本表單，照 `sheet.md`「讀」的第 1～3 步讀分頁清單。有名稱是「測試案例」開頭的分頁就讀它；沒有就讀 Case 公版那個分頁（在哪一本、哪個分頁：執行 `python3 scripts/checklist/sites.py case-template`，看回傳的 `cases`）。這一次只是看，不用存成擷取檔：讀完在同一頁執行 `JSON.parse(globalThis.checklistPayload).rows.filter((row, i) => i === 0 || row.some((cell) => cell.includes("其他站")))`，只拿表頭與寫著「其他站」的那幾列。
   2. **主測站**：表頭裡「預期結果」右邊、「備註」左邊的每一欄，欄名就是站點。這幾站全部都測。
   3. **抽測站**：主測試項目寫著「其他站抽測」的 Case，次項目是站點。這幾站只測寫著它的那一條 Case。
   4. 讀不出站點（表單與公版都沒有 Case 分頁，或表頭沒有站點欄）才問測試人員要跑哪幾站。
@@ -87,13 +87,11 @@ AI 可以做什麼，以 `CLAUDE.md`「按清單測試的額外授權」為準�
 
 `python3 scripts/checklist/sites.py add --label '<站點>' --front '<前台網址>' --admin '<後台網址>' --accounts '<帳號>,<帳號>'`
 
-**這台電腦第一次用**（`sites.py list` 的 `templates.ready` 是 `false`）：
+**這台電腦第一次用**：執行 `python3 scripts/check_setup.py`，還缺的照它說的補。
 
-1. 執行 `python3 scripts/check_setup.py`，還缺的照它說的補。
-2. 問公版的連結，一次問完：全檢表公版整本的連結、Case 公版那個分頁的連結、它適用哪些類型、公版裡寫的遊戲商名稱、Buglist 公版那個分頁的連結。沒有的填 `none`。
-3. 寫進設定檔：
+**公版不問**：公版的連結放在工具裡（`scripts/checklist/default-templates.env`）。`sites.py list` 的 `templates.ready` 是 `true` 就直接用。只有兩種情況才問測試人員：`templates.ready` 是 `false`（預設檔不見了或填錯），或他說這次要用別的公版。問的時候一次問完：全檢表公版整本的連結、Case 公版那個分頁的連結、它適用哪些類型、公版裡寫的遊戲商名稱、Buglist 公版那個分頁的連結；沒有的填 `none`。寫進這台電腦的設定檔（這裡有填的優先）：
 
-   `python3 scripts/checklist/sites.py templates --book '<連結>' --cases '<連結>' --cases-types '<類型>,<類型>' --cases-name '<公版寫的名稱>' --buglist '<連結>'`
+`python3 scripts/checklist/sites.py templates --book '<連結>' --cases '<連結>' --cases-types '<類型>,<類型>' --cases-name '<公版寫的名稱>' --buglist '<連結>'`
 
 設定檔由程式讀寫，**你不開設定檔**。程式說原本填的跟這次給的不同時，先問測試人員要不要換掉；要換才加 `--replace`。
 

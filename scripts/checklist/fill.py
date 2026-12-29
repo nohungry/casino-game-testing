@@ -318,7 +318,8 @@ def checklist_fill(form, provider, found):
     if col is None:
         raise Refused(f"「{fill.title}」分頁沒有 {form.site.label} {provider['name']} {PC} 的欄位了；重新讀取分頁，先執行 fill.py layout")
     now = {item["hash"]: item["row"] for item in grid.parsed["prechecks"] + grid.parsed["items"]}
-    rows = rows_now(listed["prechecks"] + listed["items"], listed, fill.capture, lambda item, row: (grid.get(row, 1), grid.get(row, 2)) == (norm(item["name"]), norm(item["desc"])),
+    as_shown = sheet_batch.as_shown  # 清單存檔裡的文字換成比對用的樣子（很長的數字是記號），才跟分頁上讀到的一樣
+    rows = rows_now(listed["prechecks"] + listed["items"], listed, fill.capture, lambda item, row: (grid.get(row, 1), grid.get(row, 2)) == (as_shown(item["name"]), as_shown(item["desc"])),
                     lambda: now, fill.title)
     for item_id, state in {**found["prechecks"], **found["checklist"]}.items():
         value = norm(state["answer"]) if state["state"] == "answered" else sheet_parse.VERDICT_LABELS.get(state["state"], "")
@@ -355,7 +356,7 @@ def cases_fill(form, provider, found):
     if not cols:
         raise Refused(f"「{fill.title}」分頁沒有 {form.site.label} 的欄位了；重新讀取分頁，先執行 fill.py layout")
     names = names_in_cases(form, name)
-    as_shown = lambda text: common.fill_name(sheet_parse.canonicalise(norm(text), names)[0], name).casefold()
+    as_shown = lambda text: common.fill_name(sheet_parse.canonicalise(sheet_batch.as_shown(text), names)[0], name).casefold()
 
     def same_item(case, row):
         number = sheet_parse.NUMBER.fullmatch(grid.get(row, source["columns"]["no"]))
@@ -520,8 +521,8 @@ class Supplements:
                 and build_snapshot.applies(self.form.snapshot, entry["id"], self.provider))
 
     def shown(self, text):
-        """比對用的文字：遊戲商名稱的幾種寫法當成同一個，不分大小寫，不管多餘的空白與換行。"""
-        return common.fill_name(sheet_parse.canonicalise(norm(text), self.names)[0], self.name).casefold()
+        """比對用的文字：遊戲商名稱的幾種寫法當成同一個，不分大小寫，不管多餘的空白與換行；很長的數字換成記號（分頁上讀到的就是記號）。"""
+        return common.fill_name(sheet_parse.canonicalise(sheet_batch.as_shown(text), self.names)[0], self.name).casefold()
 
     def rows_of(self, name, action):
         """分頁裡測試內容跟這一項相同的列：（項目名稱也是它的那一列, 項目名稱不是它的那一列）；沒有是 None。

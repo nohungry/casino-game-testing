@@ -115,6 +115,32 @@ class Capture(unittest.TestCase):
         i = load(self.d, "i.json")
         self.assertEqual((i["tabs"], i["source"]), ([{"name": "A=B", "gid": "11"}, {"name": "Buglist", "gid": "14"}], "manual"))
 
+    def test_long_numbers_in_a_csv_and_a_typed_index_are_saved_as_marks(self):
+        """csv 與人工輸入的分頁清單，存檔時跟讀取腳本用同樣的換法，兩種讀法讀到的才一樣。12 個數字的不換；兩串不同的數字，記號不同。"""
+        import sheet_capture
+        f = os.path.join(self.d, "t.csv")
+        with open(f, "w", encoding="utf-8-sig", newline="") as h:
+            h.write('注單號：1234567890123456、6543210987654321,"1234-5678-9012-3456\n1234 5678 9012 3456"\r\n123456789012,甲\r\n')
+        self.assertEqual(run("sheet_capture.py", "put-csv", "--dir", self.d, "--name", "c", "--file", f, "--book-id", "BOOKPROV0001",
+                             "--gid", "11").returncode, 0)
+        marked = [["注單號：〔數字16位#cb17f1f3〕、〔數字16位#1ad8ac53〕", "〔數字16位#6dd754dc〕\n〔數字16位#85841e81〕"], ["123456789012", "甲"]]
+        self.assertEqual(load(self.d, "c.json")["rows"], marked)
+        self.assertEqual(sheet_capture.load_capture(os.path.join(self.d, "c.json"))[1], [])
+        self.assertEqual(run("sheet_capture.py", "put-index", "--dir", self.d, "--name", "i", "--book-id", "BOOKPROV0001",
+                             "--title", "表單 1234567890123456", "--tab", "Case 1234-5678-9012-3456=11", "--tab", "Buglist 123456789012=14").returncode, 0)
+        i = load(self.d, "i.json")
+        self.assertEqual((i["title"], i["tabs"]), ("表單 〔數字16位#cb17f1f3〕", [{"name": "Case 〔數字16位#6dd754dc〕", "gid": "11"}, {"name": "Buglist 123456789012", "gid": "14"}]))
+
+    def test_a_capture_saved_before_numbers_were_marked_can_still_be_compared(self):
+        """更早存的擷取檔裡是原本的數字：marked_rows 換成記號，才能跟現在讀的比對。擷取檔本身不改；已經換過的再換一次不會變。"""
+        import sheet_capture
+        raw = [["注單號：1234567890123456", "123456789012"], ["1234567890123457", ""]]
+        marked = [["注單號：〔數字16位#cb17f1f3〕", "123456789012"], ["〔數字16位#ca17f060〕", ""]]
+        old, _ = sheet_capture.load_capture(put_capture(self, self.d, "old", raw))
+        new, _ = sheet_capture.load_capture(put_capture(self, self.d, "new", marked))
+        self.assertEqual((sheet_capture.marked_rows(old), sheet_capture.marked_rows(new), old["rows"]), (marked, marked, raw))
+        self.assertNotEqual(old["sha256"], new["sha256"])
+
     def test_edited_capture_is_noticed_on_reading(self):
         import sheet_capture
         p = put_capture(self, self.d, "x", ODD)
@@ -511,6 +537,49 @@ class ReaderJs(unittest.TestCase):
         self.assertEqual(load(put_capture(self, temp_dir(self), "k", rows))["rows"], rows)
 
     OF_INDEX = {"kind": "index", "book_id": "BOOKPROV0001"}
+
+    # 很長的數字：（格子裡的文字, 換過以後）。記號裡的雜湊是另外算好寫在這裡的，兩邊算錯都看得出來
+    NUMBERS = (
+        ("1234567890123456", "〔數字16位#cb17f1f3〕"),
+        ("1234-5678-9012-3456", "〔數字16位#6dd754dc〕"),  # 有 - 的：雜湊連中間的 - 一起算，跟沒有 - 的不同
+        ("1234 5678 9012 3456", "〔數字16位#85841e81〕"),  # 有空白的
+        ("1234567890123", "〔數字13位#18172ffc〕"),  # 剛好 13 個
+        ("123456789012", "123456789012"),  # 12 個：不換
+        ("0912-345-678", "0912-345-678"),
+        ("2026/12/29 14:01", "2026/12/29 14:01"),
+        ("1234567890123457", "〔數字16位#ca17f060〕"),  # 差一個數字，記號不同
+        ("注單號：1234567890123456、6543210987654321", "注單號：〔數字16位#cb17f1f3〕、〔數字16位#1ad8ac53〕"),  # 一格裡兩串
+        ("12  1234567890123456  34", "12  〔數字16位#cb17f1f3〕  34"),  # 隔兩個空白的不連在一起
+        ("1234567890123--4", "〔數字13位#18172ffc〕--4"),
+        ("1234567890\n1234567890", "1234567890\n1234567890"),  # 換行隔開的是兩串，各 10 個
+        ("１２３４５６７８９０１２３４５６", "１２３４５６７８９０１２３４５６"),  # 全形的數字不算
+        ("9" * 300, "〔數字300位#bec0a341〕"),
+    )
+
+    def test_long_numbers_become_the_same_marks_in_both_languages(self):
+        """瀏覽器工具會把很長的數字遮住，那一段的核對碼就對不上：讀取腳本先換成記號。腳本與 common.mark_numbers 的結果要逐字相同。"""
+        import common
+        r = self.pack(self.META, table([0], *(f"<td>{text.replace(chr(10), '<br>')}</td>" for text, _ in self.NUMBERS)))
+        payload, want = "".join(p["text"] for p in r["parts"]), [[marked] for _, marked in self.NUMBERS]
+        self.assertEqual((json.loads(payload)["rows"], r["complete"]), (want, True))
+        self.assertEqual([[common.mark_numbers(text)] for text, _ in self.NUMBERS], want)
+        self.assertEqual((payload, r["check"]), (sheet_payload(want), check_code(sheet_payload(want))))
+        for text in (payload, *(marked for _, marked in self.NUMBERS)):  # 換完以後沒有剩下很長的數字，再換一次也不會變
+            self.assertIsNone(common.LONG_NUMBER.search(text))
+            self.assertEqual(common.mark_numbers(text), text)
+        self.assertIsNotNone(common.LONG_NUMBER.search(sheet_payload([[text] for text, _ in self.NUMBERS])))  # 沒有換的話是找得到的
+
+    def test_long_numbers_in_the_title_and_the_tab_names_become_marks(self):
+        html = ('<html><head><title>表單 1234567890123456 - Google Sheets</title></head><body><script>'
+                'items.push({name: "Case 1234-5678-9012-3456", pageUrl: "", gid: "11"});items.push({name: "Buglist 123456789012", pageUrl: "", gid: "1234567890"});'
+                "</script></body></html>")
+        self.assertEqual(self.payload(self.OF_INDEX, html), index_payload("表單 〔數字16位#cb17f1f3〕", [
+            {"name": "Case 〔數字16位#6dd754dc〕", "gid": "11"}, {"name": "Buglist 123456789012", "gid": "1234567890"}]))
+
+    def test_the_three_scripts_replace_long_numbers_with_the_same_function(self):
+        """marked 在讀取與兩支寫入腳本裡是同樣的一份，一個字都不差：寫入腳本用它比對格子現在的內容，換法不同就每一格都對不上。"""
+        found = [re.findall(r"(?s)\n  const marked = .*?\n  \}\);\n", read_text(os.path.join(CK, name))) for name in ("sheet_reader.js", "sheet_writer.js", "retest_writer.js")]
+        self.assertEqual(([len(each) for each in found], len({each[0] for each in found})), ([1, 1, 1], 1))
 
     def test_index_names_and_titles(self):
         html = ("<html><title>A - Google B &lt;C&gt; - Google Sheets</title><script>"
