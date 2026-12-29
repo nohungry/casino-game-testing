@@ -357,5 +357,110 @@ class Sites(unittest.TestCase):
         self.assertEqual(sorted(line[3:] for line in listed.splitlines()), [".env.example", ".gitignore"])
 
 
+class Accounts(unittest.TestCase):
+    """accounts：測試中才知道的帳號（多半是會員的上層代理）加進這一站與這次測試，AI 才能自己改它的設定。"""
+
+    ENV = GOOD_ENV.replace("TEST_ACCOUNTS=member01,agent01", "TEST_ACCOUNTS=member01") + "OTHER_PRIVATE=hunter2\n"
+
+    def setUp(self):
+        self.begin(self.ENV)
+
+    def begin(self, env_text):
+        self.session, self.home = std_session(self, env_text=env_text)
+        self.env = load(self.session, "session.json")["env_path"]
+
+    def files(self):
+        return read_text(self.env), read_text(os.path.join(self.session, "config.json"))
+
+    def go(self, add, session=None):
+        r = call("sites.py", "accounts", "--session", session or self.session, "--add", add, home=self.home)
+        return r.returncode, last_json(r)
+
+    def codes(self):
+        """現在的狀態跟記下開始時的差別。"""
+        import plan_approve
+
+        with env_home(self.home):
+            return plan_approve.approved(self.session)
+
+    def test_an_upper_agent_is_added_and_the_rest_stays(self):
+        env, before = self.files()[0], load(self.session, "config.json")
+        self.assertEqual(self.go("agent01, member01"), (0, {"ok": True, "accounts": ["member01", "agent01"]}))
+        now = load(self.session, "config.json")
+        self.assertEqual({key for key in now if now[key] != before[key]}, {"test_accounts", "sha256"})
+        self.assertEqual((now["test_accounts"], now["sha256"]), (["member01", "agent01"], config.content_hash(now)))
+        self.assertEqual(self.files()[0], env.replace("TEST_ACCOUNTS=member01\n", "TEST_ACCOUNTS=member01,agent01\n"))
+        written = self.files()
+        self.assertEqual((self.go("agent01"), self.files()), ((0, {"ok": True, "accounts": ["member01", "agent01"]}), written))  # 已經有的：什麼都不改
+
+    def test_the_plan_may_change_the_agent_only_after_it_is_added(self):
+        """沒有加以前，計畫改這個代理會被擋下；加了以後，記下的開始不再算數，要重新記一次。"""
+        mk_plan(self.session)
+        approve(self, self.session, self.home)
+        self.assertEqual(self.codes(), [])
+        mk_plan(self.session, settings=[setting(setting="provider_switch", level="agent", target="agent01", timing="prepare", items=[], page="代理管理", to="甲改成開，測完改回關")])
+        check = lambda: call("plan_validate.py", "--session", self.session, home=self.home)
+        self.assertNotEqual(check().returncode, 0)
+        self.assertEqual(self.go("agent01")[0], 0)
+        self.assertEqual(check().returncode, 0, check().stderr)
+        self.assertIn("config_changed", self.codes())
+        approve(self, self.session, self.home, replace=True)
+        self.assertEqual(self.codes(), [])
+
+    def test_what_is_refused_changes_nothing(self):
+        before = self.files()
+        for add in ("none", "", "agent 01", "agent01,,agent02", "agent01/hunter2"):
+            with self.subTest(add):
+                code, j = self.go(add)
+                self.assertEqual((code, j["ok"], self.files()), (2, False, before))
+                self.assertTrue(j["problems"][0].startswith("--add"), j)
+                self.assertNotIn("hunter2", str(j))
+
+    def test_a_site_where_nothing_may_be_changed_stays_that_way(self):
+        """測試人員說沒有測試帳號（none）：這次不改任何設定，不能用這個動作繞過。"""
+        self.begin(self.ENV.replace("TEST_ACCOUNTS=member01", "TEST_ACCOUNTS=none"))
+        before = self.files()
+        code, j = self.go("agent01")
+        self.assertEqual((code, j["ok"], self.files()), (2, False, before))
+        self.assertIn("none", j["problems"][0])
+
+    def by_env(self, env, add="agent01", *more):
+        r = call("sites.py", "accounts", "--env", env, "--add", add, *more, home=self.home)
+        return r.returncode, last_json(r)
+
+    def test_a_retest_has_no_session_so_only_the_settings_file_changes(self):
+        """複驗沒有測試階段資料夾：--env 給那一站的設定檔（sites.py list 列的 env），只寫那一個檔案。"""
+        env, own = self.files()
+        self.assertEqual(self.by_env(self.env), (0, {"ok": True, "accounts": ["member01", "agent01"]}))
+        self.assertEqual(self.files(), (env.replace("TEST_ACCOUNTS=member01\n", "TEST_ACCOUNTS=member01,agent01\n"), own))
+
+    def test_an_env_that_may_not_be_changed_is_refused(self):
+        """不是設定檔的檔案、不存在的檔案、測試帳號是 none 的站，都不寫；--session 與 --env 只能給一個。"""
+        other = os.path.join(os.path.dirname(self.env), "notes.txt")
+        write_text(other, read_text(self.env))
+        for env in (other, self.env + "x"):
+            with self.subTest(os.path.basename(env)):
+                code, j = self.by_env(env)
+                self.assertEqual((code, j["ok"], read_text(other)), (2, False, self.files()[0]))
+                self.assertTrue(j["problems"][0].startswith("--env"), j)
+        before = self.files()
+        self.assertEqual((self.by_env(self.env, "agent01", "--session", self.session)[0], self.files()), (2, before))
+        self.assertEqual(call("sites.py", "accounts", "--add", "agent01", home=self.home).returncode, 2)
+        self.begin(self.ENV.replace("TEST_ACCOUNTS=member01", "TEST_ACCOUNTS=none"))
+        before = self.files()
+        code, j = self.by_env(self.env)
+        self.assertEqual((code, self.files()), (2, before))
+        self.assertIn("none", j["problems"][0])
+
+    def test_a_folder_or_settings_file_that_is_not_there(self):
+        code, j = self.go("agent01", temp_dir(self))
+        self.assertEqual((code, j["ok"]), (2, False))
+        self.assertTrue(j["problems"][0].startswith("--session"), j)
+        written = self.files()[1]
+        os.remove(self.env)
+        code, j = self.go("agent01")
+        self.assertEqual((code, j["ok"], read_text(os.path.join(self.session, "config.json")), os.path.exists(self.env)), (2, False, written, False))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -455,6 +455,24 @@ class Writing(Registering):
         self.list(LISTED[0][:3] + LISTED[0][4:], head=HEAD[:3] + HEAD[4:])
         self.write(type=None)  # 沒有這一欄就不用寫
 
+    def test_type_can_be_another_choice_of_the_same_dropdown(self):
+        """新表單登記過一筆以後，第二筆可以是公版下拉選單的別種類型。"""
+        self.list([*LISTED[0][:3], "投注相關", *LISTED[0][4:]])
+        self.write(type="前台畫面")
+        self.not_written("類型只能是", type="動畫")
+        self.list([*LISTED[0][:3], "畫面錯誤", *LISTED[0][4:]])  # 這本表單用別的選項，只能寫用過的
+        self.not_written("類型只能是：畫面錯誤", type="前台畫面")
+        self.write(type="畫面錯誤")
+
+    def test_repeat_is_chosen_by_the_ai(self):
+        """測試站複現：由 AI 選，不請測試人員選。沒有寫就是可複現，因為確定的都看到過兩次。"""
+        self.not_written("測試站複現只能是：可複現、無法複現", repeat="有時候")
+        self.write()
+        self.write(repeat="無法複現")
+        self.list([*LISTED[0][:8], "是", *LISTED[0][9:]])  # 這本表單用別的選項
+        self.not_written("測試站複現只能是：是", repeat=None)
+        self.write(repeat="是")
+
     def test_shots(self):
         self.not_written("至少一張截圖", shots=[])
         self.not_written("沒有這張截圖", shots=["evidence/nope.png"])
@@ -640,7 +658,7 @@ class Betting(Registering):
     def test_the_four_fields_are_laid_out(self):
         self.assertEqual(self.text(**self.SEEN), ["甲 G1 餘額比應該的少", "注單號：N100", "局號 R7", self.LAST])
         record = jsonl(self.session, "bugs.jsonl")[-1]
-        self.assertEqual((record["lines"], set(record)), (["注單號：N100", "局號 R7", self.LAST], {"type", "ts", "key", "way", "shots", "text", "bug_type", "lines", "different", "similar"}))
+        self.assertEqual((record["lines"], set(record)), (["注單號：N100", "局號 R7", self.LAST], {"type", "ts", "key", "way", "shots", "text", "bug_type", "repeat", "lines", "different", "similar"}))
         self.assertEqual(self.text(**{**self.SEEN, "bill_nos": ["X1", "X2", "X1"], "round_nos": []})[1:], ["注單號：X1、X2", self.LAST])  # 重複的只寫一次
         self.assertEqual(self.text(**{**self.SEEN, "bet_date": "2026/1/5"})[-1], "下注帳號 member01，注單日期 2026/01/05")
         self.rows()
@@ -856,8 +874,13 @@ class Rows(Registering):
         self.list(BLANK[0])
         found = last_json(self.rows())
         self.assertEqual((self.batch()[0]["A2"], self.batch()[1]["G2"]), ("1", "示範站_01.png\n示範站_01_2.jpg"))
-        self.assertNotIn("I2", self.batch()[0])
-        self.assertIn("測試站複現", "".join(found["notes"]))
+        self.assertEqual(self.batch()[0]["I2"], "可複現")
+        self.assertNotIn("測試站複現", "".join(found["notes"]))
+
+    def test_the_repeat_the_ai_chose(self):
+        self.write(shots=[self.shot], repeat="無法複現")
+        self.rows()
+        self.assertEqual(self.batch()[0]["I5"], "無法複現")
 
     def test_columns_in_another_order_or_missing(self):
         self.list(["說明一", "", "7"], head=["問題說明", "備 註", "編號"], blank=[["", "", ""]] * 3)

@@ -7,6 +7,7 @@
   python3 scripts/checklist/sites.py add --label <站點名稱> --front <網址或主機名> --admin <網址或主機名> --accounts <帳號,帳號>|none [--replace]
   python3 scripts/checklist/sites.py templates --book <試算表連結> --cases <分頁連結>|none --cases-types <類型,類型>|none
       --cases-name <名稱>|none --buglist <分頁連結>|none [--replace]
+  python3 scripts/checklist/sites.py accounts --session <測試階段資料夾>|--env <設定檔> --add <帳號,帳號>
 
 AI 問了測試人員以後用這支程式寫，不直接開設定檔；測試人員也不用自己編輯。檔案在 repo 根目錄，只留在這台電腦（.gitignore 擋著）。
 檔名、格式與每個鍵的規則見 config.py，各參數填什麼見 .env.example。
@@ -21,6 +22,10 @@ add：把一站寫進 .env.<站點名稱>；那一站原本寫在別的檔案（
   主機名跟別站相同就擋下，加 --replace 也一樣：會在同一個後台改兩次設定。前台與後台都跟同一站相同，就是那一站換了名稱。
 templates：把公版寫進這台電腦的 .env，檔案裡其他的行不變；這台電腦之後用這裡寫的，不用預設檔的。預設檔不動。
   要不要加 --replace 只跟 .env 原本填的比，不跟預設檔比。
+accounts：測試中才知道的帳號（多半是會員的上層代理，從後台會員列表看到的）加進測試帳號，AI 才能自己改它的設定。
+  給 --session：這一站的設定檔與這次測試的 config.json 一起改。複驗沒有測試階段資料夾，給 --env（list 列的 env）：只改那一站的設定檔。
+  只加，不拿掉、不換掉；已經有的就什麼都不改。
+  測試帳號是 none（這次不改任何設定）的站不能加。記下開始以後才加的，要從頭記一次（plan_approve.py approve --replace）。
 
 共同的規則：
   - 寫之前照 config.py 的規則檢查，有一個不對就什麼都不寫，一次列出全部問題。
@@ -33,6 +38,7 @@ templates：把公版寫進這台電腦的 .env，檔案裡其他的行不變；
              填錯或沒有填的是 null，原因在 problems；accounts 是 null、problems 裡沒有寫，就是填 none（不改任何設定）
   add        {"ok": true, "site": {…同上的一站…}}
   templates  {"ok": true, "templates": {…同上…}}
+  accounts   {"ok": true, "accounts": [加了以後這一站全部的測試帳號]}
 退出碼：0 成功；2 輸入不對（沒有寫入任何東西）。
 """
 import os
@@ -212,6 +218,48 @@ def do_templates(a):
         return {"templates": templates_in(a.dir)}
 
 
+def with_more(names, more):
+    """names 加上 more 裡還沒有的，順序不變。"""
+    return list(dict.fromkeys([*names, *more]))
+
+
+def session_files(session):
+    """測試階段資料夾用的（設定檔, config.json 的內容）。"""
+    try:
+        info, effective = (common.read_session(session, name) for name in ("session.json", "config.json"))
+    except (OSError, ValueError):
+        raise Refused(f"--session：讀不到 {session} 裡的 session.json 與 config.json") from None
+    return info["env_path"], effective
+
+
+def settings_file(path):
+    """--env 給的要是一站的設定檔；別的檔案不寫。"""
+    if not (config.is_settings_file(os.path.basename(path)) and os.path.isfile(path) and has_site(path)):
+        raise Refused("--env：不是一站的設定檔；填 sites.py list 列的 env")
+    return path
+
+
+def do_accounts(a):
+    """把帳號加進一站的測試帳號。有測試階段資料夾時，設定檔與資料夾裡的 config.json 一起寫，兩邊才會相同。"""
+    values, problems = config.check(("TEST_ACCOUNTS",), [("TEST_ACCOUNTS", items_in(common.norm(a.add)))])
+    if problems or values["TEST_ACCOUNTS"] is None:
+        raise Refused("--add：填要加的帳號，用半形逗號分開；每個帳號只能有英文字母、數字、底線、點、連字號，不能填 none")
+    with common.locked_home():
+        path, effective = (settings_file(a.env), None) if a.env else session_files(a.session)
+        lines = config.read_lines(path)
+        listed = site_from(config.pairs_in(lines))["accounts"]
+        if listed is None or (effective and effective["test_accounts"] is None):
+            raise Refused("這一站的測試帳號是 none（這次不改任何設定），或設定檔裡沒有填好，不能加帳號；測試人員說可以改設定，才用 add --replace 填測試帳號，再重新開始一次測試")
+        now, own = (with_more(names, values["TEST_ACCOUNTS"]) for names in (effective["test_accounts"] if effective else listed, listed))
+        texts = {} if own == listed else {path: composed(lines, {"TEST_ACCOUNTS": ",".join(own)})}
+        if effective and now != effective["test_accounts"]:
+            effective["test_accounts"] = now
+            effective["sha256"] = config.content_hash(effective)
+            texts[os.path.join(a.session, "config.json")] = common.json_text(effective)
+        common.write_texts_atomic(texts)
+        return {"accounts": now}
+
+
 def main(argv=None):
     common.setup_io()
     ap = common.ArgParser(description=__doc__.split("\n")[0])
@@ -225,6 +273,12 @@ def main(argv=None):
             p.add_argument("--replace", action="store_true", help="換掉原本填的")
         p.add_argument("--dir", default=REPO, help="設定檔在哪一個資料夾（預設 repo 根目錄）；公版的預設檔也從這個資料夾算起")
         p.set_defaults(do=do)
+    p = actions.add_parser("accounts", help="把帳號加進一站的測試帳號")
+    where = p.add_mutually_exclusive_group(required=True)
+    where.add_argument("--session", help="測試階段資料夾")
+    where.add_argument("--env", help="那一站的設定檔（複驗用，沒有測試階段資料夾）")
+    p.add_argument("--add", required=True, help="要加的帳號，用半形逗號分開")
+    p.set_defaults(do=do_accounts)
     a = ap.parse_args(argv)
     try:
         common.emit({"ok": True, **a.do(a)})

@@ -42,14 +42,14 @@
 例子。進不去的：
 
 ```json
-{"key": "<propose 印的 key>", "type": "<類型欄出現過的值>", "text": "進入遊戲後一直停在載入畫面，無法進入",
+{"key": "<propose 印的 key>", "type": "<類型欄的選項>", "text": "進入遊戲後一直停在載入畫面，無法進入",
  "shots": ["evidence/bug-g1-loading.png"]}
 ```
 
 下注的：
 
 ```json
-{"key": "<propose 印的 key>", "type": "<類型欄出現過的值>", "text": "點擊 Spin 下注後跳出連線異常，餘額已扣款，沒有派彩",
+{"key": "<propose 印的 key>", "type": "<類型欄的選項>", "text": "點擊 Spin 下注後跳出連線異常，餘額已扣款，沒有派彩",
  "shots": ["evidence/bug-g1-spin.png", "evidence/bug-g1-bills.png"],
  "bill_nos": ["B1001"], "member": "member01", "bet_date": "2026-12-29"}
 ```

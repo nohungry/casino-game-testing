@@ -43,14 +43,14 @@
 - **動畫、視訊**：`motion` 寫 `true`，測的時候要三張不同時間的截圖。
 - **開啟遊戲的項目**：`is_launch` 寫 `true`，換替補要靠它的結果。全檢表項目只由 Case 判定時，標在那個 Case。有列替補就一定要有一項。
 - **事前確認問「有沒有某功能」的**：把跟那個功能有關的項目列進 `governs`。
-- **不測**（`will_test` 寫 `false`）只有這幾種原因：`settings_off` 沒有測試帳號、不能改設定；`no_account` 沒有第二個會員；`other_site` 要在別的站測；`tester_excluded` 測試人員指定不測，要在 `skip_quote` 附原話；`no_method` 沒有測法。項目麻煩、要等很久、要改設定，都不是不測的理由。想不出測法時先問測試人員，不要自己寫 `no_method`。
+- **不測**（`will_test` 寫 `false`）只有這幾種原因：`settings_off` 沒有測試帳號、不能改設定；`no_account` 沒有第二個會員，也建不了（先照 `backoffice.md`「建立測試帳號」建一個）；`other_site` 要在別的站測；`tester_excluded` 測試人員指定不測，要在 `skip_quote` 附原話；`no_method` 沒有測法。項目麻煩、要等很久、要改設定，都不是不測的理由。想不出測法時先問測試人員，不要自己寫 `no_method`。
 - 不寫 `params`、`also_look`：寫了會被擋下。
 
 ## 會員、遊戲、入口
 
 - **遊戲商**（`providers`）：每一間寫 `name`、`type`（類型）、`entrances`、`total_games`、`games_evidence`、`games`。樣子見最下面「好幾站」的範例。
 - **大廳的遊戲**：`games_evidence` 寫大廳遊戲清單的檔案。`total_games` 要等於那份清單的遊戲數。要測的遊戲，名稱照那份清單寫。
-- **會員**（`members`）：一個 `main`、一個 `second`，各寫上層代理。只有一個帳號時不寫 `second`。
+- **會員**（`members`）：一個 `main`、一個 `second`，各寫上層代理。只有一個帳號時不寫 `second`；需要的話可以建一個（`backoffice.md`「建立測試帳號」）。
 - **要測的遊戲**（回歸測試）：5 款遊戲是 `main`，挑不同玩法、包含大廳排在前面的。再列 2 款以上的遊戲當 `backup`，與 1 款不同的遊戲當 `second_member`。
 - **要測的遊戲**（新遊戲商）：全部遊戲都是 `main`，沒有替補。再挑 1 款以上的遊戲多寫一筆 `second_member`。
 - **入口**：`id` 是「平台編號/排序」。前台會員實際看到的那一個，`main` 寫 `true`。
@@ -80,8 +80,8 @@
 | `bill_delete` | 刪除並恢復注單 | `bill` |
 
 - `id`：`S` 加數字，不重複。
-- `level` 與 `target`：`member` 寫這次的會員，`agent` 寫代理，兩種都要在測試帳號裡。`site` 寫這間遊戲商的入口編號，一筆只改一個入口。`bill` 是這次自己下的注單，`target` 寫 `null`。
-- `timing`：`test` 是為了測某幾項而改，測完馬上改回，`items` 列出那幾項。`prepare` 是為了能開始測要先改好的（例如遊戲商沒有開放給測試會員、沒有勾限紅、餘額不夠下最高的投注額），整個測試期間都改著，最後改回。
+- `level` 與 `target`：`member` 寫這次的會員，`agent` 寫代理，兩種都要在測試帳號裡（上層代理還不在的，先用 `sites.py accounts` 加進去）。`site` 寫這間遊戲商的入口編號，一筆只改一個入口。`bill` 是這次自己下的注單，`target` 寫 `null`。
+- `timing`：`test` 是為了測某幾項而改，測完馬上改回，`items` 列出那幾項。`prepare` 是為了能開始測要先改好的（例如遊戲商沒有開放給測試會員、沒有勾限紅、餘額不夠下最高的投注額），整個測試期間都改著，最後改回。先試一注時已經改好的，也照實列一筆。
 - `providers`：為哪幾間遊戲商而改。
 - `page`：在後台的哪一頁改，照站點筆記裡這一站的叫法。
 - `to`：改成什麼、測完怎麼改回。不用改回的（例如補測試額度）也寫明。

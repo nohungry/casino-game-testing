@@ -701,7 +701,8 @@ Bug 的紀錄都放在第一站的資料夾；`findings.jsonl` 各站記各站�
 | 欄位 | 說明 |
 |---|---|
 | `key` | 哪一個問題，照抄 `bugs.py propose` 印的 |
-| `type`、`text`、`shots` | 新的一筆：Buglist 的類型（那一欄出現過的值）、問題本身（一到兩句話，不能有 `=`、`&`、`;`，不用遊戲商開頭）、截圖（至少一張，別站的寫完整路徑） |
+| `type`、`text`、`shots` | 新的一筆：Buglist 的類型（那一欄用過的；用過公版的選項，公版的其他選項也可以）、問題本身（一到兩句話，不能有 `=`、`&`、`;`，不用遊戲商開頭）、截圖（至少一張，別站的寫完整路徑） |
+| `repeat` | 測試站複現：`可複現` 或 `無法複現`，由 AI 選。沒有寫就是 `可複現`，因為確定的都看到過兩次。這一欄用別的選項的表單，寫那一欄用過的 |
 | `different` | 程式說跟另一筆很像、其實不同時，寫不同在哪裡 |
 | `bill_nos`、`round_nos`、`member`、`bet_date` | 跟下注有關的問題：注單號、局號的清單，下注帳號，日期（`2026-12-29` 或 `2026/12/29`；有注單號寫注單的日期，沒有就寫下注的日期）。AI 看畫面照抄，程式只排成說明後面的幾行，不查任何紀錄。四個只要寫了一個，`member` 與 `bet_date` 就都要寫 |
 | `same_as` | 跟另一筆相同：表單的列號，或這次另一筆寫好的 `key` |
@@ -715,7 +716,7 @@ Bug 的紀錄都放在第一站的資料夾；`findings.jsonl` 各站記各站�
 
 | `type` | 欄位 |
 |---|---|
-| `written` 寫好的說明 | `key`、`way` 哪一種寫法（`text`、`same_as`、`not_a_bug`，或只補截圖的 `shots`）、`shots[]`（`site`、`path`、`sha256`）。`text` 另有 `text`、`bug_type` 類型、`lines` 下注的那幾行、`different`、`similar` 寫的時候表單上很像的那幾筆；`same_as` 另有 `same_as`，對到表單的列時多 `text`（那一列的說明）；`not_a_bug` 另有 `not_a_bug`。再寫一次，用最新的一筆 |
+| `written` 寫好的說明 | `key`、`way` 哪一種寫法（`text`、`same_as`、`not_a_bug`，或只補截圖的 `shots`）、`shots[]`（`site`、`path`、`sha256`）。`text` 另有 `text`、`bug_type` 類型、`repeat` 測試站複現、`lines` 下注的那幾行、`different`、`similar` 寫的時候表單上很像的那幾筆；`same_as` 另有 `same_as`，對到表單的列時多 `text`（那一列的說明）；`not_a_bug` 另有 `not_a_bug`。再寫一次，用最新的一筆 |
 | `decided` 測試人員的決定 | `key`、`register` 要不要登記、`quote` 原話、`covers` 當時看到的是哪幾站、哪幾款遊戲；之後多看到的要再問 |
 | `batch` 做成一批 | `batch` 第幾批（`fill/batch-<編號>.json`）、`bugs[]` 這一批的每一筆：`key`、`no` Buglist 的編號、`provider`、`label`、`sites`、`games`、`text` 寫進表單的整段說明、`shots`、`image_site` 圖片檔名用哪一站的名稱、`cells` 寫的格子。那一批核對過（`fill/log.jsonl`），寫成的就是已經登記 |
 

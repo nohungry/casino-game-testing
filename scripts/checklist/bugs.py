@@ -31,7 +31,8 @@ propose 的 state：
 檔案的欄位（* 沒有用到就不寫；不認得的會擋下）：
   finding  provider, game 沒有就 null, place 在哪裡, seen 看到什麼（跟下注有關的，金額、帳號、注單號也寫在這裡）, shots 截圖
   write    key，加上下面其中一種：
-           type 類型（那一欄出現過的值）, text 問題本身，一到兩句話, shots, different* 跟很像的那一筆不同在哪裡,
+           type 類型（下拉選單有的）, text 問題本身，一到兩句話, shots, different* 跟很像的那一筆不同在哪裡,
+             repeat* 測試站複現（下拉選單有的）；沒有寫就是可複現，再試一次沒有再看到的寫無法複現
              bill_nos* 注單號 ["N1", …], round_nos* 局號 ["R1", …], member* 下注帳號, bet_date* 日期，寫成 2026-12-29 或 2026/12/29
              後面這四個是跟下注有關的問題用的，AI 看畫面照抄；程式不查任何紀錄、不核對，只把它們排成說明後面的幾行。
              有注單號就寫注單的日期，沒有（例如後台沒有這張注單）就寫下注的日期。四個只要寫了一個，member 與 bet_date 就都要寫。
@@ -74,7 +75,8 @@ from shapes import is_one_line, is_texts
 
 IMAGES = "bug-images"  # 要上傳的截圖，已經改好檔名
 PURPOSE, TAB = "登記 Bug", "Buglist"
-REPEATED = "可複現"  # 確定的都看到過兩次
+# Buglist 公版下拉選單的選項。測試站複現沒有寫時用第一個：確定的都看到過兩次
+CHOICES = {"type": ("遊戲", "前台畫面", "後台畫面", "投注相關", "入金出金", "其他"), "repeat": ("可複現", "無法複現")}
 MOST_SENTENCES = 2
 NOT_IN_TEXT = "=&;"
 MAY_WRITE = ("to_write", "written", "add_site", "not_a_bug", "same_as")
@@ -115,7 +117,7 @@ def date_of(value):
 FINDING = {"provider": is_name, "game": lambda value: value is None or is_name(value), "place": common.is_said, "seen": common.is_said, "shots": is_texts}
 WRITE = {"key": is_name}
 BET_FIELDS = {"bill_nos": is_names, "round_nos": is_names, "member": is_name, "bet_date": lambda value: date_of(value) is not None}  # 說明裡下注的那幾行，AI 看畫面抄的
-WRITE_OPTIONAL = {"type": is_name, "text": is_string, "shots": is_texts, "different": is_string, **BET_FIELDS,
+WRITE_OPTIONAL = {"type": is_name, "repeat": is_name, "text": is_string, "shots": is_texts, "different": is_string, **BET_FIELDS,
                   "same_as": lambda value: is_name(value) or type(value) is int, "not_a_bug": is_name}
 
 
@@ -267,13 +269,25 @@ def text_problems(provider, text):
         yield f"text 不要用遊戲商開頭（{provider}）：遊戲商與遊戲的名稱，程式會加上"
 
 
+def choices(sheet, name):
+    """下拉選單的那一欄可以寫哪些：那一欄用過的；用過公版的選項，公版的其他選項也可以。整欄都是空白時沒有可以對照的，是空的（照寫）。"""
+    used, known = sheet.values(name), CHOICES[name]
+    return list(dict.fromkeys([*used, *known])) if set(used) & set(known) else used
+
+
 def type_problems(sheet, value):
-    """類型是下拉選單，只能寫那一欄出現過的；整欄都是空白時沒有可以對照的，照寫。"""
-    allowed = sheet.values("type")
+    allowed = choices(sheet, "type")
     if allowed and value not in allowed:
-        yield f"類型只能是：{'、'.join(allowed)}（表單上用過的）"
+        yield f"類型只能是：{'、'.join(allowed)}"
     elif "type" in sheet.cols and value is None:
         yield "要寫 type，是 Buglist 的類型"
+
+
+def repeat_problems(sheet, value):
+    """測試站複現由 AI 選，不請測試人員選。"""
+    allowed = choices(sheet, "repeat")
+    if allowed and (value or CHOICES["repeat"][0]) not in allowed:
+        yield f"{COLUMNS['repeat']}只能是：{'、'.join(allowed)}；寫在 repeat"
 
 
 def similar_ones(run, sheet, one, found, text):
@@ -304,13 +318,13 @@ def written_as_text(run, sheet, one, found, request):
     """寫成一筆新的 Bug：（要記下來的內容, 哪裡不對, 提醒）。"""
     text = "\n".join(filter(None, map(norm, request["text"].split("\n"))))
     similar = list(similar_ones(run, sheet, one, found, text))
-    problems = [*text_problems(one["provider"], text), *type_problems(sheet, request["type"])]
+    problems = [*text_problems(one["provider"], text), *type_problems(sheet, request["type"]), *repeat_problems(sheet, request["repeat"])]
     if not common.is_said(request["different"]):
         problems += [f"跟{where}很像：同一個問題就寫 same_as，不同的寫 different 說明不同在哪裡" for where, _ in similar]
     if one["key"] not in run.log.decided:
         problems += [f"很像的問題{said_before(entry)}；測試人員說要登記的話，先執行 decide" for entry in run.declined_like(one["provider"], [text])]
     lines, wrong, reminders = lines_for_bets(one, request)
-    content = {"text": text, "bug_type": request["type"], "lines": lines, "different": request["different"], "similar": [known for _, known in similar]}
+    content = {"text": text, "bug_type": request["type"], "repeat": request["repeat"] or CHOICES["repeat"][0], "lines": lines, "different": request["different"], "similar": [known for _, known in similar]}
     return content, problems + wrong, reminders
 
 
@@ -396,7 +410,7 @@ class Batch:
         text, label = composed(one, written), one["sites"][0]
         for name, value in (("no", str(number)), ("date", self.sheet.date_text(common.now_ts()[:10])), ("site", self.sheet.site_text(one["sites"])),
                             ("type", written["bug_type"]), ("provider", one["provider"]), ("text", text),
-                            ("repeat", REPEATED if REPEATED in self.sheet.values("repeat") else None)):
+                            ("repeat", written.get("repeat") or CHOICES["repeat"][0])):
             self.cell(row, name, value, number)
         self.add_images(one, number, row, [], label, 0)
         self.bugs.append({"key": one["key"], "no": number, "provider": one["provider"], "label": one["label"], "sites": one["sites"], "games": one["games"], "text": text,
@@ -434,8 +448,6 @@ class Batch:
         lacking = [title for name, title in COLUMNS.items() if name not in cols]
         if lacking:
             yield f"表單沒有這幾欄，沒有寫：{'、'.join(lacking)}"
-        if "repeat" in cols and REPEATED not in self.sheet.values("repeat"):
-            yield f"「{COLUMNS['repeat']}」那一欄沒有出現過「{REPEATED}」，留空，請測試人員選"
 
 
 STEPS = """\
