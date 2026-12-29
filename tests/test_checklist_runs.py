@@ -587,7 +587,7 @@ class AllSites(unittest.TestCase):
         paths = self.sites("甲站", "乙站")
         fill_all(self, paths[0])
         os.remove(os.path.join(paths[0], "plan-approval.json"))
-        self.assertIn("\n- 甲站：計畫還沒有經過測試人員確認\n  - 甲（電子）：還沒完成", self.report(paths[1])[1])
+        self.assertIn("\n- 甲站：還沒有記下開始測試（先執行 plan_approve.py approve；不用請測試人員確認計畫）\n  - 甲（電子）：還沒完成", self.report(paths[1])[1])
 
     def test_a_site_that_cannot_be_read(self):
         """有一站的紀錄壞掉，其他站照樣要看得到。"""

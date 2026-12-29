@@ -42,7 +42,7 @@ APPROVED = "plan-approved.json"  # 確認時的整份計畫
 HISTORY = "plan-approval-history.jsonl"
 SUPPLEMENTS = "supplements.tsv"
 LABELS = {
-    "not_approved": "計畫還沒有經過測試人員確認",
+    "not_approved": "還沒有記下開始測試（先執行 plan_approve.py approve；不用請測試人員確認計畫）",
     "plan_changed": "計畫的範圍在確認後改過，要重新確認（只改做法、預期、未通過的情況、要找的地方、檢查種類不算）",
     "approved_plan_changed": "確認時另存的那一份計畫（plan-approved.json）不見了或被改過，要重新確認",
     "snapshot_changed": "清單存檔在確認後被改過，要重新確認",

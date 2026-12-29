@@ -191,13 +191,17 @@ class Words(unittest.TestCase):
                 told = set(re.findall(r"(?:寫成|寫進|寫|存成|彙總成|記在) `<[^<>`]+>/([a-z_-]+\.(?:json|md))`", text))
                 self.assertEqual(sorted(told - set(self.WRITTEN_BY_AI)), [])
 
-    def test_the_seven_questions_are_asked_in_order(self):
-        """開始前的七題，順序是測試人員指定的。"""
+    def test_only_what_cannot_be_found_out_is_asked(self):
+        """開始前只問五題，順序是測試人員指定的；要跑哪幾站、一站一站或同時多站，測試人員說過不要問，寫在「不問的兩件事」。"""
         section = doc(SKILL).split("## 一、詢問")[1].split("\n## ")[0]
         asked = re.findall(r"(?m)^(\d)\. \*\*([^*]+)\*\*", section)
-        self.assertEqual([number for number, _ in asked], list("1234567"))
-        for (_, title), word in zip(asked, ("Bug 表單連結", "Bug 圖片資料夾連結", "遊戲商名稱", "類型", "全測", "一站一站跑", "要跑哪幾站")):
+        self.assertEqual([number for number, _ in asked], list("12345"))
+        for (_, title), word in zip(asked, ("Bug 表單連結", "Bug 圖片資料夾連結", "遊戲商名稱", "類型", "全測")):
             self.assertIn(word, title)
+        not_asked = section.split("**不問的兩件事**")[1]
+        for word in ("一站一站跑，還是同時多站跑", "要跑哪幾站", "從 Case 分頁讀", "主測站", "抽測站"):
+            self.assertIn(word, not_asked)
+        self.assertNotIn("請測試人員確認", doc(SKILL).split("## 七、")[1].split("\n## ")[0].replace("不是要請測試人員確認", ""))
 
     def test_sections_and_files_referred_to_exist(self):
         """文件指到別份文件的某一節（x.md「某一節」）或連到別的檔案時，那一節、那個檔案要在。"""

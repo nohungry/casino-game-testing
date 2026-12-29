@@ -272,6 +272,13 @@ class Create(Case):
         self.assertEqual([self.fill("layout")[key] for key in ("done", "steps", "batches")], [True, [], []])
         self.assertEqual(load(self.s, "fill", "layout.json")["tabs"]["buglist"], {"name": "Buglist", "gid": "14"})
 
+    def test_tabs_are_put_in_before_the_start_is_recorded_but_results_are_not(self):
+        """把分頁放進表單不等計畫（讀完清單就做）；填結果還是要先記下開始。"""
+        self.open()
+        with mock.patch("plan_approve.approved", lambda session: ["not_approved"]):
+            self.assertTrue(self.lay_out()[-1]["done"])
+            self.assertEqual(self.fill("results", "--provider", "甲", code=2)["problems"], ["not_approved"])
+
     def test_a_batch_that_was_dropped_is_made_again(self):
         """做好的批次說不寫了（例如要寫的文字後來改了）：再執行 layout，同樣的格子做成新的一批，不能說成表單跟應該的樣子不同。"""
         self.open()
@@ -1889,8 +1896,8 @@ class WholeWay(unittest.TestCase):
         s, home = std_session(self, book=[{"name": "電子", "gid": "31"}, {"name": "投注紀錄", "gid": "33"}], env_text=NO_CASES_ENV)
         mk_plan(s)
         env, raw = {"CHECKLIST_HOME": home}, os.path.join(s, "lists", "raw")
-        r = run("fill.py", "layout", "--session", s, env=env)
-        self.assertEqual((r.returncode, len(last_json(r)["problems"])), (2, 1), r.stderr)  # 計畫還沒確認
+        r = run("fill.py", "results", "--session", s, "--provider", "甲", env=env)
+        self.assertEqual((r.returncode, last_json(r)["problems"]), (2, ["not_approved"]), r.stderr)  # 還沒記下開始：不能填結果（放分頁不用等，見 Create）
         approve(self, s, home)
         fill_all(self, s)
         review_all(self, s)

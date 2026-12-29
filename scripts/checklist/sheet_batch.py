@@ -555,6 +555,14 @@ def build_parser():
     return ap
 
 
+def for_layout(session, n):
+    """第 n 批是不是補分頁與欄位的（fill.py layout 做的）。讀不到就當成不是。"""
+    try:
+        return load(session, n)["purpose"].startswith("補分頁與欄位")
+    except (Refused, OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def main(argv=None):
     common.setup_io()
     a = build_parser().parse_args(argv)
@@ -562,6 +570,8 @@ def main(argv=None):
         a.quote = common.read_words() if a.accept else None  # 原話先讀完才開始鎖，等輸入時不擋著別的程式
         with common.locked(a.session):
             codes = plan_approve.approved(a.session)
+            if for_layout(a.session, a.batch):  # 補分頁的批次不等計畫：讀完清單就做
+                codes = [code for code in codes if code != "not_approved"]
             if codes:
                 return common.fail(codes, labels=plan_approve.LABELS)
             return a.do(a)
