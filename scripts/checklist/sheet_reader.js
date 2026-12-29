@@ -1,32 +1,37 @@
 // sheet_reader.js — 在測試人員已登入 Google 的瀏覽器裡讀試算表。只讀，不改試算表的任何內容。
 //
-// 用法：在那本試算表的一般編輯頁面，執行兩個標記行之間的全部文字，後面接一個呼叫：
+// 用法：在那本試算表的一般編輯頁面，先執行兩個標記行之間的全部文字，後面接一個呼叫；網頁重新整理以前，之後只要執行呼叫：
 //   await checklistReader("sheet", "<試算表編號>", "<gid>")   讀一個分頁
 //   await checklistReader("index", "<試算表編號>")            讀試算表名稱，以及每個分頁的名稱與 gid
 //   await checklistReader("parts", 0, 6)                      取出剛才讀到的內容，第 0 段到第 5 段
-//   await checklistReader("hash")                             只算這支腳本的雜湊
+//   await checklistReader("check")                            只算這支腳本的核對碼
 // 取出的內容交給 sheet_capture.py 核對、存檔。
 //
-// 內容要分段取出，因為瀏覽器工具會截掉約 1,000 字以後的文字。每一段、全部內容、這支腳本各有雜湊，
+// 內容要分段取出，因為瀏覽器工具會截掉約 1,000 字以後的文字。每一段、全部內容、這支腳本各有核對碼，
 // 抄錯、漏抄、貼上的腳本跟 repo 裡的不同，sheet_capture.py 都會擋下。
+// 核對碼是 SHA-256 的前 12 個字：瀏覽器工具會把整串 64 個字遮掉，AI 看不到。它只用來發現抄錯，12 個字就夠。
 //
 // 讀取規則：
 //   - 一列是有 <th id="…R<n>"> 的 <tr>，列號是 n+1。隱藏的列不在網頁上，由中間缺少的列號得知。
+//   - 隱藏的欄也不在網頁上，後面每一欄的位置都會少一。欄號由 <th id="…C<n>"> 得知，中間有缺就不算讀完整，hiddenColumns 列出是哪幾欄；
+//     最右邊隱藏的看不出來。每一列的格數也要跟欄數相同，不同就是位置對不上。
 //   - 合併的儲存格，範圍內每一格都填同樣的文字。class 有 freezebar 的格子是凍結窗格的分隔線，不是內容。
-//   - complete 是 false：網頁不是試算表的內容（例如沒有登入、沒有權限）、伺服器回報錯誤、只收到一部分，
+//   - complete 是 false：網頁不是試算表的內容（例如沒有登入、沒有權限）、伺服器回報錯誤、只收到一部分、有隱藏的欄，
 //     或是分頁清單裡有任何一個分頁讀不出名稱或 gid。漏掉一個分頁時，後面的程式會以為表單沒有它。
 //   - 不能用 DOMParser（試算表頁面的 Trusted Types 規定會擋下），所以用文字比對拆解網頁。
 //   - pack 是 sheet 與 index 取得網頁之後的步驟，不連網路，測試用它。
 //
-// 標記行之間只放這個函式：雜湊由它的全部文字算出，AI 每次也要整段貼上，所以說明寫在這裡、不寫在裡面。
+// 沒有選的下拉選單，格子裡是一個看不見的字元（U+200B），讀的時候去掉：它不是內容，AI 抄的時候也容易漏掉。
+// 標記行之間只放這個函式：核對碼由它的全部文字算出，AI 每次也要整段貼上，所以說明寫在這裡、不寫在裡面。
 
 // BEGIN reader
 async function checklistReader(op, a, b) {
-  const sha256 = async (text) => {
+  globalThis.checklistReader = checklistReader;
+  const checkOf = async (text) => {
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    return Array.from(new Uint8Array(digest, 0, 6), (byte) => byte.toString(16).padStart(2, "0")).join("");
   };
-  const readerSha256 = () => sha256(checklistReader.toString().replace(/\r\n?/g, "\n"));
+  const readerCheck = () => checkOf(checklistReader.toString().replace(/\r\n?/g, "\n"));
 
   const ENTITIES = { nbsp: " ", lt: "<", gt: ">", quot: '"', amp: "&" };
   const decodeHtml = (text) => text.replace(/&(?:#(\d+)|#[xX]([0-9a-fA-F]+)|(nbsp|lt|gt|quot|amp));/g,
@@ -35,8 +40,12 @@ async function checklistReader(op, a, b) {
   const decodeJs = (text) => text.replace(/\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|(["'\\/nt]))/g,
     (_, x, u, char) => (char ? ESCAPES[char] || char : String.fromCharCode(parseInt(x || u, 16))));
 
+  const lettersOf = (n) => (n < 0 ? "" : lettersOf(Math.floor(n / 26) - 1) + String.fromCharCode(65 + (n % 26)));
+
   const readSheet = (html) => {
     const rows = [], nums = [], merged = [];
+    const cols = Array.from(html.matchAll(/<th\b[^>]*\sid="[^"]*C(\d+)"/g), ([, n]) => Number(n));
+    const hidden = Array.from({ length: Math.max(0, ...cols) }, (_, n) => n).filter((n) => !cols.includes(n)).map((n) => lettersOf(n));
     for (const [, tr] of html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/g)) {
       const head = tr.match(/<th\b[^>]*\sid="[^"]*R(\d+)"/);
       if (!head) continue;
@@ -48,7 +57,7 @@ async function checklistReader(op, a, b) {
         if (attrs.includes("freezebar")) continue;
         fillFromAbove();
         const span = (name) => Number((attrs.match(new RegExp(`\\s${name}="(\\d+)"`)) || [0, 1])[1]);
-        const text = decodeHtml(inner.replace(/<br\b[^>]*>/gi, "\n").replace(/<[^>]*>/g, ""));
+        const text = decodeHtml(inner.replace(/<br\b[^>]*>/gi, "\n").replace(/<[^>]*>/g, "")).replace(/\u200B/g, "");
         for (let n = span("colspan"); n > 0; n--) {
           merged[row.length] = { text, left: span("rowspan") - 1 };
           row.push(text);
@@ -58,7 +67,8 @@ async function checklistReader(op, a, b) {
       rows.push(row);
       nums.push(Number(head[1]) + 1);
     }
-    return { complete: html.includes("</table>"), rows, nums };
+    const aligned = rows.every((row) => row.length === cols.length);
+    return { complete: html.includes("</table>") && aligned && hidden.length === 0, rows, nums, hidden };
   };
 
   const readIndex = (html) => {
@@ -81,14 +91,14 @@ async function checklistReader(op, a, b) {
   };
 
   const pack = async ({ kind, book_id, gid, ok = true }, html) => {
-    const found = kind === "sheet" ? { gid, ...readSheet(html) } : readIndex(html);
+    const { hidden, ...found } = kind === "sheet" ? { gid, ...readSheet(html) } : readIndex(html);
     found.complete = found.complete && ok;
     const payload = JSON.stringify({ kind, book_id, ...found });
     globalThis.checklistPayload = payload;
-    return { complete: found.complete, count: split(payload).length, sha256: await sha256(payload), readerSha256: await readerSha256() };
+    return { complete: found.complete, hiddenColumns: hidden, count: split(payload).length, check: await checkOf(payload), readerCheck: await readerCheck() };
   };
 
-  if (op === "hash") return { readerSha256: await readerSha256() };
+  if (op === "check") return { readerCheck: await readerCheck() };
   if (op === "pack") return pack(a, b);
   if (op === "sheet" || op === "index") {
     globalThis.checklistPayload = undefined;
@@ -99,7 +109,7 @@ async function checklistReader(op, a, b) {
   }
   if (op === "parts" && globalThis.checklistPayload) {
     const pieces = split(globalThis.checklistPayload).map((text, i) => ({ i, text })).slice(a, b);
-    return Promise.all(pieces.map(async ({ i, text }) => ({ i, sha256: await sha256(text), text })));
+    return Promise.all(pieces.map(async ({ i, text }) => ({ i, check: await checkOf(text), text })));
   }
   throw new Error(`不能執行 ${op}：沒有這個動作，或這個頁面上還沒有讀過內容（重新整理後要再讀一次）`);
 }

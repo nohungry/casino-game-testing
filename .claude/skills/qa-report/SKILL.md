@@ -28,7 +28,7 @@ description: 把一次 run 的測試結果產成「QA Manager 視角」的單檔
    - 🔴 **明確向測試人員宣告「報告已產生完畢」**：逐份列出產出的**絕對路徑**，並註明「單檔、可離線用瀏覽器直接開」。產兩版就兩份路徑都列。**不自動複製到 repo 外**（如 Windows Downloads）——使用者開口要求時才複製。
    - 關鍵數字（總款數 / 乾淨通過 / 附條件通過 / 異常款 / 餘額鏈斷點 / 截圖數 / 淨 delta）—— 以腳本輸出為準。
    - 資料品質提醒（例：此 run 無 `spin_time`/`win` → 明細表該兩欄空白屬正常）。
-   - 🔴 腳本輸出 JSON 的 `pass` **只算乾淨通過**；另有 `conditional_pass`、`fail`、`unknown`、`all_green`、`bad_lines`。`all_green` 為 false（附條件通過／非通過／未知／壞行任一不為 0，或 games.jsonl 驗證器有錯或致命（缺 run-meta／缺版本）、覆蓋不足、有 idx 非整數的列；JSON 另有 `coverage`、`coverage_reasons`）時不得回報成全綠；敘述若與判定矛盾（非全綠卻寫全綠、或寫「無假 PASS」），報告頂端會亮紅警示；未知狀態與壞行報告內會亮紅。
+   - 🔴 腳本輸出 JSON 的 `pass` **只算乾淨通過**；另有 `conditional_pass`、`fail`、`unknown`、`all_green`、`bad_lines`。`all_green` 為 false（附條件通過／非通過／未知／壞行任一不為 0，或 games.jsonl 驗證器有錯或致命（缺 run-meta／缺版本）、覆蓋不足、投注額還沒下完、應該只下最低的卻下過較高的、看不出是哪一種、有 idx 非整數的列；JSON 另有 `coverage`、`coverage_reasons`）時不得回報成全綠；敘述若與判定矛盾（非全綠卻寫全綠、或寫「無假 PASS」），報告頂端會亮紅警示；未知狀態與壞行報告內會亮紅。
    - 🔴 **黃色提醒框**（驗證器的提醒類檢查）：結算算式對不上（`arith_settle`）、點下注後餘額與「下注前 − 注額」不符（`immediate_debit`）。這些**只提醒、不改狀態、不擋 `all_green`**；有出現就在回報中列出 idx 請人對照截圖，不要因為它是黃色就略過。容差 0.01，規格見 `docs/games-jsonl-schema.md`。已知盲區：0901 版 append 回填的列（`win` 有值卻無 `est_win`／`win_is_estimate`）無法辨識，可能被計為「畫面讀到」、`arith_settle` 對其恆通過，見規格文件。
    - 🔴 **中獎與推估的呈現**：報告摘要有「N 款中獎值為推估（待後台對帳）」（只統計、不影響全綠）；「中獎」分「畫面讀到」與「依餘額推定」兩類，推定列在明細附依據句（結算後 > 下注前 − 注額，可能受前一款派彩晚入帳影響）；只對通過類列推定（下注沒成立的列餘額沒動，不等式恆成立，不能算中獎）。回報時不要把推定說成「觀察到中獎」。JSON 另有 `wins_observed`、`wins_inferred`、`est_win_games`、`list_idx_bad`（`wins`＝兩類合計，保留給舊讀者）。
    - 🔴 **清單編號有誤（`list_idx_bad`）時報告不顯示「款數/清單款數」分母**，並加註「清單編號有誤，分母不可信」。

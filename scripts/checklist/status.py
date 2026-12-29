@@ -6,18 +6,24 @@
   python3 scripts/checklist/status.py --session <測試階段資料夾>
   python3 scripts/checklist/status.py --list [--root reports]        列出每一次測試的資料夾、有沒有確認、完成度、還有幾項可以做，新的在前面
 
-一項的狀態怎麼決定見 states.py。這裡處理的是：
+每一筆結果通不通過是 AI 寫的，這裡不另外計算或比對；幾筆合起來一項的狀態怎麼決定見 states.py。這裡處理的是：
   - 要測哪些對象（targets.py）：逐款遊戲的項目看主要遊戲（打不開的換成替補）；「開啟遊戲」的項目另外保留原本打不開的那一款；
     逐個入口的項目只看主要入口，其他入口另外列出、不影響結果。
   - 測試人員指定不測、計畫不測、對整項的裁決。
   - 全檢表的項目由自己的結果與 derive_from 的 case 合起來判定。
   - 事前確認答「是」的功能，相關項目不能整間填無此功能；裁決過無此功能、之後才變成「是」的，要重新確認。
+  - 改過的後台設定（settings.py 的紀錄）：改過幾筆、哪幾筆還沒改回。設定不分遊戲商：用的是同一個站點、同一個會員，每一間都列。
+
+每一項除了狀態，還列出還沒有結果的對象（unfinished），其中要去測的（to_test），與複查看到的不同、要重看截圖用 corrects 再寫一筆的（to_correct，不用重測）。
 
 完成度：
-  - complete：每一項都有結果，要測的每一款遊戲也都有。
-  - complete_with_exclusions：除了測試人員指定不測的，每一項都有結果。
-  - incomplete：其餘。計畫在確認後被改過、紀錄有讀不出來的行、有不算數的結果要重測，也是這一種。
-can_do 是還有事可以做的項數（要測、要複查、要測試人員決定、要重測）；0 就是只剩這一版做不到的，或已經做完。
+  - complete：每一項都有結果，要測的每一款遊戲也都有；後台設定沒有還沒改回的（本來就不用改回的、測試人員決定不改回的不算）。
+    要在別的站測的項目另外開一次測，不影響這一次。
+  - complete_with_exclusions：同上，但有測試人員指定不測的項目。
+  - incomplete：其餘，原因在 reasons。計畫在確認後被改過、紀錄有讀不出來的行、有不算數的結果要重測、有後台設定還沒改回，也是這一種。
+    未完成只是顯示出來：這支程式照樣成功（退出碼 0），不擋任何指令。
+can_do 是還有幾件事可以做：要測、要重看截圖更正、要複查、要測試人員決定、要重測的項目數；有後台設定還沒改回再加 1。
+0 就是已經做完，或只剩計畫寫明不會測的。
 
 最後一行輸出 {"ok", "providers": {遊戲商: {"completion", "counts"}}}，或 {"ok", "sessions": […]}。
 退出碼：0 成功；2 檔案讀不到或寫不進去。
@@ -30,17 +36,24 @@ import checks_append
 import checks_validate
 import common
 import plan_approve
+import settings
 from common import Refused
 from plan_validate import names_with_role
 from states import (  # noqa: F401（其他程式由這裡取用）
     OPEN, REASON_LABELS, RESULTS, STATE_LABELS, STATES, UNTESTABLE, WITHOUT_RESULT, as_ruled, combine, reopened, roll_up, target_state)
-from targets import NO_TARGET, ProviderTargets, target_name
+from targets import NO_TARGET, ProviderTargets, basis_of, target_name
 
 OUTPUT = "status.json"
 
 
 class Data:
-    """算狀態需要的全部檔案。"""
+    """算狀態需要的全部檔案，讀一次；報告（summary.py）與登記 Bug（bug_rules.py）也用同一份。
+
+    plan、entries（識別碼對應計畫的那一項）、snapshot、index（識別碼對應清單的那一項）、site（站名）是計畫、清單與設定檔；
+    records 是 checks.jsonl 的結果列（編號對應寫入的那一行），checks 是 checks_validate 算過的，audits 是複查紀錄，changes 是 plan-changes.jsonl；
+    no_feature 是測試人員記住過「沒有這個功能」的；approval 是確認紀錄不符的代碼；
+    settings 是 settings.py 記下的每一筆後台設定，settings_open 是其中還沒改回的。
+    """
 
     def __init__(self, session):
         self.session = session
@@ -49,11 +62,23 @@ class Data:
         self.snapshot = common.read_session(session, "lists", "test-list.json")
         self.index = build_snapshot.index_items(self.snapshot)
         self.site = common.read_session(session, "config.json")["site"]["label"]
+        self.records = {record["seq"]: record for record in common.read_jsonl(os.path.join(session, checks_validate.CHECKS))[0] if record["type"] == "row"}
         self.checks = checks_validate.validate(session)
         self.audits = common.read_jsonl(os.path.join(session, checks_validate.AUDITS))[0]
         self.changes = common.read_jsonl(os.path.join(session, checks_validate.CHANGES))[0]
         self.no_feature = checks_append.read_decisions()["no_feature"]
         self.approval = approval_problems(session)
+        self.settings = settings.read(session)  # 改過的後台設定，每一筆
+        self.settings_open = settings.still_open(session)  # 其中還沒改回的
+
+
+def old_entrance(data, targets, row):
+    """這筆結果是從哪一個以前的主要入口測的，才不算數；是別的原因就是 None。targets 是這間遊戲商的 ProviderTargets。"""
+    record, entry = data.records[row["seq"]], data.entries.get(row["key"][0])
+    if "entry_changed" not in row["problems"] or not entry or row["key"][0] not in data.index:
+        return None
+    others = [entrance["id"] for entrance in targets.provider["entrances"] if not entrance["main"]]
+    return next((name for name in others if basis_of(data.index[row["key"][0]], entry, name) == record["basis_sha256"]), None)
 
 
 def approval_problems(session):
@@ -90,7 +115,11 @@ class ProviderStatus:
         for_whole_item = target == NO_TARGET and self.data.entries[item_id]["scope"] != "provider"
         rows = [row for row in self.rows if row["key"] == [item_id, self.name, game, entrance]]
         rulings = [r for r in self.rulings if r["item_id"] == item_id and r["target"] == target and not for_whole_item]
-        return target_state(rows, rulings, self.data.audits, self.no_feature_remembered(item_id))
+        found = target_state(rows, rulings, self.data.audits, self.no_feature_remembered(item_id))
+        earlier = rows or [row for row in self.rows if row["key"][0] == item_id and entrance]  # 逐個入口的項目，以前的紀錄寫的是舊的入口
+        if found["reason"] in ("entry_changed", "no_valid_row") and earlier and old_entrance(self.data, self.targets, earlier[-1]):
+            found["reason"] = "entrance_changed"
+        return found
 
     def from_targets(self, item_id):
         """由各個對象的狀態得出一項的（狀態, 原因, 答案, 各對象的狀態）。"""
@@ -203,12 +232,17 @@ class ProviderStatus:
         return bool(self.questions_answered_yes(item_id))
 
     def says_exists_since(self, item_id, ruling):
-        """事前確認在這個裁決之後才變成「是」。裁決時就已經是「是」的，測試人員知道，不用再問。"""
+        """事前確認在這個裁決之後才變成「是」。裁決時就已經是「是」的，測試人員知道，不用再問。
+
+        裁決時的答案，用當時已經有的結果列、裁決與複查重算。當時還算數、之後才被更正的結果列，現在看不出當時的值：
+        算不出當時是不是「是」，就當成之後才變的，再問一次。
+        """
         audits = [audit for audit in self.data.audits if audit["ts"] <= ruling["ts"]]
         for question in self.questions_answered_yes(item_id):
             rows = [row for row in self.rows if row["key"][0] == question and row["seq"] < ruling["seq"]]
             rulings = [each for each in self.rulings if each["item_id"] == question and each["seq"] < ruling["seq"]]
-            if target_state(rows, rulings, audits, False)["answer"] != "是":
+            corrected_since = any(row["corrected_by"] is not None and row["corrected_by"] > ruling["seq"] for row in rows)
+            if corrected_since or target_state(rows, rulings, audits, False)["answer"] != "是":
                 return True
         return False
 
@@ -217,26 +251,33 @@ class ProviderStatus:
     def in_section(self, section):
         return {i: self.states[i] for i in self.items if self.data.index[i]["section"] == section}
 
+    def tested_elsewhere(self, item_id):
+        """要在別的站測的：另外開一次測，不影響這一次的完成度。"""
+        return (self.states[item_id]["state"], self.states[item_id]["reason"]) == ("not_tested", "other_site")
+
     def summary(self):
-        found = [self.states[i]["state"] for i in self.items]
+        found = [self.states[i]["state"] for i in self.items if not self.tested_elsewhere(i)]
         checks = self.data.checks
+        still_open = [record["id"] for record in self.data.settings_open]
         reasons = {
             **{state: found.count(state) for state in OPEN},
             "failed_unfinished": sum(self.states[i]["state"] == "fail" and bool(self.states[i]["unfinished"]) for i in self.items),
-            "rejected_rows": sum(not row["valid"] for row in self.rows),
+            "rejected_rows": sum(not row["valid"] and row["corrected_by"] is None for row in self.rows),  # 被更正的不算被拒絕，報告另外列
             "to_redo": sum(row["seq"] in checks["open"] for row in self.rows),
             "late_writes": sum("late_write" in row["flags"] for row in self.rows),
             "bad_lines": len(checks["bad_lines"]),
             "approval": self.data.approval,
+            "settings_open": still_open,
         }
         sections = {"checklist": self.in_section("item"), "cases": self.in_section("case"), "prechecks": self.in_section("precheck")}
         return {
             "type": self.provider["type"],
             "completion": self.completion(found, reasons),
-            "can_do": self.can_do(),
+            "can_do": self.can_do() + (1 if still_open else 0),
             "reasons": reasons,
             "counts": {name: count_states(states) for name, states in sections.items()},
             **sections,
+            "settings": {"changed": len(self.data.settings), "open": still_open},
             "other_games": self.other_games,
             "other_entrances": self.other_entrances,
             "sampled": {
@@ -247,13 +288,14 @@ class ProviderStatus:
         }
 
     def can_do(self):
-        """還有事可以做的項數。這一版做不到的、指定不測的不算。"""
+        """還有事可以做的項數。計畫寫明不會測的、指定不測的、要在別的站測的不算。"""
         to_redo = {row["key"][0] for row in self.rows if row["seq"] in self.data.checks["open"]}
-        return sum(self.is_tested(i) and (i in to_redo or self.states[i]["state"] in OPEN or bool(self.states[i]["unfinished"])) for i in self.items)
+        open_now = lambda i: self.states[i]["state"] in OPEN and not self.tested_elsewhere(i)
+        return sum(self.is_tested(i) and (i in to_redo or open_now(i) or bool(self.states[i]["unfinished"])) for i in self.items)
 
     @staticmethod
     def completion(found, reasons):
-        holding = ("bad_lines", "approval", "failed_unfinished", "to_redo")
+        holding = ("bad_lines", "approval", "failed_unfinished", "to_redo", "settings_open")
         if not found or any(reasons[key] for key in holding) or any(state in OPEN for state in found):
             return "incomplete"  # 一項都沒有，是清單沒有準備好
         return "complete_with_exclusions" if "excluded" in found else "complete"
@@ -272,12 +314,15 @@ def ask_about_untested(targets, reason):
 
 
 def left_to_do(targets, decided):
-    """還沒有結果的遊戲或入口（unfinished），以及其中要去測的（to_test）；其他的是等複查、等測試人員決定，不用再測。
+    """還沒有結果的遊戲或入口（unfinished），其中要去測的（to_test）與要更正的（to_correct）；其他的是等複查、等測試人員決定，不用再測。
 
+    to_correct 是複查看到的不同（auditor_disagrees）：不用重測，AI 重看截圖、用 corrects 再寫一筆，所以不放在 to_test。
     一款未通過，整項就是未通過，但其他遊戲還是要測完；測試人員對整項決定過的就不用。
     """
-    within = lambda states: [] if decided else [name for name, found in targets.items() if found["state"] in states]
-    return {"unfinished": within(OPEN), "to_test": within(("not_tested",))}
+    left = {} if decided else {name: found for name, found in targets.items() if found["state"] in OPEN}
+    to_correct = [name for name, found in left.items() if found["reason"] == "auditor_disagrees"]
+    to_test = [name for name, found in left.items() if found["state"] == "not_tested" and name not in to_correct]
+    return {"unfinished": list(left), "to_test": to_test, "to_correct": to_correct}
 
 
 def count_states(states):

@@ -3,7 +3,7 @@
 
 網頁與內容全部是編造的，不連網路。
 - Capture：每一項核對都有必須擋下與應該通過的樣本；擋下時不寫任何檔。
-- ReaderJs：用 node 執行讀取腳本，輸出要跟 Python 組出來的逐字相同，兩端算的雜湊也要相同。
+- ReaderJs：用 node 執行讀取腳本，輸出要跟 Python 組出來的逐字相同，兩端算的核對碼也要相同。
 """
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -18,11 +18,11 @@ class Capture(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.d, True)
 
     def piece(self, i, text, sent=None):
-        return run("sheet_capture.py", "piece", "--dir", self.d, "--name", "k", "--index", str(i), "--sha256", sha256(text),
+        return run("sheet_capture.py", "piece", "--dir", self.d, "--name", "k", "--index", str(i), "--check", check_code(text),
                    stdin=text if sent is None else sent).returncode
 
     def put(self, text, sha=None, rh=None, pieces=None, count=None):
-        args = ["put", "--dir", self.d, "--name", "k", "--sha256", sha or sha256(text), "--reader-sha256", rh or reader_hash()]
+        args = ["put", "--dir", self.d, "--name", "k", "--check", sha or check_code(text), "--reader-check", rh or reader_check()]
         if pieces is None:
             f = os.path.join(self.d, "in.json")
             with open(f, "w", encoding="utf-8", newline="") as h:
@@ -83,7 +83,7 @@ class Capture(unittest.TestCase):
     def test_red_samples_write_nothing(self):
         t = sheet_payload(ODD)
         for name, kw in (
-            ("content_changed", dict(text=t.replace("第一行", "第1行"), sha=sha256(t))),
+            ("content_changed", dict(text=t.replace("第一行", "第1行"), sha=check_code(t))),
             ("reader_changed", dict(text=t, rh="0" * 64)),
             ("incomplete_page", dict(text=sheet_payload(ODD, complete=False))),
             ("missing_piece", dict(text=t, pieces=[(0, t[:20]), (2, t[20:])], count=2)),
@@ -135,7 +135,7 @@ class Capture(unittest.TestCase):
         t = sheet_payload(ODD)
         tab = {"name": "電子", "gid": "11"}
         for name, kw, why in (
-            ("content_changed", dict(text=t, sha="0" * 64), "雜湊"),
+            ("content_changed", dict(text=t, sha="0" * 12), "核對碼"),
             ("reader_changed", dict(text=t, rh="0" * 64), "sheet_reader.js"),
             ("missing_pieces", dict(text=t, pieces=[(0, t[:20]), (2, t[20:])], count=4), "第 1、3 段"),
             ("incomplete_page", dict(text=sheet_payload([], complete=False)), "沒有讀完整"),
@@ -172,18 +172,18 @@ class Capture(unittest.TestCase):
         self.assertEqual(len(self.refused(self.put(sheet_payload(ODD), sha="0" * 64, rh="0" * 64))), 2)
 
     def test_changed_piece_says_which_one(self):
-        r = run("sheet_capture.py", "piece", "--dir", self.d, "--name", "k", "--index", "3", "--sha256", sha256("abc"), stdin="abd")
+        r = run("sheet_capture.py", "piece", "--dir", self.d, "--name", "k", "--index", "3", "--check", check_code("abc"), stdin="abd")
         self.assertIn("第 3 段", self.refused(r)[0])
 
     def test_piece_that_is_not_utf8(self):
         p = subprocess.run([sys.executable, os.path.join(CK, "sheet_capture.py"), "piece", "--dir", self.d, "--name", "k", "--index", "0",
-                            "--sha256", "0" * 64], input="項目".encode("cp950"), capture_output=True)
+                            "--check", "0" * 12], input="項目".encode("cp950"), capture_output=True)
         r = subprocess.CompletedProcess(p.args, p.returncode, p.stdout.decode("utf-8"), p.stderr.decode("utf-8", "replace"))
         self.assertIn("UTF-8", self.refused(r)[0])
 
     def test_put_deletes_its_own_pieces_in_every_case(self):
         t = sheet_payload(ODD)
-        self.assertEqual(run("sheet_capture.py", "piece", "--dir", self.d, "--name", "other", "--index", "0", "--sha256", sha256("x"),
+        self.assertEqual(run("sheet_capture.py", "piece", "--dir", self.d, "--name", "other", "--index", "0", "--check", check_code("x"),
                              stdin="x").returncode, 0)
         for name, kw, rc in (("accepted", {}, 0), ("refused", dict(rh="0" * 64), 2)):
             with self.subTest(name):
@@ -248,21 +248,21 @@ class Capture(unittest.TestCase):
         os.mkdir(raw)
         for name in ("..", ".", "", "../x", "a/b", "a\\b", "C:x"):
             with self.subTest(name):
-                self.refused(run("sheet_capture.py", "put", "--dir", raw, "--name", name, "--sha256", "0" * 64, "--reader-sha256", "0" * 64,
+                self.refused(run("sheet_capture.py", "put", "--dir", raw, "--name", name, "--check", "0" * 12, "--reader-check", "0" * 12,
                                  "--pieces", "1"))
                 self.assertEqual((os.listdir(self.d), os.listdir(raw)), (["raw"], []))
         put_capture(self, raw, "cases-A+ (電子)", ODD)
         self.assertEqual(os.listdir(raw), ["cases-A+ (電子).json"])
 
     def test_folder_must_exist(self):
-        r = run("sheet_capture.py", "piece", "--dir", os.path.join(self.d, "typo"), "--name", "k", "--index", "0", "--sha256", sha256("x"), stdin="x")
+        r = run("sheet_capture.py", "piece", "--dir", os.path.join(self.d, "typo"), "--name", "k", "--index", "0", "--check", check_code("x"), stdin="x")
         self.assertIn("typo", self.refused(r)[0])
         self.assertEqual(os.listdir(self.d), [])
 
     def test_wrong_command_line_also_ends_with_json(self):
-        zero = "0" * 64
-        for args in ((), ("put", "--dir", self.d, "--name", "k", "--sha256", zero, "--reader-sha256", zero),
-                     ("put", "--dir", self.d, "--name", "k", "--sha256", zero, "--reader-sha256", zero, "--pieces", "1", "--file", "x")):
+        zero = "0" * 12
+        for args in ((), ("put", "--dir", self.d, "--name", "k", "--check", zero, "--reader-check", zero),
+                     ("put", "--dir", self.d, "--name", "k", "--check", zero, "--reader-check", zero, "--pieces", "1", "--file", "x")):
             with self.subTest(args):
                 self.refused(run("sheet_capture.py", *args))
 
@@ -336,7 +336,7 @@ class Capture(unittest.TestCase):
         self.assertIs(capture, None)
         self.assertIn(why, problems[0])
 
-    def test_reader_hash_covers_everything_between_the_markers(self):
+    def test_reader_check_covers_everything_between_the_markers(self):
         with open(os.path.join(CK, "sheet_reader.js"), encoding="utf-8") as h:
             text = h.read()
         f = os.path.join(self.d, "reader.js")
@@ -351,17 +351,24 @@ class Capture(unittest.TestCase):
                 self.assertEqual(text.count(old), 1)
                 with open(f, "w", encoding="utf-8", newline="") as h:
                     h.write(text.replace(old, new))
-                r = run("sheet_capture.py", "reader-hash", "--file", f)
+                r = run("sheet_capture.py", "reader-check", "--file", f)
                 if want == "refused":
                     self.assertIn("標記", self.refused(r)[0])
                 else:
-                    self.assertEqual("same" if last_json(r)["sha256"] == reader_hash() else "other", want)
-        self.assertIn("missing.js", self.refused(run("sheet_capture.py", "reader-hash", "--file", os.path.join(self.d, "missing.js")))[0])
+                    self.assertEqual("same" if last_json(r)["check"] == reader_check() else "other", want)
+        self.assertIn("missing.js", self.refused(run("sheet_capture.py", "reader-check", "--file", os.path.join(self.d, "missing.js")))[0])
+
+
+def table(columns, *trs):
+    """一個分頁的網頁：columns 是看得到的各欄（A 欄是 0），trs 是各列裡的 <td>。"""
+    heads = "".join(f'<th id="0C{n}"></th>' for n in columns)
+    return f"<table><tr><th></th>{heads}</tr>" + "".join(f'<tr><th id="0R{i}"></th>{tr}</tr>' for i, tr in enumerate(trs)) + "</table>"
 
 
 @unittest.skipUnless(shutil.which("node"), "node not installed")
 class ReaderJs(unittest.TestCase):
-    SHEET = ('<table><tr><th id="0R0" class="row-headers-background"><div>1</div></th><td class="s0" colspan="2">A &amp; B</td>'
+    SHEET = ('<table><tr><th></th><th id="0C0">A</th><th id="0C1">B</th><th id="0C2">C</th></tr>'
+             '<tr><th id="0R0" class="row-headers-background"><div>1</div></th><td class="s0" colspan="2">A &amp; B</td>'
              '<td class="freezebar-cell"></td><td>x<br>y</td></tr>'
              '<tr><th id="0R1"><div>2</div></th><td rowspan="2">m</td><td>&#20013;</td><td></td></tr>'
              '<tr><th id="0R3"><div>4</div></th><td>n</td><td>&lt;p&gt;</td></tr></table>')
@@ -384,8 +391,13 @@ class ReaderJs(unittest.TestCase):
     def test_sheet_payload_is_what_python_builds(self):
         r = self.pack(self.META, self.SHEET)
         want = sheet_payload([["A & B", "A & B", "x\ny"], ["m", "中", ""], ["m", "n", "<p>"]], [1, 2, 4])
-        self.assertEqual(("".join(p["text"] for p in r["parts"]), r["sha256"], r["complete"], r["readerSha256"]),
-                         (want, sha256(want), True, reader_hash()))
+        self.assertEqual(("".join(p["text"] for p in r["parts"]), r["check"], r["complete"], r["readerCheck"]),
+                         (want, check_code(want), True, reader_check()))
+
+    def test_blank_dropdown_is_read_as_blank(self):
+        """沒有選的下拉選單，格子裡有一個看不見的字元；它不是內容，AI 抄的時候也容易漏掉。"""
+        r = self.pack(self.META, table(range(4), "<td>&#8203;</td><td>\u200b</td><td>通\u200b過</td><td>無此功能</td>"))
+        self.assertEqual("".join(p["text"] for p in r["parts"]), sheet_payload([["", "", "通過", "無此功能"]]))
 
     def test_index_payload(self):
         r = self.pack({"kind": "index", "book_id": "BOOKPROV0001"}, self.INDEX)
@@ -400,7 +412,7 @@ class ReaderJs(unittest.TestCase):
     def test_pieces_never_split_an_emoji_and_reach_python_unchanged(self):
         for cell in ("😀" * 900, "x" + "😀" * 900):
             with self.subTest(cell[0]):
-                r = self.pack(self.META, f'<table><tr><th id="0R0"></th><td>{cell}</td></tr></table>')
+                r = self.pack(self.META, table([0], f"<td>{cell}</td>"))
                 want = sheet_payload([[cell]])
                 d = tempfile.mkdtemp()
                 self.addCleanup(shutil.rmtree, d, True)
@@ -408,11 +420,22 @@ class ReaderJs(unittest.TestCase):
                 self.assertTrue(r["count"] > 1 and all(len(p["text"].encode("utf-16-le")) <= 1600 for p in r["parts"]))
                 for p in r["parts"]:
                     self.assertEqual(run("sheet_capture.py", "piece", "--dir", d, "--name", "k", "--index", str(p["i"]),
-                                         "--sha256", p["sha256"], stdin=p["text"] + "\n").returncode, 0)
-                self.assertEqual(run("sheet_capture.py", "put", "--dir", d, "--name", "k", "--sha256", r["sha256"],
-                                     "--reader-sha256", r["readerSha256"], "--pieces", str(r["count"])).returncode, 0)
+                                         "--check", p["check"], stdin=p["text"] + "\n").returncode, 0)
+                self.assertEqual(run("sheet_capture.py", "put", "--dir", d, "--name", "k", "--check", r["check"],
+                                     "--reader-check", r["readerCheck"], "--pieces", str(r["count"])).returncode, 0)
 
-    def test_reader_hash_does_not_depend_on_line_endings(self):
+    def test_pasted_once_it_stays_on_the_page(self):
+        """瀏覽器工具每次執行都是獨立的：腳本不留在頁面上，取出每一段都要再貼一次整支腳本。"""
+        self.assertEqual(self.js("const before=typeof checklistReader;await f('check');return [before,(await checklistReader('check')).readerCheck]"),
+                         ["undefined", reader_check()])
+
+    def test_check_values_are_short_enough_to_be_seen(self):
+        """瀏覽器工具會把太長的字串遮掉，AI 就沒有核對碼可以送。"""
+        r = self.pack(self.META, self.SHEET)
+        codes = [r["check"], r["readerCheck"], self.js("return await f('check')")["readerCheck"], *(p["check"] for p in r["parts"])]
+        self.assertEqual({len(code) for code in codes}, {12})
+
+    def test_reader_check_does_not_depend_on_line_endings(self):
         with open(os.path.join(CK, "sheet_reader.js"), encoding="utf-8", newline="") as h:
             text = h.read().replace("\r\n", "\n")
         d = tempfile.mkdtemp()
@@ -422,17 +445,35 @@ class ReaderJs(unittest.TestCase):
                 p = os.path.join(d, name)
                 with open(p, "w", encoding="utf-8", newline="") as h:
                     h.write(t)
-                self.assertEqual(self.js("return await f('hash')", reader=p)["readerSha256"], reader_hash())
-                self.assertEqual(last_json(run("sheet_capture.py", "reader-hash", "--file", p))["sha256"], reader_hash())
+                self.assertEqual(self.js("return await f('check')", reader=p)["readerCheck"], reader_check())
+                self.assertEqual(last_json(run("sheet_capture.py", "reader-check", "--file", p))["check"], reader_check())
 
     def payload(self, meta, html):
         """讀取腳本對這個網頁的輸出（各段接起來）。"""
         return "".join(p["text"] for p in self.pack(meta, html)["parts"])
 
-    def rows(self, *trs):
-        """一個分頁的各列；參數是每一列裡的 <td>。"""
-        html = "".join(f'<tr><th id="0R{i}"></th>{tr}</tr>' for i, tr in enumerate(trs))
-        return json.loads(self.payload(self.META, f"<table>{html}</table>"))["rows"]
+    def rows(self, columns, *trs):
+        """一個分頁的各列；columns 是有幾欄，trs 是每一列裡的 <td>。"""
+        return json.loads(self.payload(self.META, table(range(columns), *trs)))["rows"]
+
+    def test_hidden_columns_are_named_and_the_tab_is_not_saved(self):
+        """隱藏的欄不在網頁上：照樣存的話，後面的欄號都會少一，結果會填進別間遊戲商的欄。"""
+        letters = range(28)
+        for name, columns, hidden in (
+            ("none", letters, []), ("in_the_middle", [0, 2, 3], ["B"]), ("first_two", [2, 3], ["A", "B"]), ("two_places", [0, 2, 4], ["B", "D"]),
+            ("after_column_z", [n for n in letters if n not in (25, 26)], ["Z", "AA"]),
+        ):
+            with self.subTest(name):
+                r = self.pack(self.META, table(columns, "<td>甲</td>" * len(columns)))
+                self.assertEqual((r["hiddenColumns"], r["complete"]), (hidden, not hidden))
+
+    def test_rows_that_do_not_line_up_with_the_columns_are_incomplete(self):
+        two = "<td>甲</td><td>乙</td>"
+        for name, html, complete in (("same", table(range(2), two, two), True), ("one_cell_more", table(range(2), two, two + "<td>丙</td>"), False), ("one_cell_less", table(range(2), two, "<td>甲</td>"), False),
+                                     ("merged_past_the_last_column", table(range(2), two, '<td>甲</td><td colspan="2">乙</td>'), False), ("no_column_letters", table([], two), False)):
+            with self.subTest(name):
+                r = self.pack(self.META, html)
+                self.assertEqual((r["complete"], r["hiddenColumns"]), (complete, []))
 
     def test_page_with_column_letters_freeze_bars_and_styles(self):
         bar = '<td class="freezebar-cell freezebar-vertical-handle"></td>'
@@ -445,28 +486,28 @@ class ReaderJs(unittest.TestCase):
         self.assertEqual(self.payload({**self.META, "gid": "77"}, html), sheet_payload([["項目", "很長的說明"], ["甲", "乙"]], [1, 12], gid="77"))
 
     def test_merged_cells(self):
-        for name, trs, want in (
-            ("block", ('<td colspan="2" rowspan="2">m</td><td>a</td>', "<td>b</td>", "<td>c</td><td>d</td><td>e</td>"),
+        for name, columns, trs, want in (
+            ("block", 3, ('<td colspan="2" rowspan="2">m</td><td>a</td>', "<td>b</td>", "<td>c</td><td>d</td><td>e</td>"),
              [["m", "m", "a"], ["m", "m", "b"], ["c", "d", "e"]]),
-            ("last_column", ('<td>a</td><td rowspan="2">m</td>', "<td>b</td>", "<td>c</td><td>d</td>"), [["a", "m"], ["b", "m"], ["c", "d"]]),
-            ("different_heights", ('<td rowspan="2">m</td><td rowspan="3">n</td><td>a</td>', "<td>b</td>", "<td>c</td><td>d</td>"),
+            ("last_column", 2, ('<td>a</td><td rowspan="2">m</td>', "<td>b</td>", "<td>c</td><td>d</td>"), [["a", "m"], ["b", "m"], ["c", "d"]]),
+            ("different_heights", 3, ('<td rowspan="2">m</td><td rowspan="3">n</td><td>a</td>', "<td>b</td>", "<td>c</td><td>d</td>"),
              [["m", "n", "a"], ["m", "n", "b"], ["c", "n", "d"]]),
-            ("next_block_right_below", ('<td rowspan="2">m</td><td>a</td>', "<td>b</td>", '<td rowspan="2">n</td><td>c</td>', "<td>d</td>"),
+            ("next_block_right_below", 2, ('<td rowspan="2">m</td><td>a</td>', "<td>b</td>", '<td rowspan="2">n</td><td>c</td>', "<td>d</td>"),
              [["m", "a"], ["m", "b"], ["n", "c"], ["n", "d"]]),
         ):
             with self.subTest(name):
-                self.assertEqual(self.rows(*trs), want)
+                self.assertEqual(self.rows(columns, *trs), want)
 
     def test_text_of_a_cell(self):
         cells = (("a<br>b<br/>c<br />d", "a\nb\nc\nd"), ('<a href="https://example.com/?a=1&amp;b=2">連結</a>', "連結"), ("&quot;&#39;&nbsp;", "\"' "),
                  ("&#x4e2d;&#X4E2D;", "中中"), ("&amp;lt;br&amp;gt;", "&lt;br&gt;"), ("&#38;lt;", "&lt;"), ("a & b &copy;", "a & b &copy;"), ("", ""))
-        self.assertEqual(self.rows(*(f"<td>{html}</td>" for html, _ in cells)), [[want] for _, want in cells])
+        self.assertEqual(self.rows(1, *(f"<td>{html}</td>" for html, _ in cells)), [[want] for _, want in cells])
 
     def test_special_characters_are_written_the_same_way_in_both_languages(self):
-        codes = [*range(1, 32), 0x7F, 0xA0, 0x200B, 0x2028, 0x2029, 0xFEFF, 0x1F600]
-        r = self.pack(self.META, '<table><tr><th id="0R0"></th><td>' + "".join(f"&#{code};" for code in codes) + "</td></tr></table>")
+        codes = [*range(1, 32), 0x7F, 0xA0, 0x200C, 0x2028, 0x2029, 0xFEFF, 0x1F600]
+        r = self.pack(self.META, table([0], "<td>" + "".join(f"&#{code};" for code in codes) + "</td>"))
         rows = [["".join(map(chr, codes))]]
-        self.assertEqual(("".join(p["text"] for p in r["parts"]), r["sha256"]), (sheet_payload(rows), sha256(sheet_payload(rows))))
+        self.assertEqual(("".join(p["text"] for p in r["parts"]), r["check"]), (sheet_payload(rows), check_code(sheet_payload(rows))))
         self.assertEqual(load(put_capture(self, temp_dir(self), "k", rows))["rows"], rows)
 
     OF_INDEX = {"kind": "index", "book_id": "BOOKPROV0001"}
@@ -526,9 +567,9 @@ class ReaderJs(unittest.TestCase):
 
     def test_parts_gives_the_pieces_asked_for(self):
         body = "const r=await f('pack',JSON.parse(a[0]),a[1]);return [r.count,await f('parts',0,r.count),await f('parts',1,3)]"
-        count, everything, some = self.js(body, json.dumps(self.META), f'<table><tr><th id="0R0"></th><td>{"甲乙丙" * 1000}</td></tr></table>')
+        count, everything, some = self.js(body, json.dumps(self.META), table([0], f"<td>{'甲乙丙' * 1000}</td>"))
         self.assertEqual([p["i"] for p in everything], list(range(count)))
-        self.assertEqual([p["sha256"] for p in everything], [sha256(p["text"]) for p in everything])
+        self.assertEqual([p["check"] for p in everything], [check_code(p["text"]) for p in everything])
         self.assertEqual((len(some), some), (2, everything[1:3]))
 
     def test_calls_that_cannot_work_are_errors(self):
@@ -542,8 +583,8 @@ class ReaderJs(unittest.TestCase):
         path = os.path.join(temp_dir(self), "cr.js")
         with open(path, "w", encoding="utf-8", newline="") as h:
             h.write(text.replace("\n", "\r"))
-        self.assertEqual(self.js("return await f('hash')", reader=path), {"readerSha256": reader_hash()})
-        self.assertEqual(last_json(run("sheet_capture.py", "reader-hash", "--file", path))["sha256"], reader_hash())
+        self.assertEqual(self.js("return await f('check')", reader=path), {"readerCheck": reader_check()})
+        self.assertEqual(last_json(run("sheet_capture.py", "reader-check", "--file", path))["check"], reader_check())
 
 
 if __name__ == "__main__":

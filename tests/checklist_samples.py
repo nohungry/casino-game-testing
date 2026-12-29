@@ -23,6 +23,8 @@ import sys
 import tempfile
 import time
 import unittest
+from decimal import Decimal
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -42,7 +44,6 @@ GOOD_ENV = (
     "TEMPLATE_CASES_TYPES=電子,小遊戲\n"
     "TEMPLATE_CASES_NAME=樣板商\n"
     "TEMPLATE_BUGLIST=https://docs.google.com/spreadsheets/d/BOOKBUGS0001/edit?gid=7\n"
-    "BUG_IMAGE_FOLDER=none\n"
     "TEST_ACCOUNTS=member01,agent01\n"
 )
 GOOD_BOOK = "https://docs.google.com/spreadsheets/d/BOOKPROV0001/edit"
@@ -199,10 +200,10 @@ def write_env(tc, text, name=".env"):
     return path
 
 
-def mk_session(tc, mode="regression", env_text=GOOD_ENV, book=GOOD_BOOK, home=None, age_minutes=0):
-    """用 session_init.py 建立測試階段資料夾，回傳（資料夾, 共用資料夾）。age_minutes＝把建立時間改成幾分鐘以前。"""
+def mk_session(tc, mode="regression", env_text=GOOD_ENV, book=GOOD_BOOK, home=None, age_minutes=0, images="none"):
+    """用 session_init.py 建立測試階段資料夾，回傳（資料夾, 共用資料夾）。age_minutes＝把建立時間改成幾分鐘以前；images＝放 Bug 截圖的雲端資料夾連結。"""
     home = home or temp_dir(tc)
-    r = call("session_init.py", "--env", write_env(tc, env_text), "--mode", mode, "--book", book, "--root", temp_dir(tc))
+    r = call("session_init.py", "--env", write_env(tc, env_text), "--mode", mode, "--book", book, "--images", images, "--root", temp_dir(tc))
     tc.assertEqual(r.returncode, 0, r.stderr)
     session = last_json(r)["session"]
     if age_minutes:
@@ -224,10 +225,15 @@ def env_home(home):
         os.environ["CHECKLIST_HOME"] = old
 
 
-def reader_hash():
-    """讀取腳本兩個標記行之間的文字的雜湊。這裡另外算，不用 sheet_capture.py 的結果，程式算錯時測試才會失敗。"""
+def check_code(text):
+    """讀取腳本給的核對碼：雜湊的前 12 個字。"""
+    return sha256(text)[:12]
+
+
+def reader_check():
+    """讀取腳本兩個標記行之間的文字的核對碼。這裡另外算，不用 sheet_capture.py 的結果，程式算錯時測試才會失敗。"""
     with open(os.path.join(CK, "sheet_reader.js"), encoding="utf-8") as f:
-        return sha256(f.read().split("// BEGIN reader\n")[1].split("\n// END reader\n")[0])
+        return check_code(f.read().split("// BEGIN reader\n")[1].split("\n// END reader\n")[0])
 
 
 def _payload(obj):
@@ -251,7 +257,7 @@ def _put(tc, d, key, payload):
     source = os.path.join(temp_dir(tc), "payload.json")
     with open(source, "w", encoding="utf-8", newline="") as f:
         f.write(payload)
-    r = call("sheet_capture.py", "put", "--dir", d, "--name", key, "--file", source, "--sha256", sha256(payload), "--reader-sha256", reader_hash())
+    r = call("sheet_capture.py", "put", "--dir", d, "--name", key, "--file", source, "--check", check_code(payload), "--reader-check", reader_check())
     tc.assertEqual(r.returncode, 0, r.stderr)
     return os.path.join(d, key + ".json")
 
@@ -344,6 +350,7 @@ def case_session(
     prechecks=PRECHECKS,
     mode="regression",
     age_minutes=0,
+    images="none",
 ):
     """從建立資料夾做到清單存檔，回傳（資料夾, 共用資料夾, build_snapshot 的執行結果）。
 
@@ -352,7 +359,7 @@ def case_session(
     可以是 {遊戲商: 內容}；columns＝全檢表分頁有哪些遊戲商的欄位；nums＝全檢表各列的列號（中間缺的就是隱藏的列）；
     prechecks＝事前確認的（名稱, 說明）。
     """
-    session, home = mk_session(tc, mode=mode, env_text=env_text, home=home, age_minutes=age_minutes)
+    session, home = mk_session(tc, mode=mode, env_text=env_text, home=home, age_minutes=age_minutes, images=images)
     raw = os.path.join(session, "lists", "raw")
     providers = providers or [(provider, "電子")]
     put_index(tc, raw, "index-book", "BOOKPROV0001", "表單", list(book))
@@ -386,7 +393,8 @@ def remember(home, session):
 
 # ---- 計畫 ----
 
-LOOK_ONLY = dict(items=ITEMS[:3] + ITEMS[4:], case_rows=cases_rows(CASES[:2]))  # 沒有金額類的項目：這一版就能全部測完
+LOOK_ONLY = dict(items=ITEMS[:3] + ITEMS[4:], case_rows=cases_rows(CASES[:2]))  # 沒有金額類的項目：不下注就能全部測完
+MEMBERS = [{"name": "member01", "role": "main", "agent": "agent01"}, {"name": "member02", "role": "second", "agent": "agent01"}]
 
 
 def std_session(tc, mode="regression", home=None, games=("G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8"), **case_kw):
@@ -420,18 +428,18 @@ def _plan_provider(session, p):
     }
 
 
-_NOT_YET = {"kind": "money", "needs": ["look", "bet"], "will_test": False, "skip_reason": "capability_off"}
+_ELSEWHERE = {"kind": "money", "needs": ["look", "bet"], "will_test": False, "skip_reason": "other_site"}
 _FROM_CASE = {"method": {"source": "case", "text": "照 test case"}}
 # 各項目在計畫裡跟預設值不同的欄位；derive 是由哪一個 case 判定（那個類型有 case 時才用）
 _PLAN_BY_NAME = {
     "廠商入口圖": {"derive": "case/1", "only_by_case": True},
     "廠商名稱": {"kind": "text_match", "method": {"source": "supplement", "text": "比對前台顯示的{遊戲商}名稱與後台的遊戲商名稱"}},
     "遊戲入口圖": {"scope": "game", "derive": "case/2", "is_launch": True},
-    "金額顯示": {"scope": "game", **_NOT_YET},
+    "金額顯示": {"scope": "game", **_ELSEWHERE},
     "遊戲動畫": {"scope": "game", "motion": True},
     "case 1": _FROM_CASE,
     "case 2": {"scope": "game", **_FROM_CASE},
-    "case 3": {"scope": "game", **_FROM_CASE, **_NOT_YET},
+    "case 3": {"scope": "game", **_FROM_CASE, **_ELSEWHERE},
 }
 
 
@@ -465,8 +473,28 @@ def _plan_entry(item, case_ids):
     return json.loads(json.dumps(entry))  # 各項不共用同一個物件
 
 
+def setting(**over):
+    """計畫裡一筆合格的後台設定：甲的入口開緊急維護，為了測遊戲動畫。affects 可以不寫，樣本沒有寫。"""
+    return {
+        "id": "S1",
+        "setting": "maintenance_now",
+        "timing": "test",
+        "level": "site",
+        "target": "9001/1",
+        "providers": ["甲"],
+        "page": "遊戲維護設定",
+        "to": "新增一筆緊急維護（狀態：開），測完刪掉那一筆",
+        "items": ["電子/測試內容/遊戲動畫#1"],
+        **over,
+    }
+
+
 def mk_plan(session, **over):
-    """寫一份計畫（回歸測試下是合格的）並回傳。over 換掉最上層的鍵；給函式時，傳入預設值、用它回傳的值。"""
+    """寫一份計畫（回歸測試下是合格的）並回傳。over 換掉最上層的鍵；給函式時，傳入預設值、用它回傳的值。
+
+    只給 members、沒有第二個會員時，預設的遊戲不列給它；只給 settings 時，它們列出的項目改成會測而且需要改設定；
+    只給 only 時，預設的項目只留那幾項與判定它們的 case。
+    """
     import build_snapshot
 
     snapshot = snap(session)
@@ -478,11 +506,25 @@ def mk_plan(session, **over):
         "schema": 1,
         "snapshot_sha256": build_snapshot.content_hash(snapshot),
         "platform": "PC",
+        "members": MEMBERS,
+        "only": None,
         "providers": [_plan_provider(session, p) for p in providers],
+        "settings": [],
         "entries": [_plan_entry(item, cases if item["type"] in with_cases else []) for item in index.values()],
     }
     for key, value in over.items():
         plan[key] = value(plan[key]) if callable(value) else value
+    if "providers" not in over and all(member["role"] != "second" for member in plan["members"]):
+        for provider in plan["providers"]:
+            provider["games"] = [game for game in provider["games"] if game["role"] != "second_member"]
+    if "entries" not in over:
+        listed = {item_id for each in plan["settings"] for item_id in each["items"]}
+        for entry in plan["entries"]:
+            if entry["id"] in listed:
+                entry.update(needs=[*entry["needs"], "settings"], will_test=True, skip_reason=None)
+        if plan["only"] is not None:
+            only = {item_id for entry in plan["entries"] if entry["id"] in plan["only"] for item_id in (entry["id"], *entry["derive_from"])}
+            plan["entries"] = [entry for entry in plan["entries"] if entry["id"] in only]
     write_json(os.path.join(session, "plan.json"), plan)
     return plan
 
@@ -542,10 +584,11 @@ def _main_entrance(provider):
 def row(session, suffix, **over):
     """一筆合格的結果列（還沒寫入）；除了證據檔，內容不隨時間或次數改變。"""
     entry, provider = _plan_item(session, suffix)
+    looked = {"looked_at": "畫面", "seen": "正常"}  # 通過、未通過的每一種檢查都要寫
     observed = {
         "precheck": {"answer": "是"},
-        "text_match": {"a": {"where": "前台", "text": "同一個名稱"}, "b": {"where": "後台", "text": "同一個名稱"}},
-    }.get(entry["kind"], {"looked_at": "畫面", "seen": "正常"})
+        "text_match": {**looked, "a": {"where": "前台", "text": "同一個名稱"}, "b": {"where": "後台", "text": "同一個名稱"}},
+    }.get(entry["kind"], looked)
     result = {
         "item_id": entry["id"],
         "provider": provider["name"],
@@ -572,6 +615,15 @@ def add_row(tc, session, suffix, **over):
     path = os.path.join(temp_dir(tc), "row.json")
     write_json(path, row(session, suffix, **over))
     return call("checks_append.py", "row", "--session", session, "--file", path)
+
+
+def add_old_row(tc, session, suffix, **over):
+    """寫入一筆該寫的沒有寫齊的結果列（例如 evidence=[]），像舊版程式寫的那樣，回傳執行結果。
+
+    現在這種列寫入時就會擋下；舊的紀錄裡還有，重算時要標成不算數。其他的檢查（對象、截圖、計畫的確認）照樣會擋。
+    """
+    with mock.patch("checks_append.refuse_incomplete"):
+        return add_row(tc, session, suffix, **over)
 
 
 def _targets(entry, provider, substitutes):

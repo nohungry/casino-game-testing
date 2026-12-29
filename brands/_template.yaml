@@ -32,7 +32,7 @@ balance:
   text_pattern:         # regex，capture group 1 = 金額
   retry_reads:
 
-bet:                    # 只當提示；注額以現場最低注為準
+bet:                    # 只當提示；注額以現場畫面為準
   default:
   unit:
   step:

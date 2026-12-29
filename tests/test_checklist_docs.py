@@ -1,30 +1,115 @@
 # -*- coding: utf-8 -*-
-"""流程文件、規則文件與公開 repo 的檢查。
+"""欄位文件、設定檔範本與公開 repo 的檢查。
 
+流程文件（SKILL 與它的說明、代理檔）寫的指令、代碼、範例跟程式一不一致，在 test_checklist_flow.py，這裡不重複。
+這裡看的是：
+  - 欄位文件（docs/checklist-run.md）與程式實際寫出的檔案、欄位，兩個方向都一致（EveryField）；
+  - 欄位文件與 SKILL 對「哪些檔案由 AI 寫」說的相同、.env.example、哪些程式沒有命令列（Docs）；
+  - 進版前的掃描、Python 版本、公開的 repo 不能有真的資料。
 資料全部是編造的；要驗證的那一次用命令列執行，準備樣本的在同一個行程裡執行，純函式直接呼叫。
 """
 
+import ast
 import os, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from checklist_samples import *  # noqa: E402,F403
 
+DOCUMENT = os.path.join(ROOT, "docs", "checklist-run.md")
+WORD = re.compile(r"[a-z][a-z0-9_]*")
+# 欄位文件裡的 JSON 範例：（哪一種檔案, 只有它有的鍵）。每一種剛好一個，樣本照抄去寫（WholeSession）
+EXAMPLES = (("row.json", "item_id"), ("setting.json", "cells"), ("finding.json", "place"), ("bug.json", "key"), ("records.json", "rows"))
+# 改成每一項由 AI 判定時（2026-12-29）拿掉的檔案與欄位：文件不能再寫，而且下面的檢查要真的看得到它們（EveryField.test_what_was_removed_would_be_found）
+REMOVED_FILES = ("bets.jsonl", "movements.jsonl", "bills.jsonl", "captures/", "active-sessions.json", "navigation-blocked.jsonl")
+REMOVED_WORDS = ("from_logs", "also_look", "params", "waiting", "ai_verdict_differs", "no_reference", "open_bets", "stakes_left", "anomalies", "unknown_bills",
+                 "bills_not_read", "settings_changed", "movements", "bills", "captures")
+
+
+def code_in(document):
+    """文件裡寫成程式碼的文字：反引號裡的，與範例區塊裡的。"""
+    blocks = re.findall(r"```.*?```", document, re.DOTALL)
+    return blocks + re.findall(r"`([^`\n]+)`", re.sub(r"```.*?```", "", document, flags=re.DOTALL))
+
+
+def examples_in(document):
+    """欄位文件裡的 JSON 範例 {哪一種檔案: 內容}。每一種剛好一個；多了、少了、認不出來的都不行。"""
+    found = {}
+    for block in re.findall(r"```json\n(.*?)```", document, re.DOTALL):
+        example = json.loads(block)
+        names = [name for name, key in EXAMPLES if isinstance(example, dict) and key in example]
+        if len(names) != 1 or names[0] in found:
+            raise AssertionError(f"docs/checklist-run.md 的這個範例認不出是哪一種檔案，或同一種有兩個：{block[:80]}")
+        found[names[0]] = example
+    missing = [name for name, _ in EXAMPLES if name not in found]
+    if missing:
+        raise AssertionError(f"docs/checklist-run.md 少了這幾種檔案的範例：{'、'.join(missing)}")
+    return found
+
+
+def file_tables(document):
+    """欄位文件第 1 節的三張表：測試階段資料夾、共用資料夾、資料夾外面。每一張是 [(檔名, 那一列的文字)]。"""
+    section = document.split("\n## 1. ")[1].split("\n## ")[0]
+    tables = [block.splitlines()[2:] for block in re.split(r"\n\n+", section) if block.startswith("|")]
+    return [[(name, line) for line in table for name in re.findall(r"`([^`]+)`", line.split("|")[1])] for table in tables]
+
+
+def is_file(pattern, path):
+    """文件寫的檔名是不是這個檔案。<…> 是每次不同的部分；以 / 結尾的是資料夾，裡面的檔案都算。"""
+    parts = re.split(r"(<[^<>]+>)", pattern)
+    expression = "".join("[^/]+" if part.startswith("<") else re.escape(part) for part in parts)
+    return re.fullmatch(expression + (".+" if pattern.endswith("/") else ""), path) is not None
+
+
+def not_matched(table, paths):
+    """（表裡沒有的檔案, 表裡有、卻沒有這種檔案的）。table 是 file_tables() 的一張，paths 是實際有的檔案。"""
+    names = [name for name, _ in table]
+    return (sorted(path for path in paths if not any(is_file(name, path) for name in names)),
+            [name for name in names if not any(is_file(name, path) for path in paths)])
+
+
+def words_the_programs_use():
+    """程式裡寫成字串的字、具名參數的名稱，與瀏覽器腳本裡的字：寫進檔案的欄位與代碼都在裡面。變數名稱不算，所以拿掉的欄位不會因為還有同名的變數而漏掉。"""
+    found = set()
+    for name in sorted(name for name in os.listdir(CK) if name.endswith((".py", ".js"))):
+        text = read_text(os.path.join(CK, name))
+        if name.endswith(".js"):
+            found |= set(WORD.findall(text))
+            continue
+        for node in ast.walk(ast.parse(text)):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and WORD.fullmatch(node.value):
+                found.add(node.value)
+            elif isinstance(node, ast.keyword) and node.arg:
+                found.add(node.arg)
+    return found
+
+
+def unknown_words(document, known):
+    """文件裡用反引號單獨寫的代碼與欄位名稱（例如 `seq`），程式沒有在用的。"""
+    return sorted(set(re.findall(r"`([a-z][a-z0-9_]*)`", document)) - known)
+
 
 class Docs(unittest.TestCase):
     SKILL = (".claude", "skills", "test-checklist", "SKILL.md")
+    # scripts/checklist 裡沒有命令列、只給別的程式 import 的。新的程式不是有命令列（流程文件就要寫到，test_checklist_flow 會查），就是要加進這裡
+    NOT_COMMANDS = {"bug_records.py", "bug_rules.py", "codes.py", "common.py", "form_report.py", "kinds.py", "money.py", "shapes.py", "sheet_layout.py",
+                    "sheet_parse.py", "sites_report.py", "states.py", "targets.py"}
 
     def read(self, *p):
         return read_text(os.path.join(ROOT, *p))
 
-    def test_skill_names_every_program_and_every_named_program_exists(self):
-        skill = self.read(*self.SKILL)
-        have = {f for f in os.listdir(CK) if f.endswith((".py", ".js"))}
-        named = set(re.findall(r"scripts/checklist/([a-z_]+\.(?:py|js))", skill))
-        self.assertEqual(have - named, {"common.py", "kinds.py", "sheet_parse.py", "shapes.py", "states.py", "targets.py"})  # 不是命令列程式
-        self.assertEqual(named - have, set())
+    def test_programs_without_a_command_line_are_the_listed_ones(self):
+        """沒有命令列的程式剛好是名單上的，而且每一支都還有別的程式在用：搬走不用的程式以後，不能留下沒有人用的。"""
+        programs = {name: read_text(os.path.join(CK, name)) for name in os.listdir(CK) if name.endswith(".py")}
+        started = {name for name, text in programs.items() if 'if __name__ == "__main__":' in text}
+        self.assertEqual(set(programs) - started, self.NOT_COMMANDS)
+        self.assertEqual({name for name, text in programs.items() if re.search(r"(?m)^def main\(", text)}, started)  # 有 main 卻不能執行的，是寫到一半
+        for name in sorted(self.NOT_COMMANDS):
+            users = [other for other, text in programs.items() if other != name and re.search(rf"(?m)^\s*(?:import|from) {name[:-3]}\b", text)]
+            with self.subTest(name):
+                self.assertTrue(users, f"{name} 沒有任何程式在用")
 
     def test_every_command_line_in_the_skill_is_accepted(self):
-        """SKILL 裡寫的每一個指令，程式都認得它的動作與每一個參數。"""
+        """SKILL 裡寫的每一個指令，程式都認得它的動作與每一個參數。用命令列真的執行；全部流程文件的在 test_checklist_flow（同一個行程裡）。"""
         commands = re.findall(r"python3 scripts/checklist/(\w+\.py)((?:[^`\n<]|<[^>\n]*>)*)", self.read(*self.SKILL))
         self.assertGreater(len(commands), 20)
         for script, rest in commands:
@@ -34,46 +119,31 @@ class Docs(unittest.TestCase):
                 self.assertEqual([option for option in re.findall(r"--[a-z][a-z0-9-]*", rest) if option not in help_text], [])
                 self.assertIn(f"{script} {action[1]}" if action else script, help_text)
 
-    def test_values_and_the_testers_words_are_safe_from_the_shell(self):
-        """雙引號裡的 $ 與反引號會被 shell 換掉：值都用單引號，測試人員的原話用加引號的 here-document 送。"""
-        skill = self.read(*self.SKILL)
-        lines = [line.strip() for line in skill.splitlines() if "python3 scripts/checklist/" in line]
-        commands = [command for line in lines for command in re.findall(r"python3 scripts/checklist/[^`]*", line)]
-        self.assertEqual([command for command in commands if '"' in command], [])
-        bare = {value for command in commands for value in re.findall(r"<[^<>\n]+>", re.sub(r"'[^']*'", "", command))}
-        self.assertEqual(bare, {"<i>", "<那一段的 sha256>", "<全部內容的 sha256>", "<readerSha256>", "<count>", "<gid>", "<結果>", "<輸出的 package>",
-                                "<checks.jsonl|plan-changes.jsonl|audit.jsonl>", "<行號>"})  # 數字、雜湊、固定的字
-        needs_words = re.compile(r"plan_approve\.py approve|checks_append\.py (ruling|skip|unskip|void-line)")
-        found = [line for line in lines if needs_words.search(line)]
-        self.assertEqual({needs_words.search(line)[0].split()[1] for line in found}, {"approve", "ruling", "skip", "unskip", "void-line"})
-        self.assertEqual([line for line in found if not line.endswith("<<'QUOTE'")], [])
-        self.assertEqual(len(re.findall(r"(?m)^ *QUOTE$", skill)), len(found))
-
-    def test_examples_in_the_skill_are_accepted(self):
-        import checks_append
-        import plan_validate
-        from shapes import has_shape
-
-        lobby, row_example = (json.loads(block) for block in re.findall(r"```json\n(.*?)```", self.read(*self.SKILL), re.DOTALL))
-        self.assertEqual((set(lobby), plan_validate.is_games(lobby["games"])), ({"provider", "games", "captured_at"}, True))
-        self.assertEqual((set(row_example), has_shape(row_example, checks_append.ROW_SHAPE)), (set(checks_append.ROW_SHAPE), True))
-
     def test_characters_replaced_in_file_names_are_the_ones_the_programs_replace(self):
         import common
 
         shown = re.search(r"遊戲商名稱裡有 `([^`]+)` 時，檔名裡的那個字一律換成 `_`", self.read(*self.SKILL))[1].split(" ")
         self.assertEqual(sorted(shown), sorted(chr(code) for code in range(32, 127) if chr(code) != "_" and common.safe_name(chr(code)) == "_"))
 
-    def test_files_the_ai_writes_are_said_in_both_documents(self):
-        skill = next(line for line in self.read(*self.SKILL).splitlines() if "由 AI 寫" in line)
-        table = [line for line in self.read("docs", "checklist-run.md").splitlines() if line.startswith("|") and "由 AI 寫" in line]
-        names = ("plan.json", "row.json", "readings.json", "evidence/")
-        self.assertEqual([name for name in names if name not in skill or not any(name in line for line in table)], [])
-        self.assertEqual(len(table), len(names) + 1)  # evidence/ 有兩列：截圖、大廳遊戲清單
+    def test_files_the_ai_writes_are_the_same_in_both_documents(self):
+        """哪些檔案由 AI 寫，SKILL 的守則與欄位文件的表說的要剛好相同：少列一個，AI 就不知道那個檔要自己寫；多列一個，會去改程式寫的檔。
 
-    def test_skill_says_what_it_does_not_do_yet(self):
-        for word in ("不下注", "不改後台", "不寫入表單", "{遊戲商}", "--env", "--list"):
-            self.assertIn(word, self.read(*self.SKILL))
+        SKILL 寫的是檔名（readings.json）或資料夾（evidence/），欄位文件寫的是資料夾裡的位置（audit/package-<編號>/readings.json）。
+        """
+        rule = next(line for line in self.read(*self.SKILL).splitlines() if "由 AI 寫的檔案只有" in line)
+        said = re.findall(r"`([a-z]+(?:\.json|\.md|/))`", rule)
+        listed = [name for name, line in file_tables(read_text(DOCUMENT))[0] if "由 AI 寫" in line]
+        same = lambda name, path: path.startswith(name) if name.endswith("/") else path.split("/")[-1] == name
+        self.assertGreater(len(said), 5)
+        self.assertEqual(([name for name in said if not any(same(name, path) for path in listed)],
+                          [path for path in listed if not any(same(name, path) for name in said)]), ([], []))
+
+    def test_the_flow_documents_still_say_how_to_start_and_find_a_test(self):
+        """舊版對 SKILL 的檢查裡，別的測試沒有在看的三件事：怎麼開始一次測試、中斷以後怎麼找出是哪一次、計畫的文字用 {遊戲商}（現在寫在 plan.md）。"""
+        skill = self.read(*self.SKILL)
+        self.assertRegex(skill, r"session_init\.py --env ")
+        self.assertRegex(skill, r"status\.py --list")
+        self.assertIn("{遊戲商}", self.read(".claude", "skills", "test-checklist", "plan.md"))
 
     def test_authorisation_is_defined_only_in_claude_md_and_pointed_to(self):
         title = "按清單測試的額外授權"
@@ -86,11 +156,6 @@ class Docs(unittest.TestCase):
                 line = next(l for l in claude.splitlines() if l.startswith(start))
                 self.assertIn(title, line)
 
-    def test_claude_md_says_what_is_not_open_yet(self):
-        sec = self.read("CLAUDE.md").split("## 按清單測試的額外授權")[1].split("\n## ")[0]
-        for word in ("唯讀", "只讀", "host_check.py", "evidence/", "尚未開放", "/test-game-brand"):
-            self.assertIn(word, sec)
-
     def test_env_example_has_every_key_and_no_real_value(self):
         import config
 
@@ -100,50 +165,221 @@ class Docs(unittest.TestCase):
             self.assertIn(l.split("=", 1)[1], ("", "電子,小遊戲"))
 
 
+class WholeSession:
+    """一次測試從頭走到尾：兩站，每一種檔案、每一種紀錄都寫過。
+
+    結果列由 AI 寫（有下注明細、有更正）；改一筆後台設定再改回；記一個清單沒有的問題、登記一個 Bug；補表單的欄位、填結果與投注紀錄。
+    AI 寫的檔案照流程放在資料夾裡，內容用欄位文件的範例（examples），那幾次用命令列執行：範例寫錯，這裡就做不下去。
+    表單是假的：sheets 是每個分頁現在的儲存格，讀一次存一個擷取檔。
+
+    沒有走到的（這幾種的欄位沒有實際寫出來核對，只靠 test_every_code_in_the_document_is_one_the_programs_use 對字）：
+    補分頁與欄位的步驟（表單什麼分頁都有，fill/layout.json 的 steps、columns、accepted 是空的）、Bug 的 same_as 與 not_a_bug 兩種寫法、
+    測試人員決定不改回的設定（--left）、不再適用的裁決、不影響結果的其他遊戲與入口、Bug 複驗的資料夾。
+    """
+
+    GAMES = ("遊戲一", "遊戲二", "遊戲三", "遊戲四", "遊戲五", "遊戲六", "遊戲七", "遊戲八")
+    BOOK = [{"name": "電子", "gid": "11"}, {"name": "測試案例-甲", "gid": "12"}, {"name": "投注紀錄", "gid": "13"}, {"name": "Buglist", "gid": "14"}]
+    FOLDER = "https://drive.google.com/drive/folders/FOLDER0001"
+    OTHER_ENV = GOOD_ENV.replace("示範站", "乙站").replace("dev-demo", "dev-other")
+    LAUNCH, NAME, QUESTION = "電子/測試內容/遊戲入口圖#1", "電子/測試內容/廠商名稱#1", "電子/事前確認/是否有大廳#1"
+    BUG_HEADS = ["編號", "日期", "站點", "類型", "遊戲商", "問題說明", "圖片/影片", "處理狀態", "測試站複現", "trello卡片連結", "備註"]
+    RECORD_HEADS = ["測試時間", "測試帳號", "遊戲商", "遊戲名稱", "總投注額", "總輸贏", "進入時資產", "離開時資產", "資產正確性", "", ""]
+
+    def __init__(self, tc, examples):
+        self.tc, self.examples, self.reads = tc, examples, itertools.count(1)
+        self.first, self.home = std_session(tc, book=self.BOOK, games=self.GAMES, images=self.FOLDER)
+        self.root, self.raw = os.path.dirname(self.first), os.path.join(self.first, "lists", "raw")
+        self.plan_both_sites()
+        self.write_results()
+        self.change_a_setting()
+        self.review()
+        self.sheets = {
+            "11": [list(row) for row in load(self.raw, "checklist-電子.json")["rows"]],
+            "12": [list(row) for row in load(self.raw, "cases-甲.json")["rows"]],
+            "13": [self.RECORD_HEADS, *([""] * 8 + ["派彩正確", "0", "0"] for _ in range(3))],  # 後面三欄是表單的公式
+            "14": [self.BUG_HEADS, ["1", "2026/12/20", "示範站", "遊戲", "甲", "甲 遊戲九 說明頁打開是空白的", "", "已修復", "可複現", "", ""], *([""] * 11 for _ in range(4))],
+        }
+        self.sheets["11"][1][2:] = ["", ""]  # 全檢表的測試時間還沒有寫
+        for row in self.sheets["11"][-5:]:
+            row[2] = "0"  # 統計是公式
+        self.register_a_bug()
+        self.fill_the_form()
+        self.finish()
+
+    # ---- 小工具 ----
+
+    def ok(self, script, *args, real=False, **kw):
+        """執行一支程式，要成功；回傳最後一行。real 是用命令列執行。"""
+        r = run(script, *args, env={"CHECKLIST_HOME": self.home}, **kw) if real else call(script, *args, home=self.home, **kw)
+        self.tc.assertEqual(r.returncode, 0, f"{script} {' '.join(args)}\n{r.stdout}{r.stderr}")
+        return last_json(r)
+
+    def put(self, name, content, folder=None):
+        """AI 寫的一個檔案，放在資料夾裡；回傳路徑。"""
+        path = os.path.join(folder or self.first, name)
+        (write_json if name.endswith(".json") else write_text)(path, content)
+        return path
+
+    def shots(self, names):
+        """範例裡寫的截圖：做出那幾個檔案。"""
+        for name in names:
+            write_bytes(os.path.join(self.first, *name.split("/")), b"\xff\xd8\xff" + name.encode("utf-8"))  # JPEG 檔固定的開頭
+        return names
+
+    def row(self, suffix, game=None, **over):
+        """寫一筆結果列（樣本的內容），回傳編號。"""
+        r = add_row(self.tc, self.first, suffix, target={"game": game, "entrance": None}, **over)
+        self.tc.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return last_json(r)["seq"]
+
+    def hosts(self, folder):
+        site = load(folder, "config.json")["site"]
+        return ("--front-host", site["front_host"], "--admin-host", site["admin_host"])
+
+    def read(self, gid):
+        """讀一次分頁，回傳擷取檔的名稱。"""
+        name = f"read-{next(self.reads)}"
+        put_capture(self.tc, self.raw, name, self.sheets[gid], gid=gid)
+        return name
+
+    def paste(self, n):
+        """照第 n 批寫進表單（公式格與圖片格變成應該顯示的），重新讀取，核對。"""
+        batch = load(self.first, "fill", f"batch-{n}.json")
+        rows = self.sheets[batch["gid"]]
+        for cell in batch["cells"] + [cell for cell in batch["recomputed"] if cell["value"] is not None]:
+            rows += [[] for _ in range(cell["row"] - len(rows))]
+            rows[cell["row"] - 1] += [""] * (cell["col"] - len(rows[cell["row"] - 1]))
+            rows[cell["row"] - 1][cell["col"] - 1] = cell["value"]
+        self.ok("sheet_batch.py", "check", "--session", self.first, "--batch", str(n), "--after", self.read(batch["gid"]))
+
+    # ---- 照流程的順序 ----
+
+    def plan_both_sites(self):
+        """加第二站、複製清單、兩站的計畫、確認（第二站只印跟第一站不同的），記下測法。"""
+        self.other = self.ok("session_init.py", "--add-to", self.first, "--env", write_env(self.tc, self.OTHER_ENV))["sessions"][1]["session"]
+        self.ok("runs.py", "copy-lists", "--from", self.first)
+        plan = mk_plan(self.first, settings=[setting()])
+        rewrite(self.first, lambda plan: edit("case/3", will_test=True, skip_reason=None)(plan["entries"]), "plan.json")
+        shutil.copy(os.path.join(self.first, "evidence", "games-甲.json"), os.path.join(self.other, "evidence"))
+        part = {"providers": [{key: value for key, value in provider.items() if key != "type"} for provider in plan["providers"]],
+                "members": plan["members"], "settings": plan["settings"], "entries": []}
+        self.ok("runs.py", "copy-plan", "--from", self.first, "--to", self.other, "--file", self.put("part.json", part, self.other))
+        approve(self.tc, self.first, self.home)
+        approve(self.tc, self.first, self.home, replace=True)
+        self.ok("plan_render.py", "--session", self.other, "--same-as", self.first)
+        self.ok("plan_approve.py", "approve", "--session", self.other, *self.hosts(self.other), stdin="可以")
+        self.ok("plan_cache.py", "store", "--session", self.first)
+        self.put("notes.md", "## 每一注\n\n- 15:02 member01 遊戲一 投注 1.00，贏分 0.50\n")
+        os.makedirs(os.path.join(self.root, "site-notes"))
+        write_text(os.path.join(self.root, "site-notes", "示範站.md"), "投注報表在「報表」選單。\n")
+
+    def write_results(self):
+        """遊戲二打不開、換替補；範例的那一筆（有下注明細）；一筆寫錯了再更正；遊戲三的下注未通過兩次；一項沒有這個功能；一項指定不測；一行讀不出來、作廢。"""
+        for _ in range(3):
+            self.row(self.LAUNCH, "遊戲二", verdict="fail")
+        self.ok("checks_append.py", "substitute", "--session", self.first, "--provider", "甲", "--from", "遊戲二", "--to", "遊戲六")
+        example = self.examples["row.json"]
+        self.shots(example["evidence"])
+        self.ok("checks_append.py", "row", "--session", self.first, "--file", self.put("row.json", example), real=True)
+        fill_all(self.tc, self.first, skip=("case/3", "廠商名稱#1"))
+        for game in ("遊戲六", "遊戲五", "遊戲八"):
+            self.row("case/3", game)
+        wrong = self.row("case/3", "遊戲四", observed={"looked_at": "遊戲四，最低投注額下一注", "seen": "下注前 999.50，投注 1.00，贏分 5.00，結算後 999.00"})
+        self.row("case/3", "遊戲四", corrects=[wrong], note="更正：贏分是 0.50，原本抄成 5.00")
+        for _ in range(2):
+            self.row("case/3", "遊戲三", verdict="fail", observed={"looked_at": "遊戲三，最低投注額下一注", "seen": "下注前 999.50，投注 1.00，贏分 0，結算後 997.50；應該是 998.50"})
+        self.row(self.NAME, verdict="no_feature", observed={"searched": [{"place": "遊戲選單", "evidence": 0}]})
+        write = lambda action, *args, **kw: self.ok("checks_append.py", action, "--session", self.first, "--provider", "甲", *args, **kw)
+        write("ruling", "--item", self.NAME, "--verdict", "no_feature", "--remember", stdin="沒有")
+        for action in ("skip", "unskip", "skip"):
+            write(action, "--item", self.QUESTION, stdin="照說的")
+        checks = os.path.join(self.first, "checks.jsonl")
+        append_text(checks, '{"type": "ro\n')
+        self.ok("checks_append.py", "void-line", "--session", self.first, "--line", str(len(read_text(checks).splitlines())), stdin="作廢")
+
+    def change_a_setting(self):
+        """改以前記下（範例的那一筆），改回以後結案。"""
+        example = self.examples["setting.json"]
+        self.shots(example["shots"])
+        opened = self.ok("settings.py", "open", "--session", self.first, *self.hosts(self.first), "--file", self.put("setting.json", example), real=True)
+        self.ok("settings.py", "close", "--session", self.first, "--id", opened["id"], "--shot", *self.shots(["evidence/s1-after.jpg"]))
+
+    def review(self):
+        self.ok("checks_validate.py", "--session", self.first)
+        review_all(self.tc, self.first)
+
+    def register_a_bug(self):
+        """清單沒有的問題記下來，測試人員說不登記；確定的那一個寫說明、做成一批、寫進 Buglist、核對。"""
+        finding, bug = self.examples["finding.json"], self.examples["bug.json"]
+        self.shots([*finding["shots"], *bug["shots"]])
+        found = self.ok("bugs.py", "finding", "--session", self.first, "--file", self.put("finding.json", finding), real=True)
+        before = self.read("14")
+        self.ok("bugs.py", "write", "--session", self.first, "--before", before, "--file", self.put("bug.json", bug), real=True)
+        self.ok("bugs.py", "ask", "--session", self.first, "--provider", "甲")
+        self.ok("bugs.py", "decide", "--session", self.first, "--key", found["key"], "--register", "no", stdin="公告不是這間遊戲商的")
+        batch = self.ok("bugs.py", "rows", "--session", self.first, "--before", before)["batch"]
+        self.paste(batch)
+        self.ok("bugs.py", "done", "--session", self.first, "--batch", str(batch))
+
+    def fill_the_form(self):
+        """補全檢表的表頭、核對，填結果，填投注紀錄（範例的那一份）。"""
+        for gid in ("11", "12", "13"):
+            self.read(gid)
+        for _ in range(4):
+            out = self.ok("fill.py", "layout", "--session", self.first)
+            self.tc.assertEqual((out["steps"], out["to_read"]), ([], []), out)  # 表單什麼分頁都有：只差表頭的格子
+            for n in out["batches"]:
+                self.paste(n)
+            if out["done"]:
+                break
+        self.ok("fill.py", "layout-check", "--session", self.first)
+        self.read("11"), self.read("12")
+        for n in self.ok("fill.py", "results", "--session", self.first, "--provider", "甲")["batches"]:
+            self.paste(n)
+        self.read("13")
+        made = self.ok("fill.py", "records", "--session", self.first, "--file", self.put("records.json", self.examples["records.json"]), real=True)
+        self.tc.assertEqual(len(made["batches"]), 1, made)
+        self.records_batch = made["batches"][0]
+        self.paste(self.records_batch)
+
+    def finish(self):
+        """最後留一行讀不出來的，再產生每一站的報告與全部站點的報告。"""
+        append_text(os.path.join(self.first, "plan-changes.jsonl"), "{\n")
+        call("checks_validate.py", "--session", self.first)  # 有讀不出來的行時是 1
+        self.ok("summary.py", "--session", self.first)
+        self.report = self.ok("runs.py", "report", "--session", self.first)["file"]
+
+
 class EveryField(unittest.TestCase):
-    """程式寫出的每一個檔案、每一個欄位，欄位文件裡都要有。"""
+    """欄位文件與程式實際寫出的檔案、欄位，兩個方向都要一致。
+
+    程式寫了、文件沒有的，是文件漏寫；文件寫了、程式已經沒有的，是文件沒有跟著拿掉。兩種都會讓人照著錯的寫。
+    """
 
     FIELD = re.compile(r"[a-z][a-z0-9_]*")  # 遊戲商、遊戲、識別碼、清單名稱也會當鍵，不是欄位
     HASH = re.compile(r"[0-9a-f]{12}|[0-9a-f]{64}")
-    LAUNCH, PRECHECK = "電子/測試內容/遊戲入口圖#1", "電子/事前確認/"
+    SAME_AS_THE_FIRST = re.compile(r"\.(png|jpg)$|(package|key|batch|before)-[2-9]|/read-[0-9]+\.json$")  # 截圖、第二包（批）起、重新讀取的分頁
+    LISTS = ["lists/raw/cases-甲.json", "lists/raw/checklist-電子.json", "lists/raw/index-book.json", "lists/raw/index-template.json",
+             "lists/raw/template-checklist-電子.json", "lists/tabs.json", "lists/test-list.json"]
+    FIRST_SITE = [
+        ".lock", "audit.jsonl", "audit/.key-1.json", "audit/package-1/package.json", "audit/package-1/readings.json", "bug.json", "bugs-甲.json", "bugs.jsonl",
+        "checks-validated.json", "checks.jsonl", "config.json", "evidence/games-甲.json", "fill/batch-1.json", "fill/before-1.json",
+        "fill/layout-before-checklist-電子.json", "fill/layout.json", "fill/log.jsonl", "finding.json", "findings.jsonl", *LISTS, "notes.md",
+        "plan-approval-history.jsonl", "plan-approval.json", "plan-approved.json", "plan-changes.jsonl", "plan-screen.json", "plan.json", "records.json", "row.json",
+        "session.json", "setting.json", "settings-journal.jsonl", "status.json", "summary-甲.md", "supplements.tsv"]
+    OTHER_SITE = [".lock", "config.json", "evidence/games-甲.json", *LISTS, "part.json", "plan-approval.json", "plan-approved.json", "plan-screen.json", "plan.json",
+                  "session.json", "supplements.tsv"]
+    SHARED = [".lock", "decisions.json", "declined-bugs.json", "lists-seen.json", "plan-cache.json", "settings-journal.jsonl"]
 
-    def ok(self, *args, **kw):
-        r = call(*args, **kw)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-
-    def add(self, session, *args, **over):
-        self.assertEqual(add_row(self, session, *args, **over).returncode, 0)
-
-    def whole_session(self):
-        """一次測試從頭走到尾，每一種檔案、每一種紀錄都寫過。"""
-        session, home = std_session(self, book=[{"name": "電子", "gid": "11"}, {"name": "Buglist", "gid": "14"}])
-        mk_plan(session)
-        approve(self, session, home)
-        approve(self, session, home, replace=True)
-        self.ok("plan_cache.py", "store", "--session", session, home=home)
-
-        def write(action, *args, **kw):
-            self.ok("checks_append.py", action, "--session", session, "--provider", "甲", *args, home=home, **kw)
-
-        for _ in range(3):
-            self.add(session, self.LAUNCH, verdict="fail")
-        write("substitute", "--from", "G1", "--to", "G6")
-        for action in ("skip", "unskip"):
-            write(action, "--item", "電子/測試內容/遊戲動畫#1", stdin="照說的")
-        fill_all(self, session, skip=("廠商名稱#1",))
-        searched = {"searched": [{"place": "遊戲選單", "evidence": 0}]}
-        self.add(session, "廠商名稱#1", verdict="no_feature", observed=searched)
-        write("ruling", "--item", "電子/測試內容/廠商名稱#1", "--verdict", "no_feature", "--remember", stdin="沒有")
-        write("skip", "--item", "電子/測試內容/遊戲動畫#1", stdin="照說的")
-        checks = os.path.join(session, "checks.jsonl")
-        append_text(checks, '{"type": "ro\n')  # 讀不出來的行：一行作廢，另一行留著
-        last = str(len(read_text(checks).splitlines()))
-        self.ok("checks_append.py", "void-line", "--session", session, "--line", last, stdin="作廢")
-        append_text(os.path.join(session, "plan-changes.jsonl"), "{\n")
-        call("checks_validate.py", "--session", session)  # 有讀不出來的行時是 1
-        review_all(self, session)
-        self.ok("summary.py", "--session", session, home=home)
-        return session, home
+    @classmethod
+    def setUpClass(cls):
+        owner = unittest.TestCase()
+        cls.addClassCleanup(owner.doCleanups)
+        cls.document = read_text(DOCUMENT)
+        cls.made = WholeSession(owner, examples_in(cls.document))
+        cls.first, cls.other, cls.shared = (cls.files_in(folder) for folder in (cls.made.first, cls.made.other, cls.made.home))
+        sites = [os.path.basename(folder) + "/" for folder in (cls.made.first, cls.made.other)]
+        cls.beside = [name for name in cls.files_in(cls.made.root) if not name.startswith(tuple(sites))]
 
     @classmethod
     def fields(cls, value):
@@ -164,25 +400,116 @@ class EveryField(unittest.TestCase):
         lines = read_text(os.path.join(folder, name)).splitlines() if name.endswith(".jsonl") else []
         return [json.loads(line) for line in lines if line.endswith("}")]
 
-    def test_every_written_file_and_field_is_in_the_document(self):
-        document = read_text(os.path.join(ROOT, "docs", "checklist-run.md"))
-        known = set(re.findall(r"[a-z][a-z0-9_]*", document))
-        session, home = self.whole_session()
-        written = [name for name in self.files_in(session) if not re.search(r"\.png$|(package|key)-[2-9]", name)]  # 第二包起跟第一包一樣
-        self.assertEqual(written, [
-            ".lock", "audit.jsonl", "audit/.key-1.json", "audit/package-1/package.json", "audit/package-1/readings.json", "checks-validated.json",
-            "checks.jsonl", "config.json", "evidence/games-甲.json", "lists/raw/cases-甲.json", "lists/raw/checklist-電子.json",
-            "lists/raw/index-book.json", "lists/raw/index-template.json", "lists/raw/template-checklist-電子.json", "lists/tabs.json",
-            "lists/test-list.json", "plan-approval-history.jsonl", "plan-approval.json", "plan-changes.jsonl", "plan-screen.json", "plan.json",
-            "session.json", "status.json", "summary-甲.md", "supplements.tsv"])
-        self.assertEqual(self.files_in(home), [".lock", "decisions.json", "lists-seen.json", "plan-cache.json"])
-        for folder, names in ((session, written), (home, self.files_in(home))):
+    def listed(self, names):
+        return [name for name in names if not self.SAME_AS_THE_FIRST.search(name)]
+
+    def test_these_are_the_files_that_get_written(self):
+        """程式多寫了一種檔案，這裡會先知道：加進名單，欄位文件的表也要加。"""
+        self.assertEqual(self.listed(self.first), self.FIRST_SITE)
+        self.assertEqual(self.listed(self.other), self.OTHER_SITE)
+        self.assertEqual(self.shared, self.SHARED)
+        self.assertEqual(self.beside, [os.path.basename(self.made.report), "site-notes/示範站.md"])
+        run_id = load(self.made.first, "session.json")["run"]["id"]
+        self.assertEqual(os.path.basename(self.made.report), f"checklist-{run_id}-全部站點.md")
+
+    def test_every_written_field_is_in_the_document(self):
+        known = set(self.FIELD.findall("\n".join(code_in(self.document))))
+        for folder, names in ((self.made.first, self.first), (self.made.other, self.other), (self.made.home, self.shared)):
             for name in names:
                 with self.subTest(name):
                     self.assertEqual(sorted(self.fields(self.content(folder, name)) - known), [])
 
+    def test_the_tables_list_the_files_that_exist_and_no_others(self):
+        """第 1 節的三張表：寫出來的每一個檔案表裡都有；表裡的每一種，樣本也真的寫得出來。"""
+        in_folders, shared, outside = file_tables(self.document)
+        self.assertEqual(not_matched(in_folders, [*self.first, *self.other]), ([], []))
+        self.assertEqual(not_matched(shared, [name for name in self.shared if name != ".lock"]), ([], []))  # .lock 寫在第一張表
+        self.assertEqual(not_matched(outside, ["reports/" + name for name in self.beside]), ([], []))
+
+    def test_every_code_in_the_document_is_one_the_programs_use(self):
+        """文件裡單獨寫的代碼與欄位名稱，程式都還在用；改名或拿掉以後，文件留著舊的會被指出來。"""
+        self.assertEqual(unknown_words(self.document, words_the_programs_use()), [])
+
+    def test_what_was_removed_would_be_found(self):
+        """上面兩個檢查看得到已經拿掉的東西：每一個放回文件裡都會被指出來；文件現在一個都沒有。"""
+        known = words_the_programs_use()
+        for word in REMOVED_WORDS:
+            with self.subTest(word):
+                self.assertEqual(unknown_words(f"| `{word}` | 舊的欄位 |", known), [word])
+                self.assertIsNone(re.search(rf"(?<![a-z_]){word}(?![a-z_])", self.document))
+        for name in REMOVED_FILES:
+            with self.subTest(name):
+                stale = self.document.replace("| `session.json` |", f"| `{name}` | 舊的檔案 |\n| `session.json` |", 1)
+                self.assertEqual(not_matched(file_tables(stale)[0], [*self.first, *self.other]), ([], [name]))
+                self.assertNotIn(name, self.document)
+
+    def test_examples_in_the_document_are_what_the_programs_wrote(self):
+        """文件的每一個範例都照抄去寫過（WholeSession），而且寫進紀錄的就是範例的內容。"""
+        examples, first = self.made.examples, self.made.first
+        row = next(record for record in self.content(first, "checks.jsonl") if record["type"] == "row" and record["observed"] == examples["row.json"]["observed"])
+        self.assertEqual(([file["path"] for file in row["evidence"]], row["verdict"], row["corrects"]), (examples["row.json"]["evidence"], "pass", []))
+        opened = self.content(first, "settings-journal.jsonl")[0]
+        self.assertEqual({key: opened[key] for key in ("setting", "page", "target", "cells", "note", "restore")},
+                         {key: examples["setting.json"][key] for key in ("setting", "page", "target", "cells", "note", "restore")})
+        finding, = self.content(first, "findings.jsonl")
+        self.assertEqual({key: finding[key] for key in examples["finding.json"]}, examples["finding.json"])
+        written = next(record for record in self.content(first, "bugs.jsonl") if record["type"] == "written")
+        self.assertEqual((written["key"], written["text"], written["bug_type"]), tuple(examples["bug.json"][key] for key in ("key", "text", "type")))
+        self.assertEqual(len(written["lines"]), 3)  # 注單號、局號、帳號與日期各一行
+        record, = examples["records.json"]["rows"]
+        cells = load(first, "fill", f"batch-{self.made.records_batch}.json")["cells"]
+        self.assertEqual([cell["value"] for cell in cells], [value for key, value in record.items() if key != "key"])
+
+    def test_the_sample_went_through_every_kind_of_record(self):
+        """樣本真的走到每一種紀錄：少了一種，那一種的欄位就沒有被檢查到。"""
+        first = self.made.first
+        types = lambda name: sorted({record["type"] for record in self.content(first, name)})
+        self.assertEqual(types("checks.jsonl"), ["row", "ruling", "void_line"])
+        self.assertEqual(types("plan-changes.jsonl"), ["skip", "substitute", "unskip"])
+        self.assertEqual(types("settings-journal.jsonl"), ["close", "open"])
+        self.assertEqual(types("bugs.jsonl"), ["batch", "decided", "written"])
+        checked = load(first, "checks-validated.json")
+        self.assertEqual((len(checked["bad_lines"]), len(checked["voided_lines"]), len(checked["rulings"])), (1, 1, 1))
+        self.assertEqual(sorted({problem for row in checked["rows"] for problem in row["problems"]}), ["corrected"])
+        batches = [load(first, "fill", name) for name in os.listdir(os.path.join(first, "fill")) if name.startswith("batch-")]
+        formulas = [cell for batch in batches for cell in batch["recomputed"]]
+        self.assertEqual({(cell["value"] is None, cell.get("remind", False)) for cell in formulas}, {(True, False), (False, True), (False, False)})  # 公式、只提醒、要顯示的內容
+        self.assertEqual(len(self.content(first, "fill/log.jsonl")), len(batches))
+        self.assertEqual(sorted(os.listdir(os.path.join(first, "bug-images"))), ["示範站_02.jpg"])
+        self.assertIn("same_as", load(self.made.other, "plan-screen.json"))
+        self.assertEqual(len(load(first, "session.json")["run"]["sessions"]), 2)
+
+    def codes_listed(self, before):
+        """文件裡 before 這段文字後面第一張表，第一欄列的代碼，照順序。"""
+        table = next(block for block in map(str.strip, self.document.split(before)[1].split("\n\n")) if block.startswith("|"))
+        return [code for line in table.splitlines()[2:] for code in re.findall(r"`([a-z_]+)`", line.split("|")[1])]
+
+    def test_tables_of_codes_list_what_the_programs_have(self):
+        """狀態、原因、確認紀錄不符的代碼、Bug 的狀態：文件的表剛好是程式裡的這些。種類與結果列的代碼在 test_checklist_kinds 核對。"""
+        import bug_records, plan_approve, states
+
+        self.assertEqual(self.codes_listed("\n## 11. 狀態\n"), list(states.STATES))
+        self.assertEqual(self.codes_listed("\n### 原因\n"), list(states.REASON_LABELS))
+        self.assertEqual(sorted(self.codes_listed("說出代碼：")), sorted(plan_approve.LABELS))
+        self.assertEqual(self.codes_listed("每一個問題現在的 `state`："), list(bug_records.STATES))
+        not_a_bug = next(line for line in self.document.splitlines() if line.startswith("| `not_a_bug` | 不算 Bug："))
+        self.assertEqual(re.findall(r"`([a-z_]+)`", not_a_bug.split("|")[2]), list(bug_records.NOT_A_BUG))
+        self.assertEqual(self.codes_listed("\n## 12. 完成度（status.json）\n"), ["complete", "complete_with_exclusions", "incomplete"])
+
     def test_an_unknown_field_is_found_at_any_depth(self):
         self.assertEqual(self.fields({"items": [{"a1": {"遊戲商": {"deep": 1}}}], "f" * 64: {"inner": None}}), {"items", "a1", "deep", "inner"})
+
+    def test_how_the_file_tables_are_read(self):
+        """上面幾個檢查靠這幾個函式：先確定讀得對，而且不對的真的看得出來。"""
+        tables = file_tables("# 標題\n\n## 1. 資料夾\n\n說明\n\n| 檔案 | 內容 |\n|---|---|\n| `a.json` | 甲。由 AI 寫 |\n| `b/<編號>/` | 乙 |\n\n| 檔案 | 內容 |\n|---|---|\n| `c.md` | 丙 |\n\n## 2. 欄位\n\n| `d` | 丁 |\n")
+        self.assertEqual(tables, [[("a.json", "| `a.json` | 甲。由 AI 寫 |"), ("b/<編號>/", "| `b/<編號>/` | 乙 |")], [("c.md", "| `c.md` | 丙 |")]])
+        for pattern, path, same in (("a.json", "a.json", True), ("a.json", "x/a.json", False), ("a.json", "a.jsonl", False), ("summary-<遊戲商>.md", "summary-甲.md", True),
+                                    ("summary-<遊戲商>.md", "summary-甲/乙.md", False), ("b/<編號>/", "b/1/x.png", True), ("b/<編號>/", "b/1", False), ("evidence/", "evidence/a/b.png", True)):
+            with self.subTest(pattern=pattern, path=path):
+                self.assertIs(is_file(pattern, path), same)
+        self.assertEqual(not_matched(tables[0], ["a.json", "z.json"]), (["z.json"], ["b/<編號>/"]))
+        self.assertEqual(unknown_words("`seq` 與 `no_such_field`，`plan.json` 與 `--file` 不算", {"seq"}), ["no_such_field"])
+        self.assertEqual(code_in("甲 `a_b` 乙\n```json\n{\"c_d\": 1}\n```\n丙 e_f"), ["```json\n{\"c_d\": 1}\n```", "a_b"])
 
 
 def repository_bash():
@@ -528,18 +855,19 @@ class NothingRealInTheRepository(unittest.TestCase):
 
     @staticmethod
     def files():
-        out = [os.path.join(CK, f) for f in os.listdir(CK) if f.endswith((".py", ".js"))] + [
-            os.path.join(ROOT, "tests", f) for f in os.listdir(os.path.join(ROOT, "tests")) if "checklist" in f and f.endswith(".py")
-        ]
-        return out + [
-            os.path.join(ROOT, *p)
-            for p in (
-                (".env.example",),
-                ("docs", "checklist-run.md"),
-                ("docs", "checklist-run-design.md"),
-                (".claude", "skills", "test-checklist", "SKILL.md"),
-                (".claude", "agents", "checklist-auditor.md"),
-            )
+        """這條流程的每一個檔案：程式、測試、給 AI 的規範（SKILL 與它的說明、代理檔）、開始對話時的提醒、欄位與設計文件、設定檔範本。"""
+
+        def listed(*folder, start="", has="", ends):
+            where = os.path.join(ROOT, *folder)
+            return [os.path.join(where, name) for name in sorted(os.listdir(where)) if name.startswith(start) and has in name and name.endswith(ends)]
+
+        return [
+            *listed("scripts", "checklist", ends=(".py", ".js")),
+            *listed("tests", has="checklist", ends=".py"),
+            *listed(".claude", "skills", "test-checklist", ends=".md"),
+            *listed(".claude", "agents", start="checklist-", ends=".md"),
+            *listed("scripts", "claude-hooks", start="checklist-", ends=(".py", ".sh")),
+            *(os.path.join(ROOT, *p) for p in ((".env.example",), ("docs", "checklist-run.md"), ("docs", "checklist-run-design.md"))),
         ]
 
     @staticmethod
@@ -573,9 +901,20 @@ class NothingRealInTheRepository(unittest.TestCase):
             [],
         )
 
+    def test_the_files_of_this_flow_are_all_looked_at(self):
+        """名單是照資料夾列出來的：資料夾搬了、檔名的寫法改了，會少看一批而沒有人知道，所以每一種各點名幾個。"""
+        looked_at = {os.path.relpath(path, ROOT).replace("\\", "/") for path in self.files()}
+        for path in ("scripts/checklist/settings.py", "scripts/checklist/sheet_writer.js", "tests/test_checklist_docs.py", "tests/checklist_samples.py",
+                     ".claude/skills/test-checklist/SKILL.md", ".claude/skills/test-checklist/site.md", ".claude/skills/test-checklist/bet.md",
+                     ".claude/skills/test-checklist/backoffice.md", ".claude/skills/test-checklist/plan.md", ".claude/skills/test-checklist/sheet.md",
+                     ".claude/agents/checklist-auditor.md", ".claude/agents/checklist-site-tester.md", ".claude/agents/checklist-game-runner.md",
+                     "scripts/claude-hooks/checklist-remind.py", ".env.example", "docs/checklist-run.md", "docs/checklist-run-design.md"):
+            with self.subTest(path):
+                self.assertIn(path, looked_at)
+
     def test_no_real_link_or_host(self):
         for f in self.files():
-            with self.subTest(os.path.basename(f)):
+            with self.subTest(os.path.relpath(f, ROOT)):
                 self.assertEqual(self.problems(read_text(f)), [])
 
     @staticmethod
@@ -604,7 +943,7 @@ class NothingRealInTheRepository(unittest.TestCase):
         words = self.words(p)
         for f in self.files():
             text = read_text(f)
-            with self.subTest(os.path.basename(f)):
+            with self.subTest(os.path.relpath(f, ROOT)):
                 self.assertEqual([n for n, w in enumerate(words) if self.has_word(w, text)], [])
 
 

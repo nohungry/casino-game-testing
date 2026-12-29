@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""sites.py — 讀寫這台電腦的設定檔：測過哪幾站、公版是哪幾份。
+
+用法：
+  python3 scripts/checklist/sites.py list
+  python3 scripts/checklist/sites.py add --label <站點名稱> --front <網址或主機名> --admin <網址或主機名> --accounts <帳號,帳號>|none [--replace]
+  python3 scripts/checklist/sites.py templates --book <試算表連結> --cases <分頁連結>|none --cases-types <類型,類型>|none
+      --cases-name <名稱>|none --buglist <分頁連結>|none [--replace]
+
+AI 問了測試人員以後用這支程式寫，不直接開設定檔；測試人員也不用自己編輯。檔案在 repo 根目錄，只留在這台電腦（.gitignore 擋著）。
+檔名、格式與每個鍵的規則見 config.py，各參數填什麼見 .env.example。
+
+list：公版填好了沒有（templates）、有哪幾站（sites）。每一站的 env 直接給 session_init.py --env。
+  公版的問題只列在 templates，不在每一站重複。.env 裡只有公版時不算一站。
+add：把一站寫進 .env.<站點名稱>；那一站原本寫在別的檔案（例如跟公版一起放在 .env）時，改那個檔案。
+  --front、--admin 可以貼網址列上的整個網址，只留下主機名。
+  主機名跟別站相同就擋下，加 --replace 也一樣：會在同一個後台改兩次設定。前台與後台都跟同一站相同，就是那一站換了名稱。
+templates：把公版寫進 .env，檔案裡其他的行不變。
+
+共同的規則：
+  - 寫之前照 config.py 的規則檢查，有一個不對就什麼都不寫，一次列出全部問題。
+  - 原本填的跟這次給的不同時擋下，測試人員確定要換掉才加 --replace；相同就照樣成功，什麼都不改。
+  - 只印站點名稱、主機名、帳號與公版有沒有填好；公版的連結、檔案裡其他的內容、填錯的值都不印。
+
+最後一行輸出：
+  list       {"ok": true, "templates": {"ready", "problems"}, "sites": [{"label", "env", "front_host", "admin_host", "accounts", "problems"}, …]}
+             填錯或沒有填的是 null，原因在 problems；accounts 是 null、problems 裡沒有寫，就是填 none（不改任何設定）
+  add        {"ok": true, "site": {…同上的一站…}}
+  templates  {"ok": true, "templates": {…同上…}}
+退出碼：0 成功；2 輸入不對（沒有寫入任何東西）。
+"""
+import os
+import re
+import sys
+from urllib.parse import urlsplit
+
+import common
+import config
+from common import Refused
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# 設定檔的鍵 → 命令列的參數
+SITE_OPTIONS = {"SITE_LABEL": "--label", "SITE_FRONT_HOST": "--front", "SITE_ADMIN_HOST": "--admin", "TEST_ACCOUNTS": "--accounts"}
+TEMPLATE_OPTIONS = {"TEMPLATE_BOOK": "--book", "TEMPLATE_CASES": "--cases", "TEMPLATE_CASES_TYPES": "--cases-types", "TEMPLATE_CASES_NAME": "--cases-name",
+                    "TEMPLATE_BUGLIST": "--buglist"}
+OPTIONS = {**SITE_OPTIONS, **TEMPLATE_OPTIONS}
+KEY = re.compile("|".join(sorted(OPTIONS, key=len, reverse=True)))  # 長的在前面：TEMPLATE_CASES 是 TEMPLATE_CASES_TYPES 的開頭
+SCHEME = re.compile(r"^([a-z][a-z0-9+.-]*:)?//", re.I)
+
+
+# ---- 命令列給的值 ----
+
+
+def host_in(text):
+    """網址裡的主機名。看不出來的照原樣回傳，由 config.py 說明要怎麼填。"""
+    try:
+        return urlsplit("//" + SCHEME.sub("", text)).hostname or text
+    except ValueError:  # 例如方括號沒有成對
+        return text
+
+
+def items_in(text):
+    return ",".join(config.split_items(text))
+
+
+CLEAN = {"SITE_FRONT_HOST": host_in, "SITE_ADMIN_HOST": host_in, "TEST_ACCOUNTS": items_in, "TEMPLATE_CASES_TYPES": items_in}
+
+
+def given_in(arguments, options):
+    """{鍵: 要寫進設定檔的文字}。有不對的就丟 Refused，一次列出全部，說的是命令列的參數。"""
+    given = {key: CLEAN.get(key, str)(common.norm(getattr(arguments, key))) for key in options}  # norm 去掉換行，寫進去才會是一行
+    _, problems = config.check(given, list(given.items()))
+    if problems:
+        raise Refused(*(KEY.sub(lambda found: OPTIONS[found[0]], problem) for problem in problems))
+    return given
+
+
+# ---- 讀設定檔 ----
+
+
+def own_pairs(path):
+    """這個檔案自己寫的（鍵, 文字）；檔案不存在是空的，讀不到就丟 Refused。"""
+    return config.pairs_in(config.read_lines(path)) if os.path.exists(path) else []
+
+
+def templates_in(folder):
+    """公版填好了沒有，還缺什麼。"""
+    try:
+        _, problems = config.check(config.TEMPLATE_KEYS, own_pairs(os.path.join(folder, config.SHARED)))
+    except Refused as e:
+        problems = list(e.args)
+    return {"ready": not problems, "problems": problems}
+
+
+def site_from(pairs):
+    """填的（鍵, 文字）是哪一站；沒有填、填錯的是 None。"""
+    values, _ = config.check(config.SITE_KEYS, pairs)
+    return {"label": values.get("SITE_LABEL"), "front_host": values.get("SITE_FRONT_HOST"), "admin_host": values.get("SITE_ADMIN_HOST"), "accounts": values.get("TEST_ACCOUNTS")}
+
+
+def has_site(path):
+    """.env 可以只放公版，這時不算一站；讀不到的原因列在 templates。"""
+    if os.path.basename(path).lower() != config.SHARED:
+        return True
+    try:
+        return any(text for key, text in own_pairs(path) if key in config.SITE_KEYS)
+    except Refused:
+        return False
+
+
+def site_files(folder):
+    """每一站的設定檔，照檔名。"""
+    paths = [os.path.join(folder, name) for name in sorted(os.listdir(folder)) if config.is_settings_file(name)]
+    return [path for path in paths if os.path.isfile(path) and has_site(path)]
+
+
+def shown(path):
+    """一站可以印出來的內容。"""
+    try:
+        site = site_from(own_pairs(path))
+    except Refused:
+        site = site_from([])
+    listed = templates_in(os.path.dirname(path))["problems"]  # 公版的問題已經列在 templates
+    problems = [problem for problem in config.load(path)[1] if problem not in listed]
+    return {"label": site["label"], "env": common.absolute(path), **site, "problems": problems}
+
+
+# ---- 寫設定檔 ----
+
+
+def composed(lines, given):
+    """設定檔的新內容：given 的鍵寫在原本的那一行，原本沒有的加在最後；其他的行不變。"""
+    left, kept = dict(given), []
+    for line in lines:
+        key = config.key_of(line)
+        if key not in given:
+            kept.append(line)
+        elif key in left:  # 寫了不只一次的，只留第一行
+            kept.append(f"{key}={left.pop(key)}")
+    if kept and not kept[-1]:
+        kept.pop()  # 檔案最後的換行
+    return "\n".join([*kept, *(f"{key}={text}" for key, text in left.items()), ""])
+
+
+def write(path, given, replace):
+    """把 given 的各鍵寫進設定檔。原本填的跟 given 不同時，要有 replace 才寫；意思相同（只是寫法不同）就不改檔案。"""
+    old, new = own_pairs(path), list(given.items())
+    changed = [key for key in given if config.check([key], old) != config.check([key], new)]
+    different = [OPTIONS[key] for key in changed if any(text for each, text in old if each == key)]
+    if different and not replace:
+        label = site_from(old)["label"]
+        whose = f"「{label}」" if label and "SITE_LABEL" in given else "這幾項"
+        raise Refused(f"{whose}已經填過，跟這次給的不同：{'、'.join(different)}；測試人員確定要換掉原本填的，才加 --replace")
+    if changed:
+        common.write_text_atomic(path, composed(config.read_lines(path) if os.path.exists(path) else [], given))
+
+
+def file_for(folder, new):
+    """這一站要寫進哪一個檔案。new 是 site_from() 的結果；跟別站的主機名相同，或檔名是別站的，就丟 Refused。"""
+    known = {path: site_from(own_pairs(path)) for path in site_files(folder)}
+    same_name = [path for path, site in known.items() if site["label"] and config.same_label(site["label"], new["label"])]
+    same_hosts = [path for path, site in known.items() if (site["front_host"], site["admin_host"]) == (new["front_host"], new["admin_host"])]  # 換了名稱
+    own = os.path.join(folder, f".env.{new['label']}")
+    at_own = [path for path in known if path.lower() == own.lower()]  # Windows 的檔名不分大小寫
+    target = (same_name or same_hosts or at_own or [own])[0]
+
+    problems = [f"跟「{site['label'] or '沒有名稱的站'}」（{os.path.basename(path)}）的主機名相同：{'、'.join(hosts)}。是同一站就用原本的站點名稱，填錯了就更正"
+                for path, site in known.items() if path != target and (hosts := config.shared_hosts(site, new))]
+    if target in at_own and target not in same_name + same_hosts and (label := known[target]["label"]):
+        problems.append(f"{os.path.basename(target)} 裡寫的是「{label}」，不是「{new['label']}」；先把那個檔案改名成 .env.{label}，再執行一次")
+    if problems:
+        raise Refused(*problems)
+    return target
+
+
+# ---- 命令列 ----
+
+
+def do_list(a):
+    return {"templates": templates_in(a.dir), "sites": [shown(path) for path in site_files(a.dir)]}
+
+
+def do_add(a):
+    given = given_in(a, SITE_OPTIONS)
+    with common.locked_home():
+        path = file_for(a.dir, site_from(list(given.items())))
+        write(path, given, a.replace)
+        return {"site": shown(path)}
+
+
+def do_templates(a):
+    given = given_in(a, TEMPLATE_OPTIONS)
+    with common.locked_home():
+        write(os.path.join(a.dir, config.SHARED), given, a.replace)
+        return {"templates": templates_in(a.dir)}
+
+
+def main(argv=None):
+    common.setup_io()
+    ap = common.ArgParser(description=__doc__.split("\n")[0])
+    actions = ap.add_subparsers(dest="action", required=True)
+    for action, about, do, options in (("list", "列出公版與每一站", do_list, {}), ("add", "寫一站", do_add, SITE_OPTIONS), ("templates", "寫公版", do_templates, TEMPLATE_OPTIONS)):
+        p = actions.add_parser(action, help=about)
+        for key, option in options.items():
+            p.add_argument(option, dest=key, required=True, help=f"設定檔的 {key}")
+        if options:
+            p.add_argument("--replace", action="store_true", help="換掉原本填的")
+        p.add_argument("--dir", default=REPO, help="設定檔在哪一個資料夾（預設 repo 根目錄）")
+        p.set_defaults(do=do)
+    a = ap.parse_args(argv)
+    try:
+        common.emit({"ok": True, **a.do(a)})
+    except Refused as e:
+        return common.fail(list(e.args))
+    except OSError as e:
+        return common.fail([common.cannot_write(e)])
+    return common.EXIT_OK
+
+
+if __name__ == "__main__":
+    sys.exit(main())

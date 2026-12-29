@@ -3,7 +3,7 @@
 """checks_append.py — 寫入測試結果與測試人員的決定。checks.jsonl 與 plan-changes.jsonl 只能由這支程式寫，寫過的行不改不刪。
 
 用法：
-  python3 scripts/checklist/checks_append.py row        --session <資料夾> --file <一筆結果的 JSON 檔>
+  python3 scripts/checklist/checks_append.py row        --session <資料夾> --file <一筆或好幾筆結果的 JSON 檔>
   python3 scripts/checklist/checks_append.py ruling     --session <資料夾> --item <識別碼> --provider <遊戲商> [--game <遊戲> | --entrance <入口>]
                                                         (--verdict <結果> | --answer <答案>) [--remember]
   python3 scripts/checklist/checks_append.py skip       --session <資料夾> --item <識別碼> [--provider <遊戲商>]
@@ -12,11 +12,23 @@
   python3 scripts/checklist/checks_append.py void-line  --session <資料夾> [--log <紀錄檔>] --line <行號>
 
 ruling、skip、unskip、void-line 要有測試人員的原話，照抄，由標準輸入送。
-每次寫入前都核對計畫的確認紀錄（plan_approve.approved）；確認後改過任何東西就不能寫。別的程式正在寫同一個資料夾時，等它寫完。
+每次寫入前都核對計畫的確認紀錄（plan_approve.approved）；還沒確認、或確認後改過就不能寫。別的程式正在寫同一個資料夾時，等它寫完。
 
 各動作：
-  - row：一次觀測的結果，每測完一項就寫，不累積。時間與編號由程式給。證據檔要是 evidence/ 裡、這次測試產生的截圖；
-    同一張截圖不能當成同一項的第二次觀測。由 case 判定的項目沒有自己的結果列。
+  - row：AI 看畫面的結果，每測完一款遊戲（或一項）就寫，不累積。通不通過、金額對不對都由 AI 判定；程式不計算、不比對，只看該寫的有沒有寫齊。
+    檔案是一筆（物件）或好幾筆（清單）；有任何一筆不行，就一筆都不寫，並說出是哪一筆、要補什麼。時間與編號由程式給。
+    每一種檢查要寫的都一樣（欄位見 docs/checklist-run.md 第 7 節）：
+      通過、未通過：observed 的 looked_at（看了什麼）與 seen（看到什麼；有金額的寫出讀到的數字與算式）。
+      事前確認：observed 的 answer。無此功能：observed 的 searched，計畫列的每一個地方都找過。無法測試：reason_code。
+      都要至少一張截圖；動畫的項目要三張不同時間的，寫通過的話內容不能全部相同。
+    observed 另外可以寫 bets（下注的明細）、values（其他讀到的數字）、shots（每一張截圖是什麼）、a 與 b（兩處的文字）；其他的鍵原樣存。
+    a、b 兩處的文字不同、結果卻寫通過時照樣寫入，只在標準錯誤印一行提醒。
+    證據檔要是 evidence/ 裡、這次測試產生的截圖；同一張截圖不能當成同一項同一個對象的第二次觀測。
+    「開啟遊戲」與動畫的項目，內容已經是別款遊戲證據的截圖不能再用來證明通過；其他項目可以共用（一張後台注單的截圖可以證明很多項）。
+    corrects：之前看錯或寫錯的結果列，用新的一筆更正。寫同一項、同一間遊戲商、同一個對象的編號，並在 note 寫原因；
+    被更正的那幾筆不再算數，它們的截圖可以再用。
+    一筆只能被更正一次：已經被更正過的不能再寫進 corrects，要更正的是更正它的那一筆（擋下時會說是第幾筆）。
+    由 case 判定的項目沒有自己的結果列。
   - ruling：測試人員的裁決。沒有任何觀測的不能裁決。不指定遊戲或入口時，裁決的是整項。事前確認裁決的是答案。
     當時依據的結果列、整項包含哪些部分，一起記下來；之後有變化就要重新確認。
     --remember 只用在整項「無此功能」：以後同站同遊戲商不用再問，記在共用資料夾的 decisions.json。之後對這一項有別的裁決，就不再記著。
@@ -25,7 +37,7 @@ ruling、skip、unskip、void-line 要有測試人員的原話，照抄，由標
     最後一次打得開，或測試人員裁決打得開的，不能換。替補要照計畫的順序用。
   - void-line：紀錄檔有一行因為當機寫到一半、讀不出來。測試人員同意後作廢，才不會一直擋著完成。
 
-最後一行輸出 {"ok": true, …}；row 與 ruling 附編號 seq。
+最後一行輸出 {"ok": true, …}；row 與 ruling 附編號 seq（row 的檔案是清單時是 seqs，照順序）。
 退出碼：0 已寫入；2 不能寫（沒有寫入任何東西）。
 """
 import os
@@ -37,30 +49,44 @@ import common
 import kinds
 import plan_approve
 from checks_validate import AUDITS, CHANGES, CHECKS, LOGS
-from common import Refused
-from shapes import has_shape, is_count, is_evidence_path, is_list_of, is_text, is_text_or_none, is_texts
+from common import Refused, is_said
+from shapes import has_shape, is_count, is_evidence_path, is_list_of, is_text, is_text_or_none, is_texts, wrong_keys
 from states import as_ruled
-from targets import NO_TARGET, ProviderTargets, answered_by_cases, basis_of
+from targets import NO_TARGET, ProviderTargets, answered_by_cases, target_name
 
 DECISIONS = "decisions.json"
 LAUNCH_FAILURES = 3  # 打不開幾次才能換替補
 # 截圖檔固定的開頭，依副檔名
 IMAGE_STARTS = {".png": b"\x89PNG\r\n\x1a\n", ".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff", ".webp": b"RIFF"}
 
-OPTIONAL_OBSERVED = {
-    "looked_at": is_text_or_none,
-    "seen": is_text_or_none,
-    "answer": is_text_or_none,
-    "searched": is_list_of({"place": is_text, "evidence": is_count}),
-    "a": lambda value: has_shape(value, {"where": is_text, "text": is_text}),
-    "b": lambda value: has_shape(value, {"where": is_text, "text": is_text}),
+
+def is_place(value):
+    """兩處文字的其中一處。"""
+    return has_shape(value, {"where": is_text, "text": is_text})
+
+
+def is_bets(value):
+    """下注的明細：一注一個物件，值照畫面上的字寫成文字，沒讀到是 null。有哪些鍵不管。"""
+    return isinstance(value, list) and all(isinstance(bet, dict) and all(map(is_text_or_none, bet.values())) for bet in value)
+
+
+def is_values(value):
+    """下注以外讀到的數字：{名稱: 文字}。"""
+    return isinstance(value, dict) and all(map(is_text, value.values()))
+
+
+# observed 裡程式會看的鍵：{鍵: (檢查函式, 要怎麼寫)}。有寫才看型態，其他的鍵原樣存；哪些一定要寫，由 kinds.judge 看
+OBSERVED = {
+    "looked_at": (is_text_or_none, "文字：看了什麼"),
+    "seen": (is_text_or_none, "文字：看到什麼"),
+    "answer": (is_text_or_none, "文字：事前確認的答案"),
+    "searched": (is_list_of({"place": is_text, "evidence": is_count}), '清單，每一個是 {"place": "<找過哪裡>", "evidence": <第幾張截圖，從 0 起>}'),
+    "a": (is_place, '{"where": "<在哪裡看到>", "text": "<讀到的文字>"}'),
+    "b": (is_place, '{"where": "<在哪裡看到>", "text": "<讀到的文字>"}'),
+    "bets": (is_bets, "清單，一注一個物件，值都是文字或 null（金額照畫面上的字寫、加引號，沒讀到寫 null）"),
+    "values": (is_values, "物件，值都是文字（數字照畫面上的字寫、加引號）"),
+    "shots": (is_texts, "文字的清單：每一張截圖是什麼，順序與個數跟 evidence 相同"),
 }
-
-
-def is_observed(value):
-    return isinstance(value, dict) and all(check(value[key]) for key, check in OPTIONAL_OBSERVED.items() if key in value)
-
-
 ROW_SHAPE = {
     "item_id": is_text,
     "provider": is_text,
@@ -68,7 +94,7 @@ ROW_SHAPE = {
     "target": lambda value: has_shape(value, {"game": is_text_or_none, "entrance": is_text_or_none}),
     "kind": is_text,
     "verdict": is_text,
-    "observed": is_observed,
+    "observed": lambda value: isinstance(value, dict),
     "evidence": is_texts,
     "reason_code": is_text_or_none,
     "note": is_text,
@@ -78,6 +104,22 @@ ROW_SHAPE = {
 def require(condition, message):
     if not condition:
         raise Refused(message)
+
+
+def how_to_complete(code, row, entry, allowed):
+    """一筆結果列該寫的沒有寫齊時（kinds.PROBLEM_LABELS 的代碼），要補什麼。"""
+    places = "、".join(common.fill_name(place, row["provider"]) for place in entry["search_places"])
+    reasons = "、".join(f"{reason}（{text}）" for reason, text in kinds.CANNOT_TEST_REASONS.items())
+    return {
+        "evidence_missing": "evidence 至少要有一張這次測試的截圖，寫成 evidence/<檔名>",
+        "search_incomplete": f'無此功能要在 observed.searched 寫出計畫列的每一個地方（{places}），每一個是 {{"place": "<哪裡>", "evidence": <第幾張截圖，從 0 起>}}',
+        "reason_missing": f"無法測試要在 reason_code 寫原因，只能是 {reasons}",
+        "observed_missing": "通過、未通過都要在 observed 寫 looked_at（看了什麼）與 seen（看到什麼；有金額的寫出讀到的數字與算式），都要有字",
+        "motion_needs_three": "這一項看的是有沒有在動：隔一點時間各拍一張，evidence 放三張不同時間的截圖",
+        "motion_same_image": "畫面真的沒有動，verdict 寫 fail；有在動就重新拍，三張的內容不能完全相同",
+        "answer_not_allowed": f"observed.answer 只能是 {'、'.join(allowed or ())}",
+        "verdict_not_allowed": "事前確認的 verdict 是 answered；其他項目是 pass、fail、no_feature、cannot_test",
+    }.get(code, "照 docs/checklist-run.md 第 7 節補齊")
 
 
 # ---- 記住的「這間遊戲商沒有這個功能」 ----
@@ -121,11 +163,12 @@ class Session:
 
     def __init__(self, folder):
         self.folder = folder
-        plan = common.read_session(folder, "plan.json")
+        self.plan = plan = common.read_session(folder, "plan.json")
         self.entries = {entry["id"]: entry for entry in plan["entries"]}
         self.providers = {provider["name"]: provider for provider in plan["providers"]}
         self.snapshot = common.read_session(folder, "lists", "test-list.json")
         self.index = build_snapshot.index_items(self.snapshot)
+        self.questions = checks_validate.precheck_questions(self.snapshot)
         records = common.read_jsonl(self.path(CHECKS))[0]
         self.rows = [record for record in records if record["type"] == "row"]
         self.next_seq = max((record.get("seq", 0) for record in records), default=0) + 1
@@ -161,12 +204,27 @@ class Session:
         """這間遊戲商的結果列，算過算不算數、結果是什麼（checks_validate 的格式）。"""
         return [row for row in checks_validate.validate(self.folder)["rows"] if row["key"][1] == provider]
 
+    def corrected_by(self):
+        """已經被更正的結果列：{編號: 更正它的那一筆}。
+
+        已經寫入的照 checks_validate.corrections() 算，跟重算時是同一個算法；這個檔案裡前面幾筆要更正的也算（它們還沒有編號）。
+        """
+        written = [row for row in self.rows if "seq" in row]
+        by_seq = {row["seq"]: row for row in written}
+        found = {seq: by_seq[by] for by, seqs in checks_validate.corrections(written).items() for seq in seqs}
+        for row in self.rows:
+            if "seq" not in row:
+                for seq in row["corrects"]:
+                    found.setdefault(seq, row)
+        return found
+
     def append(self, kind, entry, content):
         """在 checks.jsonl 加一筆結果或裁決，附上編號、時間、這一項現在的名稱、內容與判斷方式。"""
-        item = self.index[entry["id"]]
-        basis = {"label": item["label"], "scope": entry["scope"], "basis_sha256": basis_of(item, entry)}
-        common.append_jsonl(self.path(CHECKS), {"type": kind, "seq": self.next_seq, "ts": common.now_ts(), **basis, **content})
-        return {"seq": self.next_seq}
+        seq = self.next_seq
+        basis = {"label": self.index[entry["id"]]["label"], "scope": entry["scope"], "basis_sha256": self.targets(content["provider"]).basis(entry["id"])}
+        common.append_jsonl(self.path(CHECKS), {"type": kind, "seq": seq, "ts": common.now_ts(), **basis, **content})
+        self.next_seq += 1
+        return {"seq": seq}
 
     def change(self, kind, **content):
         """在 plan-changes.jsonl 加一筆。"""
@@ -203,29 +261,119 @@ def is_image(path):
         return f.read(len(start)) == start
 
 
+def about_file(session, name):
+    path = session.path(name)
+    changed_at = os.path.getmtime(path)
+    return {"path": name, "mtime": common.ts_of(changed_at), "mtime_epoch": changed_at, "sha256": common.sha256_file(path)}
+
+
+def which(row):
+    """說出是哪一筆結果列：已經寫入的用編號，同一個檔案裡還沒寫入的用它在檔案裡的順序。"""
+    return f"第 {row['seq']} 筆" if "seq" in row else f"這個檔案的第 {row['number']} 筆"
+
+
+def check_observed(row):
+    """observed 裡程式會看的鍵，有寫的型態要對；其他的鍵不管。"""
+    observed, files = row["observed"], len(row["evidence"])
+    wrong = [f"observed 的 {key} 要是{text}" for key, (fits, text) in OBSERVED.items() if key in observed and not fits(observed[key])]
+    if wrong:
+        raise Refused(*wrong)
+    require(all(0 <= place["evidence"] < files for place in observed.get("searched", [])), "searched 的 evidence 要是證據檔的順序，從 0 起")
+    require(len(observed.get("shots", row["evidence"])) == files, f"observed 的 shots 要跟 evidence 一樣多（{files} 個）：每一張截圖寫一個")
+
+
+def corrected_already(seq, corrected):
+    """第 seq 筆已經被更正過、不能再更正一次時的說明：是哪一筆更正了它、現在要更正的是哪一筆。corrected 是 Session.corrected_by()。
+
+    更正它的那一筆後來又被更正時，要更正的是最後那一筆；那一筆在同一個檔案裡、還沒寫入的話，沒有編號可以寫。
+    """
+    first = last = corrected[seq]
+    while last.get("seq") in corrected:
+        last = corrected[last["seq"]]
+    later = "" if last is first else f"，{which(first)}後來又被{which(last)}更正"
+    how = f"要更正的話，更正{which(last)}：corrects 寫 [{last['seq']}]" if "seq" in last else f"{which(last)}還沒寫入、不能被更正：這個檔案裡，更正它的只留一筆"
+    return f"corrects 寫的第 {seq} 筆已經被{which(first)}更正過{later}；一筆結果列只能被更正一次。{how}"
+
+
+def rows_to_correct(session, row, corrects):
+    """這一筆要更正的結果列（corrects），回傳不重複的編號；沒有寫就是 []。
+
+    只能更正已經寫入、同一項、同一間遊戲商、同一個對象的結果列，而且要在 note 寫原因：更正以後那幾筆就不再算數。
+    已經被更正過的不能再更正一次，要更正的是更正它的那一筆。不然複查不同意過的那一筆可以一再被引用，
+    引用它的每一筆都會被當成複查以後重看截圖寫的，不用複查（states.review_of）。
+    """
+    require(isinstance(corrects, list) and all(map(is_count, corrects)), "corrects 要是結果列編號的清單，例如 [12]；沒有要更正的就不要寫")
+    written, corrected = {earlier["seq"]: earlier for earlier in session.rows if "seq" in earlier}, session.corrected_by()
+    for seq in corrects:
+        earlier = written.get(seq)
+        require(earlier, f"corrects 寫的第 {seq} 筆不是已經寫入的結果列；只能更正 checks.jsonl 裡 type 是 row 的，裁決與同一個檔案裡還沒寫入的不行")
+        name = target_name(earlier["target"]["game"], earlier["target"]["entrance"])
+        require(about_same(earlier, row), f"corrects 寫的第 {seq} 筆是 {earlier['item_id']}（{earlier['provider']}，{name}），跟這一筆不是同一項、同一間遊戲商、同一個對象，不能更正")
+        if seq in corrected:
+            raise Refused(corrected_already(seq, corrected))
+    require(not corrects or is_said(row["note"]), "有寫 corrects，就要在 note 寫更正的原因：原本那一筆哪裡看錯或寫錯")
+    return list(dict.fromkeys(corrects))
+
+
 def about_evidence(session, row):
-    """每個證據檔的位置、時間、雜湊。不在這次資料夾、不是這次產生的截圖、或已經用過的都擋下。"""
+    """每個證據檔的位置、時間、雜湊。不在這次資料夾、不是這次產生的截圖、或已經用過的都擋下。
+
+    已經被更正的結果列不再算數，它們用過的截圖不算用過；這一筆要更正的那幾筆也是。更正過的結果再更正一次時，原本那幾張截圖照樣可以用。
+    """
     created = common.epoch_of(common.read_session(session.folder, "session.json")["created_at"])
-    used = [file for earlier in session.rows if about_same(earlier, row) for file in earlier["evidence"]]
-    used_names = {os.path.normcase(file["path"]) for file in used}
-    used_shots = {(file["sha256"], file["mtime_epoch"]) for file in used}  # 換檔名、換寫法的同一張截圖
+    gone = {*session.corrected_by(), *row["corrects"]}
+    used = [(file, earlier) for earlier in session.rows if about_same(earlier, row) and earlier.get("seq") not in gone for file in earlier["evidence"]]
+    used_names = {os.path.normcase(file["path"]): earlier for file, earlier in reversed(used)}
+    used_shots = {(file["sha256"], file["mtime_epoch"]): earlier for file, earlier in reversed(used)}  # 換檔名、換寫法的同一張截圖
     found = []
     for name in row["evidence"]:
         require(is_evidence_path(name), f"證據檔要在這次資料夾的 evidence/ 裡，寫成 evidence/<檔名>：{name}")
         path = session.path(name)
         require(os.path.isfile(path), f"沒有這個證據檔：{name}")
         require(is_image(path), f"證據檔要是截圖（png、jpg、webp）：{name}")
-        changed_at, sha256 = os.path.getmtime(path), common.sha256_file(path)
-        require(changed_at >= created, f"證據檔比這次測試的建立時間還早：{name}")
-        reused = os.path.normcase(name) in used_names or (sha256, changed_at) in used_shots
-        require(not reused, f"這張截圖已經用在同一項的另一次觀測，要重新操作、重新截圖，存成新的檔名：{name}")
-        found.append({"path": name, "mtime": common.ts_of(changed_at), "mtime_epoch": changed_at, "sha256": sha256})
+        file = about_file(session, name)
+        require(file["mtime_epoch"] >= created, f"證據檔比這次測試的建立時間還早：{name}")
+        first = used_names.get(os.path.normcase(name)) or used_shots.get((file["sha256"], file["mtime_epoch"]))
+        require(not first, f"這張截圖已經用在同一項的另一次觀測（{first and which(first)}），要重新操作、重新截圖，存成新的檔名；"
+                           f"那一筆是看錯或寫錯、要用這一筆更正的話，在 corrects 寫它的編號、在 note 寫原因：{name}")
+        found.append(file)
     return found
 
 
-def do_row(session, a):
-    row = common.read_json(a.file)
-    require(has_shape(row, ROW_SHAPE), f"{a.file} 缺少欄位，或欄位的型態不對（欄位見 docs/checklist-run.md）")
+def refuse_shared(session, row, entry):
+    """「開啟遊戲」與動畫的項目，內容已經當成別款遊戲證據的截圖不能再用：同一組截圖不能證明好幾款遊戲都打得開、都在動。
+
+    其他項目不限制：一張後台注單或報表的截圖裡就有好幾款遊戲。未通過與無法測試也不限制（好幾款都打不開時，錯誤畫面本來就一模一樣）。
+    無此功能要附每一個找過的地方，大廳那一張每款都相同，所以至少有一張是這款遊戲自己的就好。被更正的結果列不算別款遊戲的證據。
+    """
+    game = row["target"]["game"]
+    if game is None or not (entry["is_launch"] or entry["motion"]) or row["verdict"] not in ("pass", "no_feature"):
+        return
+    corrected = session.corrected_by()
+    others = {file["sha256"]: earlier for earlier in session.rows if earlier["target"]["game"] is not None and earlier.get("seq") not in corrected
+              and (earlier["provider"], earlier["target"]["game"]) != (row["provider"], game) for file in earlier["evidence"]}
+    shared = [file for file in row["evidence"] if file["sha256"] in others]
+    if not shared or (row["verdict"] == "no_feature" and len(shared) < len(row["evidence"])):
+        return
+    first = others[shared[0]["sha256"]]
+    raise Refused(f"{'、'.join(file['path'] for file in shared)} 的內容已經當成別款遊戲的證據（{which(first)}：{first['item_id']}，{first['provider']}，{first['target']['game']}）。"
+                  "這一項每款遊戲要有自己的截圖：另外拍，或從 evidence 拿掉；大廳一個畫面有好幾款時，只拍這一款的那一格")
+
+
+def refuse_incomplete(session, row, entry):
+    """該寫的沒有寫齊就不寫入，並說出要補什麼。用的是 checks_validate.py 重算時的同一個 kinds.judge()：寫得進去的，重算時就算數。"""
+    question = session.questions.get(row["item_id"])
+    allowed = kinds.allowed_answers(question) if question else None
+    problems = kinds.judge(row, {**entry, "allowed": allowed})["problems"]
+    if problems:
+        raise Refused(*[f"{kinds.PROBLEM_LABELS[code]}：{how_to_complete(code, row, entry, allowed)}" for code in problems])
+
+
+def checked_row(session, row):
+    """核對 AI 寫的一筆結果，回傳（計畫的那一項, 要寫的內容）；不行就丟 Refused。"""
+    wrong = wrong_keys(row, ROW_SHAPE)
+    require(not wrong, f"缺少欄位，或欄位的型態不對：{'、'.join(wrong)}（欄位見 docs/checklist-run.md 第 7 節）")
+    corrects = row.get("corrects", [])
     row = {**{key: row[key] for key in ROW_SHAPE}, "target": {key: row["target"][key] for key in NO_TARGET}}  # 其他的鍵不管
     entry = session.tested_entry(row["item_id"])
     if answered_by_cases(session.index[entry["id"]], entry):
@@ -237,10 +385,32 @@ def do_row(session, a):
     allowed = ("answered",) if entry["kind"] == "precheck" else kinds.VERDICTS
     require(row["verdict"] in allowed, f"verdict 只能是 {'、'.join(allowed)}")
     check_target(entry, provider, row["target"])
-    files = len(row["evidence"])
-    require(all(0 <= place["evidence"] < files for place in row["observed"].get("searched", [])), "searched 的 evidence 要是證據檔的順序，從 0 起")
+    check_observed(row)
+    row["corrects"] = rows_to_correct(session, row, corrects)
     row["evidence"] = about_evidence(session, row)
-    return session.append("row", entry, {**row, "method": entry["method"]["source"]})
+    refuse_shared(session, row, entry)
+    refuse_incomplete(session, row, entry)
+    return entry, {**row, "method": entry["method"]["source"]}
+
+
+def do_row(session, a):
+    """一筆或好幾筆；全部檢查過才一起寫，有任何一筆不行就一筆都不寫。"""
+    found = common.read_json(a.file)
+    rows, ready, problems = found if isinstance(found, list) else [found], [], []
+    require(rows, f"{a.file} 是空的清單，沒有東西可以寫")
+    for number, row in enumerate(rows, 1):
+        try:
+            ready.append(checked_row(session, row))
+            session.rows.append({**ready[-1][1], "number": number})  # 同一個檔案裡後面的幾筆，也要跟這一筆比
+        except Refused as e:
+            problems += [f"第 {number} 筆：{text}" if isinstance(found, list) else text for text in e.args]
+    if problems:
+        raise Refused(*problems)
+    seqs = [session.append("row", *one)["seq"] for one in ready]
+    for seq, (_, row) in zip(seqs, ready):
+        if row["verdict"] == "pass" and kinds.texts_differ(row["observed"]):  # 只提醒，結果照 AI 寫的
+            print(f"提醒：第 {seq} 筆的 observed 寫的 a、b 兩處文字不同，結果照寫的算通過，報告會列出來；是寫錯的話，用 corrects 再寫一筆更正", file=sys.stderr)
+    return {"seqs": seqs} if isinstance(found, list) else {"seq": seqs[0]}
 
 
 # ---- 裁決 ----
@@ -252,8 +422,7 @@ def ruled_value(session, a):
     if item["section"] != "precheck":
         require(a.answer is None and a.verdict in kinds.VERDICTS, f"--verdict 只能是 {'、'.join(kinds.VERDICTS)}；--answer 只用在事前確認")
         return a.verdict, None
-    question = next(q for q in session.snapshot["checklists"][item["type"]]["prechecks"] if q["id"] == a.item)
-    answers = kinds.allowed_answers(question)
+    answers = kinds.allowed_answers(session.questions[a.item])
     require(a.verdict is None and a.answer in answers, f"事前確認要用 --answer，只能是 {'、'.join(answers)}")
     return "answered", a.answer
 
@@ -393,8 +562,8 @@ def build_parser():
         p.set_defaults(do=do, words=words)
         return p
 
-    p = action("row", do_row, "寫入一次觀測的結果", words=False)
-    p.add_argument("--file", required=True, help="結果的 JSON 檔")
+    p = action("row", do_row, "寫入觀測的結果", words=False)
+    p.add_argument("--file", required=True, help="結果的 JSON 檔：一筆，或好幾筆的清單")
     p = action("ruling", do_ruling, "寫入測試人員的裁決")
     p.add_argument("--item", required=True, help="清單的識別碼")
     p.add_argument("--provider", required=True, help="遊戲商")

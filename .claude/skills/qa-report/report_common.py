@@ -719,6 +719,8 @@ def not_green_reason(vres, cov, limit=110):
         t = str(cov["reasons"][0])
     elif vres.get("error_count"):
         t = f"格式驗證 {vres['error_count']} 項錯誤"
+    elif vres.get("stakes") and not vres["stakes"]["ok"]:
+        t = vres["stakes"]["lines"][0]
     else:
         t = "有非乾淨通過的列或檢查未通過"
     return t if len(t) <= limit else t[:limit] + "…"
@@ -1033,7 +1035,7 @@ def final_all_green(summ, vres_blocks, cov):
     cov["blocks"] 因此已為真。刻意保留這一項當第二道防線——日後若有人改動 coverage_check 而漏掉該原因，
     idx 非整數的列仍不會被放行（不要因為「冗餘」而刪掉）。
     驗證器的 warning（arith_settle／immediate_debit）不進 vres_blocks：呼叫端傳的是
-    vg.blocks_green(vres)，只看 rc（1／2），warning 不影響 rc。"""
+    vg.blocks_green(vres)，看 rc（1／2）與投注額有沒有下完，warning 不影響 rc。"""
     return bool(summ["all_green"] and not vres_blocks and not cov["blocks"] and not cov["bad_idx_rows"])
 
 

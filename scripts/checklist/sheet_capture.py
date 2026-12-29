@@ -2,20 +2,20 @@
 # -*- coding: utf-8 -*-
 """sheet_capture.py — 核對從試算表讀到的內容，存成擷取檔 <資料夾>/<名稱>.json。
 
-用法（每個動作都要先寫 --dir <資料夾> --name <名稱>，reader-hash 除外）：
-  python3 scripts/checklist/sheet_capture.py reader-hash [--file <讀取腳本>]
-  python3 scripts/checklist/sheet_capture.py piece … --index <第幾段> --sha256 <這一段的雜湊>        （內容從標準輸入）
-  python3 scripts/checklist/sheet_capture.py put … --sha256 <全部內容的雜湊> --reader-sha256 <讀取腳本的雜湊> (--pieces <段數> | --file <檔案>)
+用法（每個動作都要先寫 --dir <資料夾> --name <名稱>，reader-check 除外）：
+  python3 scripts/checklist/sheet_capture.py reader-check [--file <讀取腳本>]
+  python3 scripts/checklist/sheet_capture.py piece … --index <第幾段> --check <這一段的核對碼>        （內容從標準輸入）
+  python3 scripts/checklist/sheet_capture.py put … --check <全部內容的核對碼> --reader-check <讀取腳本的核對碼> (--pieces <段數> | --file <檔案>)
   python3 scripts/checklist/sheet_capture.py put-csv … --file <csv 檔> --book-id <試算表編號> --gid <分頁的 gid>
   python3 scripts/checklist/sheet_capture.py put-index … --book-id <試算表編號> --title <試算表名稱> --tab <分頁名稱>=<gid> [--tab …]
 
 為什麼要核對：sheet_reader.js 在瀏覽器讀到的內容要分成好幾段，由 AI 抄過來，可能抄錯或漏抄；貼進頁面的腳本也可能不完整。
-所以腳本在頁面上先算好每一段、全部內容、腳本自己的雜湊，這裡重算一次，有一項不同就不存。
+所以腳本在頁面上先算好每一段、全部內容、腳本自己的核對碼（SHA-256 的前 12 個字），這裡重算一次，有一項不同就不存。
 
 各動作：
-  - reader-hash：repo 裡讀取腳本的雜湊。跟瀏覽器回報的 readerSha256 相同，才是同一支腳本。
-  - piece：暫存一段。結尾多出來的換行會去掉（內容本身沒有換行字元）；跟雜湊不同就不存，重送那一段。
-  - put：把第 0 段起的各段接起來，核對兩個雜湊、網頁有沒有讀完整、格式，都通過才存。
+  - reader-check：repo 裡讀取腳本的核對碼。跟瀏覽器回報的 readerCheck 相同，才是同一支腳本。
+  - piece：暫存一段。結尾多出來的換行會去掉（內容本身沒有換行字元）；跟核對碼不同就不存，重送那一段。
+  - put：把第 0 段起的各段接起來，核對兩個核對碼、網頁有沒有讀完整、格式，都通過才存。
     缺了幾段、有幾段壞掉、或段數寫少了，說出是哪幾段，暫存的各段都留著，補好再執行一次。
     除此之外不論有沒有通過，暫存的各段都會刪除，重來時從第 0 段送起。
   - put-csv：測試人員自己下載的分頁。合併的儲存格只有第一格有文字；看不出哪些列被隱藏，所以 hidden_known 是 false。
@@ -24,7 +24,7 @@
 
 之後的程式只用 load_capture() 讀擷取檔。它重算一次雜湊與隱藏的列，存檔以後被改過的不會拿來用。
 
-最後一行輸出 {"ok": true, …}：reader-hash 附 sha256，三個 put 附 capture（擷取檔的路徑）。
+最後一行輸出 {"ok": true, …}：reader-check 附 check，三個 put 附 capture（擷取檔的路徑）。
 退出碼：0 成功；2 輸入不對，或沒有通過核對（沒有存任何東西）。
 """
 import argparse
@@ -50,13 +50,22 @@ PAYLOAD_KEYS = {
 }
 
 
-def reader_hash(path=READER):
-    """讀取腳本兩個標記行之間的文字的雜湊。換行一律當成 LF（用文字模式讀檔就會轉換），跟腳本在瀏覽器裡算的方式相同。"""
+def check_code(text):
+    """跟讀取腳本給的核對碼算法相同：雜湊的前 12 個字。"""
+    return common.sha256_text(text)[:12]
+
+
+def reader_text(path=READER):
+    """讀取腳本兩個標記行之間的文字。換行一律當成 LF（用文字模式讀檔就會轉換），跟腳本在瀏覽器裡算核對碼的方式相同。"""
     with open(path, encoding="utf-8") as f:
         function = READER_FUNCTION.search(f.read())
     if not function:
         raise Refused(f"{path} 裡找不到標記行 // BEGIN reader 與 // END reader")
-    return common.sha256_text(function[1])
+    return function[1]
+
+
+def reader_hash(path=READER):
+    return common.sha256_text(reader_text(path))
 
 
 def payload_hash(capture):
@@ -143,7 +152,7 @@ def index_problems(payload):
 def payload_problems(payload):
     """要存的內容有哪些地方不合規定。三種來源都要通過。"""
     if payload["complete"] is not True:
-        return ["網頁沒有讀完整：可能沒有登入、沒有權限，或開錯頁面"]
+        return ["網頁沒有讀完整：可能沒有登入、沒有權限、開錯頁面，或有隱藏的欄（讀取腳本回傳的 hiddenColumns）"]
     problems = [] if is_book_id(payload["book_id"]) else ["試算表編號不對：只能有英文字母、數字、底線、連字號"]
     return problems + list(sheet_problems(payload) if payload["kind"] == "sheet" else index_problems(payload))
 
@@ -194,11 +203,11 @@ def join_pieces(a):
 
 
 def check_no_piece_left_out(text, a):
-    """內容跟雜湊不同、後面又還有暫存的段：是 --pieces 寫少了。內容對得上時，多的是上一次讀取留下的，不用管。"""
+    """內容跟核對碼不同、後面又還有暫存的段：是 --pieces 寫少了。內容對得上時，多的是上一次讀取留下的，不用管。"""
     stored = sorted(int(name.removesuffix(".json")) for name in os.listdir(pieces_folder(a)) if DIGITS.fullmatch(name.removesuffix(".json")))
     more = [str(i) for i in stored if i >= a.pieces]
-    if more and common.sha256_text(text) != a.sha256:
-        raise Refused(f"前 {a.pieces} 段接起來跟讀取腳本算的雜湊不同，另外還暫存了第 {'、'.join(more)} 段；--pieces 要寫全部的段數。各段都還留著")
+    if more and check_code(text) != a.check:
+        raise Refused(f"前 {a.pieces} 段接起來跟讀取腳本算的核對碼不同，另外還暫存了第 {'、'.join(more)} 段；--pieces 要寫全部的段數。各段都還留著")
 
 
 def read_exactly(path):
@@ -207,12 +216,12 @@ def read_exactly(path):
         return f.read()
 
 
-def check_hashes(text, a):
-    """核對內容與讀取腳本的雜湊；兩個都不同時一起說明，免得送兩次才知道。"""
+def compare_checks(text, a):
+    """核對內容與讀取腳本的核對碼；兩個都不同時一起說明，免得送兩次才知道。"""
     problems = []
-    if common.sha256_text(text) != a.sha256:
-        problems.append("內容的雜湊跟讀取腳本算的不同，有地方抄錯或漏抄")
-    if a.reader_sha256 != reader_hash():
+    if check_code(text) != a.check:
+        problems.append("內容的核對碼跟讀取腳本算的不同，有地方抄錯或漏抄")
+    if a.reader_check != check_code(reader_text()):
         problems.append("在瀏覽器執行的讀取腳本跟 repo 裡的 sheet_reader.js 不同，請重新貼上整段再讀一次")
     if problems:
         raise Refused(*problems)
@@ -229,14 +238,14 @@ def parse_payload(text):
     return payload
 
 
-def do_reader_hash(a):
-    return {"sha256": reader_hash(a.file)}
+def do_reader_check(a):
+    return {"check": check_code(reader_text(a.file))}
 
 
 def do_piece(a):
     text = sys.stdin.read().rstrip("\r\n")
-    if common.sha256_text(text) != a.sha256:
-        raise Refused(f"第 {a.index} 段跟讀取腳本算的雜湊不同，沒有存；請重送這一段")
+    if check_code(text) != a.check:
+        raise Refused(f"第 {a.index} 段跟讀取腳本算的核對碼不同，沒有存；請重送這一段")
     common.write_json_atomic(piece_path(a, a.index), text)
     return {}
 
@@ -249,7 +258,7 @@ def do_put(a):
     else:
         text = read_exactly(a.file)
     try:
-        check_hashes(text, a)
+        compare_checks(text, a)
         return save(a, parse_payload(text), "browser")
     finally:
         shutil.rmtree(pieces_folder(a), ignore_errors=True)
@@ -304,18 +313,18 @@ def build_parser():
     where.add_argument("--dir", required=True, type=existing_folder, help="擷取檔放在哪個資料夾（測試階段資料夾的 lists/raw）")
     where.add_argument("--name", required=True, type=capture_name, help="擷取檔的名稱，不含 .json")
 
-    p = actions.add_parser("reader-hash", help="算讀取腳本的雜湊")
+    p = actions.add_parser("reader-check", help="算讀取腳本的核對碼")
     p.add_argument("--file", default=READER, help="讀取腳本（預設是 repo 裡的 sheet_reader.js）")
-    p.set_defaults(do=do_reader_hash)
+    p.set_defaults(do=do_reader_check)
 
     p = actions.add_parser("piece", parents=[where], help="暫存瀏覽器取出的一段內容（從標準輸入）")
     p.add_argument("--index", required=True, type=whole_number(0), help="第幾段，從 0 起")
-    p.add_argument("--sha256", required=True, help="讀取腳本算的這一段的雜湊")
+    p.add_argument("--check", required=True, help="讀取腳本算的這一段的核對碼")
     p.set_defaults(do=do_piece)
 
     p = actions.add_parser("put", parents=[where], help="核對瀏覽器讀到的內容並存檔")
-    p.add_argument("--sha256", required=True, help="讀取腳本算的全部內容的雜湊")
-    p.add_argument("--reader-sha256", required=True, help="讀取腳本回報的 readerSha256")
+    p.add_argument("--check", required=True, help="讀取腳本算的全部內容的核對碼")
+    p.add_argument("--reader-check", required=True, help="讀取腳本回報的 readerCheck")
     content = p.add_mutually_exclusive_group(required=True)
     content.add_argument("--pieces", type=whole_number(1), help="總共幾段；每一段都要先用 piece 暫存")
     content.add_argument("--file", help="內容已經是一個檔案時，檔案的位置")

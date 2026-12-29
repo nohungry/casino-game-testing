@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""states.py — 一個項目的狀態怎麼決定、怎麼彙總。只有規則，不讀檔；由 status.py 使用。
+"""states.py — 一個項目的狀態怎麼決定、怎麼彙總。只有規則，不讀檔；status.py、audit.py、checks_append.py、bug_rules.py 都用這裡的規則。
+
+一筆結果列通不通過是 AI 寫的（kinds.judge 只看該寫的有沒有寫齊）。這裡不改它，只決定幾筆合起來算什麼、還差哪一步。
 
   - target_state()：一項在一個對象（一款遊戲、一個入口或整間遊戲商）上的狀態。
+  - review_of()：一筆結果複查過了沒有、同不同意。
+  - looked_again()：一筆更正是不是複查不同意以後才寫的；是的話當成複查過。
   - reopened()：裁決之後情況有沒有變，要不要重新確認。
   - roll_up()：一項在各款遊戲的狀態，合成這一項的狀態。
   - combine()：全檢表的一項同時由自己與幾個 case 判定時，合成一個狀態。
@@ -20,14 +24,16 @@ REASON_LABELS = {
     "newer_ruling_on_a_part": "裁決整項之後，又對其中一部分做了不同的裁決",
     "ruled": "測試人員裁決",
     "rows_rejected": "紀錄被拒絕",
+    "entry_changed": "清單或計畫改過，以前的結果不算，要重測",
+    "entrance_changed": "主要入口換過，從舊入口測的結果不算，要重測",
     "no_valid_row": "還沒有紀錄",
     "fail_then_pass": "先未通過後通過",
     "fail_not_reproduced": "未通過只出現一次，還沒重現",
     "answers_differ": "前後答案不同",
     "no_feature_and_pass": "一次說沒有這個功能，一次說通過",
     "lost_evidence_differs": "有一筆截圖被改過或不見了，它的結果跟其他的不同",
-    "auditor_disagrees": "複查不同意",
-    "first_no_feature": "第一次判定無此功能",
+    "auditor_disagrees": "複查看到的不同：重看截圖，用 corrects 再寫一筆",
+    "first_no_feature": "第一次判定沒有這個功能，請看一次",
     "cannot_test_unconfirmed": "無法測試，待確認",
     "all_cannot_test": "每款遊戲都無法測試",
     "precheck_says_exists": "事前確認說有這個功能",
@@ -41,10 +47,33 @@ WORST_FIRST = ("fail", "cannot_test", "no_feature", "pass", "answered")
 FIRST_MATCH = ("fail", "pending_human", "unaudited", "not_tested", "pass")
 
 
+def looked_again(row, audits):
+    """這一筆是不是複查不同意以後、AI 重看截圖寫的更正：它更正的那幾筆（corrects）裡，有一筆的不同意是在這一筆寫入以前記下的。
+
+    row 的 corrects 是 checks_validate 算過的：一筆只能被更正一次，所以複查不同意過的那一筆，只有第一筆更正它的算。
+    先後看時間：row 的 ts 是寫入的時間，audits 的 ts 是複查結果記下的時間，都是 common.now_ts() 的寫法，照字面比就是先後。
+    要晚於不同意的那一筆才算。更正寫在複查結果出來以前（例如複查包做好以後、比對以前），AI 還沒看過複查的意見，不算。
+    時間只到秒：同一秒寫的分不出先後，當成之前，照常送去複查。
+    """
+    return any(audit["seq"] in row["corrects"] and audit["state"] == "disagree" and audit["ts"] < row["ts"] for audit in audits)
+
+
+def review_of(row, audits):
+    """一筆結果列的複查：agree 同意、disagree 不同意；None 是還沒複查。
+
+    複查過不只一次時，有一次不同意就是不同意：那要由 AI 重看截圖、用 corrects 更正，不能靠再複查一次蓋掉。
+    這一筆自己沒有複查過、但它是複查不同意以後重看截圖寫的更正（looked_again）：當成複查過（agree），照它寫的算，不用再複查一次。
+    哪些結果列還要複查（audit.py）、狀態（target_state）、裁決記下的（as_ruled）、登記 Bug（bug_rules.py）用的都是這一個判斷。
+    """
+    own = {audit["state"] for audit in audits if audit["row_sha256"] == row["row_sha256"]}
+    if own:
+        return "disagree" if "disagree" in own else "agree"
+    return "agree" if looked_again(row, audits) else None
+
+
 def as_ruled(row, audits):
     """一筆結果列現在的值，以及複查是不是不同意。裁決時跟著記下來，之後不同就要重新確認。"""
-    disagreed = any(audit["row_sha256"] == row["row_sha256"] and audit["state"] == "disagree" for audit in audits)
-    return {**{key: row[key] for key in ("seq", "valid", "verdict", "answer")}, "disagreed": disagreed}
+    return {**{key: row[key] for key in ("seq", "valid", "verdict", "answer")}, "disagreed": review_of(row, audits) == "disagree"}
 
 
 def reopened(ruling, rows, audits):
@@ -73,15 +102,17 @@ def _verdict_of(rows):
 def target_state(rows, rulings, audits, remembered):
     """一個對象的狀態：{"state", "reason", "rows": [結果列的編號], "answer"}。
 
-    rows 與 rulings 是這個對象的結果列與有效的裁決，依編號排好；audits 是複查紀錄；
+    rows 與 rulings 是這個對象的結果列（checks_validate 算過的，要有 ts）與有效的裁決，依編號排好；audits 是複查紀錄（audit.jsonl）；
     remembered 是測試人員以前決定過「這間遊戲商沒有這個功能」。依序判斷，先符合的決定：
       1. 有裁決：照最新的裁決。裁決之後情況變了（reopened），就要重新確認。
-      2. 沒有算數的結果列：沒測。
+      2. 沒有算數的結果列：沒測。原因看最新的一筆：清單或計畫改過，或紀錄被拒絕。被後來的一筆更正的（corrected）不算數。
       3. 先未通過、後通過：待人工確認。未通過只有一次：還沒重現，算沒測。
-         一次無此功能、一次通過，或答案前後不同：待人工確認。
+         一次無此功能、一次通過，或答案前後不同：待人工確認。看得出是哪一筆寫錯的，用 corrects 更正它就不會到這裡。
       4. 有結果、但截圖後來被改過或不見的那幾筆不算數；把它們算進去結果會不同時，待人工確認。
-      5. 其他取最差的結果，而且決定結果的那幾筆都要複查過：不同意就待人工確認，還沒複查就待複查。
-      6. 第一次判定無此功能：待人工確認。
+      5. 其他取最差的結果，而且決定結果的那幾筆都要複查過（review_of）。
+         複查不同意：算沒測，原因是 auditor_disagrees。不用重測、也不問測試人員：AI 重看截圖，用 corrects 再寫一筆。還沒複查：待複查。
+         不同意記下以後才寫的那一筆更正當成複查過；之前就寫好的更正照常要複查（looked_again）。
+      6. 第一次判定無此功能：直接算無此功能，原因是 first_no_feature；報告另外列出來，請測試人員看一次。
     """
     numbers = [row["seq"] for row in rows]
 
@@ -94,19 +125,20 @@ def target_state(rows, rulings, audits, remembered):
         return state("pending_human", why) if why else state(newest["verdict"], "ruled", newest["answer"])
     counted = [row for row in rows if row["valid"] and row["evaluated"]]
     if not counted:
-        return state("not_tested", "rows_rejected" if rows else "no_valid_row")
+        rejected = "entry_changed" if rows and "entry_changed" in rows[-1]["problems"] else "rows_rejected"
+        return state("not_tested", rejected if rows else "no_valid_row")
     verdict, reason = _verdict_of(counted)
     if reason:
         return state("not_tested" if reason == "fail_not_reproduced" else "pending_human", reason)
     if _verdict_of([row for row in rows if row["evaluated"]]) != (verdict, None):
         return state("pending_human", "lost_evidence_differs")
-    to_review = {row["row_sha256"] for row in counted if row["verdict"] == verdict and row["needs_audit"]}
-    if any(audit["row_sha256"] in to_review and audit["state"] == "disagree" for audit in audits):
-        return state("pending_human", "auditor_disagrees")
-    if to_review - {audit["row_sha256"] for audit in audits}:
+    reviews = [review_of(row, audits) for row in counted if row["verdict"] == verdict and row["needs_audit"]]
+    if "disagree" in reviews:
+        return state("not_tested", "auditor_disagrees")
+    if None in reviews:
         return state("unaudited")
     if verdict == "no_feature" and not remembered:
-        return state("pending_human", "first_no_feature")
+        return state("no_feature", "first_no_feature")
     return state(verdict, answer=counted[-1]["answer"])
 
 

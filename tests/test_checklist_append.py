@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""checks_append.py：結果、裁決、少測、替補的寫入規定。
+"""checks_append.py：結果、裁決、少測、替補的寫入規定。結果是 AI 寫的，程式只看該寫的有沒有寫齊；沒寫齊的當場擋下。
 
 資料全部是編造的；要驗證的那一次用命令列執行，準備樣本的在同一個行程裡執行，純函式直接呼叫。
 """
@@ -30,11 +30,15 @@ class Append(unittest.TestCase):
         return self.cli("ruling", "--item", item, "--provider", provider, *args, s=s, stdin=quote)
 
     G = staticmethod(lambda g: {"game": g, "entrance": None})
+    LOOKED = {"looked_at": "畫面", "seen": "正常"}
 
     def test_row_gets_sequence_time_and_evidence_details(self):
         self.assertEqual([add_row(self, self.s, x).returncode for x in ("case/1", "廠商名稱#1")], [0, 0])
         a, b = jsonl(self.s, "checks.jsonl")
         self.assertEqual((a["seq"], b["seq"], a["type"], a["scope"]), (1, 2, "row", "provider"))
+        self.assertEqual(list(a), ["type", "seq", "ts", "label", "scope", "basis_sha256", "item_id", "provider", "platform", "target", "kind", "verdict", "observed",
+                                   "evidence", "reason_code", "note", "corrects", "method"])  # 沒有 from_logs
+        self.assertEqual(a["corrects"], [])
         self.assertEqual(a["label"], "case 1 遊戲入口／遊戲商入口／電腦版：看{遊戲商}的遊戲商入口")
         self.assertRegex(a["ts"], r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$")
         self.assertEqual(len(a["evidence"][0]["sha256"]), 64)
@@ -157,7 +161,8 @@ class Append(unittest.TestCase):
 
     def test_ruling_needs_an_observation_with_evidence_of_the_current_plan(self):
         rule = lambda: self.ruling("case/1", "--verdict", "pass")
-        self.assertEqual(add_row(self, self.s, "case/1", evidence=[]).returncode, 0)  # written, but never counts
+        self.assertEqual(rule(), 2)  # 什麼都還沒看
+        self.assertEqual(add_old_row(self, self.s, "case/1", evidence=[]).returncode, 0)  # 舊版寫的、沒有截圖的列：從來不算數
         self.assertEqual(rule(), 2)
         add_row(self, self.s, "case/1")
         self.assertEqual(rule(), 0)
@@ -394,9 +399,9 @@ class Append(unittest.TestCase):
     def test_failed_launches_that_do_not_count_do_not_allow_a_substitute(self):
         s, _ = self.fresh()
         sub = lambda: self.cli("substitute", "--provider", "甲", "--from", "G1", "--to", "G6", s=s)
-        fail = lambda **kw: self.assertEqual(add_row(self, s, "遊戲入口圖#1", target=self.G("G1"), verdict="fail", **kw).returncode, 0)
+        fail = lambda write=add_row, **kw: self.assertEqual(write(self, s, "遊戲入口圖#1", target=self.G("G1"), verdict="fail", **kw).returncode, 0)
         for _ in range(3):
-            fail(evidence=[])
+            fail(add_old_row, evidence=[])  # 舊版寫的、沒有截圖的列
         self.assertEqual(sub(), 2)
         for _ in range(3):
             fail()
@@ -490,6 +495,191 @@ class Append(unittest.TestCase):
             self.assertEqual(add_row(self, self.s, item, method="supplement").returncode, 0)
         self.assertEqual([row["method"] for row in jsonl(self.s, "checks.jsonl")], ["case", "supplement"])
 
+    def several(self, *rows, s=None):
+        """一個檔案好幾筆，一起寫；回傳（退出碼, 最後一行）。"""
+        path = os.path.join(temp_dir(self), "rows.json")
+        write_json(path, list(rows))
+        r = call("checks_append.py", "row", "--session", s or self.s, "--file", path)
+        return r.returncode, last_json(r)
+
+    def test_several_rows_in_one_file(self):
+        rows = [row(self.s, "遊戲動畫#1", target=self.G(g)) for g in ("G1", "G2")]
+        self.assertEqual(self.several(*rows, row(self.s, "case/1")), (0, {"ok": True, "seqs": [1, 2, 3]}))
+        self.assertEqual(self.several(row(self.s, "廠商名稱#1")), (0, {"ok": True, "seqs": [4]}))
+        self.assertEqual(last_json(add_row(self, self.s, "case/1")), {"ok": True, "seq": 5})
+        self.assertEqual([(x["seq"], x["target"]["game"]) for x in jsonl(self.s, "checks.jsonl")], [(1, "G1"), (2, "G2"), (3, None), (4, None), (5, None)])
+
+    def test_one_bad_row_and_none_is_written(self):
+        """全部檢查過才寫，每一筆不行的都說出是第幾筆。"""
+        good = lambda **over: row(self.s, "case/1", **over)
+        shot = [evidence(self.s)]
+        for name, rows, words in (
+            ("two_of_four", [good(), good(verdict="ok"), good(), good(evidence=["evidence/nope.png"])], ["第 2 筆：verdict 只能是", "第 4 筆：沒有這個證據檔"]),
+            ("the_same_observation_twice", [good(evidence=shot), good(evidence=shot)], ["第 2 筆：這張截圖已經用在同一項"]),
+            ("not_an_object", [good(), "x"], ["第 2 筆：缺少欄位"]),
+            ("list_in_a_list", [[good()]], ["第 1 筆：缺少欄位"]),
+            ("empty", [], ["空的清單"]),
+        ):
+            with self.subTest(name):
+                rc, said = self.several(*rows)
+                self.assertEqual((rc, len(said["problems"])), (2, len(words)), said)
+                for problem, word in zip(said["problems"], words):
+                    self.assertIn(word, problem)
+                self.assertEqual(jsonl(self.s, "checks.jsonl"), [])
+
+    ANIM = "遊戲動畫#1"
+
+    def same_shots(self, count=3, name=b"playing", s=None):
+        """內容固定的幾張截圖，每次都是新的檔名；一張比一張晚一秒。"""
+        return [evidence(s or self.s, age=count - n, content=PNG + name + bytes([n])) for n in range(count)]
+
+    def test_a_screenshot_of_one_game_does_not_prove_another(self):
+        self.assertEqual(add_row(self, self.s, self.ANIM, target=self.G("G1"), evidence=self.same_shots()).returncode, 0)
+        for name, shots in (("all", self.same_shots()), ("one_of_three", [*self.same_shots(1), evidence(self.s), evidence(self.s)])):
+            with self.subTest(name):
+                r = add_row(self, self.s, self.ANIM, target=self.G("G2"), evidence=shots)
+                self.assertEqual(r.returncode, 2)
+                self.assertIn("已經當成別款遊戲的證據（第 1 筆：電子/測試內容/遊戲動畫#1，甲，G1）", last_json(r)["problems"][0])
+                self.assertEqual(shots[1] in last_json(r)["problems"][0], name == "all")  # 只說是哪幾張
+        self.assertEqual(add_row(self, self.s, self.ANIM, target=self.G("G2")).returncode, 0)
+        self.assertEqual(len(jsonl(self.s, "checks.jsonl")), 2)
+
+    def test_shots_shared_inside_one_file_are_found_too(self):
+        rows = [row(self.s, self.ANIM, target=self.G(g), evidence=self.same_shots()) for g in ("G1", "G2", "G3")]
+        rc, said = self.several(row(self.s, "case/1"), *rows)
+        self.assertEqual((rc, [problem[:6] for problem in said["problems"]]), (2, ["第 3 筆：", "第 4 筆："]))
+        self.assertIn("這個檔案的第 2 筆", said["problems"][0])
+        self.assertEqual(jsonl(self.s, "checks.jsonl"), [])
+
+    def test_games_of_two_providers_are_different_games(self):
+        s, _ = self.fresh(session_kw=dict(providers=[("甲", "電子"), ("丁", "電子")]))
+        for name, rc in (("甲", 0), ("丁", 2)):
+            self.assertEqual(add_row(self, s, self.ANIM, provider=name, evidence=self.same_shots(s=s)).returncode, rc)
+
+    def test_when_a_screenshot_may_be_used_again(self):
+        self.assertEqual(add_row(self, self.s, self.ANIM, target=self.G("G1"), evidence=self.same_shots()).returncode, 0)
+        found = lambda places: {"searched": [{"place": "遊戲選單", "evidence": n} for n in range(places)]}
+        for name, item, over, rc in (
+            ("another_item_of_the_same_game", "case/2", dict(target=self.G("G1")), 0),
+            ("an_item_of_the_whole_provider", "case/1", {}, 0),
+            ("none_of_them_opens", self.ANIM, dict(target=self.G("G2"), verdict="fail"), 0),
+            ("cannot_be_tested", self.ANIM, dict(target=self.G("G3"), verdict="cannot_test", reason_code="environment_down"), 0),
+            ("no_feature_with_a_screen_of_its_own", self.ANIM, dict(target=self.G("G4"), verdict="no_feature", observed=found(4), own=1), 0),
+            ("no_feature_without_one", self.ANIM, dict(target=self.G("G5"), verdict="no_feature", observed=found(3)), 2),
+        ):
+            with self.subTest(name):
+                shots = self.same_shots() + [evidence(self.s) for _ in range(over.pop("own", 0))]
+                self.assertEqual(add_row(self, self.s, item, evidence=shots, **over).returncode, rc)
+
+    def test_a_screenshot_may_be_shared_by_items_that_are_not_about_launch_or_motion(self):
+        """只管「開啟遊戲」與動畫的項目：其他項目，一張後台注單或大廳的截圖可以證明好幾款遊戲。"""
+        s, _ = self.fresh(entries=lambda entries: edit("金額顯示#1", kind="money", needs=["look", "bet"], will_test=True, skip_reason=None)(entries))
+        page = lambda: self.same_shots(1, b"one page with several games", s=s)
+        for item, game, rc in (("case/2", "G1", 0), ("case/2", "G2", 0),  # 以前看畫面的項目一律擋下
+                               ("金額顯示#1", "G1", 0), ("金額顯示#1", "G2", 0), ("遊戲入口圖#1", "G3", 2)):
+            with self.subTest(item, game=game):
+                r = add_row(self, s, item, target=self.G(game), evidence=page())
+                self.assertEqual((r.returncode, "已經當成別款遊戲的證據" in r.stdout), (rc, rc == 2), r.stdout)
+        self.assertEqual(add_row(self, s, "遊戲入口圖#1", target=self.G("G3"), verdict="fail", evidence=page()).returncode, 0)  # 未通過不限制
+
+    def test_a_corrected_row_is_not_the_evidence_of_another_game(self):
+        """截圖記到別款遊戲去了：更正那一筆以後，這張截圖才能用在它真正的那一款。"""
+        shots = lambda: self.same_shots(name=b"the game that was opened")
+        wrong = last_json(add_row(self, self.s, self.ANIM, target=self.G("G1"), evidence=shots()))["seq"]
+        self.assertEqual(add_row(self, self.s, self.ANIM, target=self.G("G2"), evidence=shots()).returncode, 2)
+        self.assertEqual(add_row(self, self.s, self.ANIM, target=self.G("G1"), corrects=[wrong], note="那三張是另一款遊戲的畫面，重新拍了").returncode, 0)
+        self.assertEqual(add_row(self, self.s, self.ANIM, target=self.G("G2"), evidence=shots()).returncode, 0)
+
+    def money(self):
+        """計畫裡金額顯示（下注金額，逐款遊戲）也要測的測試階段。"""
+        return self.fresh(entries=lambda entries: edit("金額顯示#1", kind="money", needs=["look", "bet"], will_test=True, skip_reason=None)(entries))[0]
+
+    BETS = [{"member": "member01", "game": "G1", "stake": "1.00", "before": "1,000.00", "after": "999.50", "win": "0.50", "bill_no": None, "round_no": None,
+             "at": "2026-12-29 15:02:11", "note": None}]
+
+    def test_every_kind_is_written_by_the_ai(self):
+        """金額的項目也是 AI 自己算、自己寫結果：以前 pass、fail 只能由程式從下注紀錄寫，其他的鍵沒寫齊也會擋下。"""
+        s = self.money()
+        seen = "下注前 1,000.00，投注 1.00，贏分 0.50，結算後 999.50；1000.00−1.00+0.50=999.50，相符"
+        for game, verdict, observed in (
+            ("G1", "pass", {"looked_at": "最低投注額下一注", "seen": seen, "bets": self.BETS, "values": {"投注報表總計": "16,424.53"}, "shots": ["結算後"]}),
+            ("G2", "fail", {"looked_at": "最低投注額下一注", "seen": "下注前 1,000.00，投注 1.00，沒有中獎，結算後 998.00；少了 1.00"}),
+            ("G3", "pass", {**self.LOOKED, "bets": [], "自己加的": {"rounds": 3, "free": [True, None]}}),  # 其他的鍵原樣存
+            ("G4", "cannot_test", {}),
+            ("G5", "no_feature", {"searched": [{"place": "遊戲選單", "evidence": 0}]}),
+        ):
+            with self.subTest(verdict, game=game):
+                r = add_row(self, s, "金額顯示#1", target=self.G(game), verdict=verdict, observed=observed, reason_code="no_win_in_rounds" if verdict == "cannot_test" else None)
+                self.assertEqual(r.returncode, 0, r.stdout)
+                self.assertEqual(jsonl(s, "checks.jsonl")[-1]["observed"], observed)
+        self.assertEqual(run("checks_validate.py", "--session", s).returncode, 0)  # 寫得進去的，重算時就算數
+        self.assertEqual([(row["valid"], row["verdict"]) for row in load(s, "checks-validated.json")["rows"]],
+                         [(True, "pass"), (True, "fail"), (True, "pass"), (True, "cannot_test"), (True, "no_feature")])
+
+    def test_there_is_no_from_logs(self):
+        r = run("checks_append.py", "from-logs", "--session", self.s, "--provider", "甲")
+        self.assertEqual((r.returncode, last_json(r)["ok"]), (2, False))
+        self.assertIn("from-logs", last_json(r)["problems"][0])
+
+    def test_an_incomplete_row_is_refused_and_told_what_to_add(self):
+        """該寫的沒有寫齊、或程式會看的鍵型態不對：不寫入，並說出要補什麼。每一種檢查都一樣。"""
+        s = self.money()
+        still = lambda: [evidence(s, age=age, content=PNG + b"nothing moves") for age in (2, 1, 0)]
+        for name, suffix, over, words in (
+            ("no_evidence", "case/1", dict(evidence=[]), "沒有證據檔：evidence 至少要有一張"),
+            ("nothing_looked_at", "case/1", dict(observed={"seen": "正常"}), "沒有寫看了什麼、看到什麼：通過、未通過都要在 observed 寫 looked_at"),
+            ("nothing_seen_on_a_fail", "case/1", dict(verdict="fail", observed={"looked_at": "畫面"}), "looked_at（看了什麼）與 seen（看到什麼"),
+            ("seen_is_only_punctuation", "case/1", dict(observed={"looked_at": "畫面", "seen": "…"}), "都要有字"),
+            ("text_match_with_the_texts_only", "廠商名稱#1", dict(observed={"a": {"where": "前台", "text": "甲"}, "b": {"where": "後台", "text": "甲"}}), "looked_at"),
+            ("money_with_the_numbers_only", "金額顯示#1", dict(target=self.G("G1"), observed={"bets": self.BETS}), "有金額的寫出讀到的數字與算式"),
+            ("no_reason", "case/1", dict(verdict="cannot_test"), "沒有寫無法測試的原因：無法測試要在 reason_code 寫原因，只能是 no_win_in_rounds（輪數上限內沒有中獎）"),
+            ("unknown_reason", "金額顯示#1", dict(target=self.G("G1"), verdict="cannot_test", reason_code="later"), "environment_down（環境不通）"),
+            ("places_not_searched", "case/1", dict(verdict="no_feature", observed={}), "該找的地方沒有找完：無此功能要在 observed.searched 寫出計畫列的每一個地方（遊戲選單）"),
+            ("another_place_searched", "case/1", dict(verdict="no_feature", observed={"searched": [{"place": "大廳", "evidence": 0}]}), "計畫列的每一個地方（遊戲選單）"),
+            ("answer_not_allowed", "是否有大廳#1", dict(observed={"answer": "也許"}), "答案不在可選的答案裡：observed.answer 只能是 是、否"),
+            ("no_answer", "是否有大廳#1", dict(observed=self.LOOKED), "observed.answer 只能是 是、否"),
+            ("motion_with_two_screenshots", "遊戲動畫#1", lambda: dict(evidence=[evidence(s, age=1), evidence(s)]), "動畫要三張不同時間的截圖：這一項看的是有沒有在動"),
+            ("motion_with_one_picture_three_times", "遊戲動畫#1", lambda: dict(evidence=still()), "看不出有在動：畫面真的沒有動，verdict 寫 fail"),
+            ("bets_not_a_list", "金額顯示#1", dict(target=self.G("G1"), observed={**self.LOOKED, "bets": self.BETS[0]}), "observed 的 bets 要是清單，一注一個物件"),
+            ("a_bet_is_a_number_of_the_old_log", "金額顯示#1", dict(target=self.G("G1"), observed={**self.LOOKED, "bets": ["B1"]}), "observed 的 bets 要是清單"),
+            ("an_amount_is_a_number", "金額顯示#1", dict(target=self.G("G1"), observed={**self.LOOKED, "bets": [{**self.BETS[0], "stake": 1.0}]}), "金額照畫面上的字寫、加引號"),
+            ("values_not_an_object", "case/1", dict(observed={**self.LOOKED, "values": ["16,424.53"]}), "observed 的 values 要是物件，值都是文字"),
+            ("a_value_is_a_number", "case/1", dict(observed={**self.LOOKED, "values": {"投注報表總計": 16424.53}}), "observed 的 values 要是物件"),
+            ("a_value_is_null", "case/1", dict(observed={**self.LOOKED, "values": {"投注報表總計": None}}), "observed 的 values 要是物件"),
+            ("shots_not_texts", "case/1", dict(observed={**self.LOOKED, "shots": [1]}), "observed 的 shots 要是文字的清單"),
+            ("fewer_shots_than_evidence", "case/1", dict(observed={**self.LOOKED, "shots": []}), "observed 的 shots 要跟 evidence 一樣多（1 個）"),
+            ("more_shots_than_evidence", "case/1", dict(observed={**self.LOOKED, "shots": ["下注前", "結算後"]}), "observed 的 shots 要跟 evidence 一樣多（1 個）"),
+            ("a_place_is_a_text", "廠商名稱#1", dict(observed={**self.LOOKED, "a": "甲", "b": "甲"}), 'observed 的 a 要是{"where"'),
+            ("a_place_on_another_kind", "case/1", dict(observed={**self.LOOKED, "b": {"where": "後台"}}), 'observed 的 b 要是{"where"'),
+        ):
+            with self.subTest(name):
+                r = add_row(self, s, suffix, **(over() if callable(over) else over))
+                self.assertEqual(r.returncode, 2, r.stdout)
+                self.assertIn(words, "\n".join(last_json(r)["problems"]))
+                self.assertEqual(jsonl(s, "checks.jsonl"), [])
+        r = add_row(self, s, "case/1", observed={"looked_at": 1, "seen": 2, "values": 3})  # 每一個不對的鍵都說
+        self.assertEqual([problem.split(" 要是")[0] for problem in last_json(r)["problems"]], ["observed 的 looked_at", "observed 的 seen", "observed 的 values"])
+
+    def test_what_may_be_left_out_of_observed(self):
+        """bets、values、shots、a、b 都可以不寫；寫了、型態也對就收。"""
+        both = {"a": {"where": "前台", "text": "甲"}, "b": {"where": "後台", "text": "乙"}}
+        for name, suffix, observed, reminded in (
+            ("nothing_more", "case/1", self.LOOKED, False),
+            ("one_caption_for_each_screenshot", "case/1", {**self.LOOKED, "shots": ["大廳"]}, False),
+            ("texts_that_differ_and_a_pass", "廠商名稱#1", {**self.LOOKED, **both}, True),  # 只印提醒，結果照 AI 寫的
+            ("texts_on_another_kind", "case/1", {**self.LOOKED, **both}, True),
+            ("only_one_side", "廠商名稱#1", {**self.LOOKED, "a": both["a"]}, False),
+            ("the_same_text_on_both_sides", "廠商名稱#1", {**self.LOOKED, "a": both["a"], "b": {"where": "後台", "text": " 甲 "}}, False),
+            ("null_for_what_was_not_read", "case/1", {**self.LOOKED, "bets": [{"stake": "1.00", "win": None}], "values": {}}, False),
+        ):
+            with self.subTest(name):
+                r = add_row(self, self.s, suffix, observed=observed)
+                self.assertEqual(r.returncode, 0, r.stdout)
+                self.assertEqual(jsonl(self.s, "checks.jsonl")[-1]["observed"], observed)
+                self.assertEqual((f"提醒：第 {last_json(r)['seq']} 筆" in r.stderr, "兩處文字不同" in r.stderr), (reminded, reminded), r.stderr)
+        r = add_row(self, self.s, "廠商名稱#1", verdict="fail", observed={**self.LOOKED, **both})  # 寫未通過就沒有什麼好提醒的
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+
     def test_programs_that_write_at_the_same_time_lose_nothing(self):
         """兩個視窗接著做同一次測試：每一筆都要在，編號不能重複。"""
         folder, started = temp_dir(self), []
@@ -512,12 +702,178 @@ class Append(unittest.TestCase):
         self.assertEqual(sorted(key.split("|")[1] for key in load(self.home, "decisions.json")["no_feature"]), sorted(["甲", "乙", "丁"]))
 
     def test_a_damaged_line_of_the_other_logs_can_be_voided(self):
-        for log in ("audit.jsonl", "plan-changes.jsonl"):
+        logs = ("audit.jsonl", "plan-changes.jsonl", "settings-journal.jsonl", "findings.jsonl", "bugs.jsonl")
+        for log in (*logs, "bets.jsonl", "movements.jsonl", "bills.jsonl"):
             append_bytes(os.path.join(self.s, log), b'{"type":')
         void = lambda log, line: self.cli("void-line", "--log", log, "--line", line, stdin="當機留下的，作廢")
-        self.assertEqual([void("audit.jsonl", "1"), void("plan-changes.jsonl", "1")], [0, 0])
+        self.assertEqual([void(log, "1") for log in logs], [0] * len(logs))
         self.assertEqual([void("audit.jsonl", "2"), void("plan.json", "1")], [2, 2])
-        self.assertEqual([(x["log"], x["line"]) for x in jsonl(self.s, "checks.jsonl")], [("audit.jsonl", 1), ("plan-changes.jsonl", 1)])
+        self.assertEqual([void(log, "1") for log in ("bets.jsonl", "movements.jsonl", "bills.jsonl")], [2, 2, 2])  # 已經沒有這幾個紀錄檔
+        self.assertEqual([(x["log"], x["line"]) for x in jsonl(self.s, "checks.jsonl")], [(log, 1) for log in logs])
+
+
+class Corrects(unittest.TestCase):
+    """用新的一筆更正之前看錯或寫錯的結果列。"""
+
+    IMG = "遊戲入口圖#1"
+    G = staticmethod(lambda g: {"game": g, "entrance": None})
+
+    def setUp(self):
+        self.s, self.home = std_session(self, providers=[("甲", "電子"), ("乙", "電子")])
+        mk_plan(self.s)
+        approve(self, self.s, self.home)
+
+    def add(self, suffix="case/1", **over):
+        r = add_row(self, self.s, suffix, **over)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        return last_json(r)["seq"]
+
+    def shots_of(self, seq):
+        return [file["path"] for file in jsonl(self.s, "checks.jsonl")[seq - 1]["evidence"]]
+
+    def test_a_row_names_the_rows_it_corrects(self):
+        first, second = self.add(verdict="fail"), self.add(verdict="fail")
+        third = self.add(corrects=[second, first, second], note="前兩筆把載入中的畫面當成破圖")
+        self.assertEqual(jsonl(self.s, "checks.jsonl")[third - 1]["corrects"], [second, first])  # 不重複
+        self.assertEqual(self.add(corrects=[]), 4)  # 沒有要更正的，不用寫原因
+
+    def test_the_screenshots_of_the_corrected_row_may_be_used_again(self):
+        """同一張截圖重看以後改結果，不用重新操作；沒有寫 corrects 就照舊擋下。"""
+        first = self.add(verdict="fail")
+        shots = self.shots_of(first)
+        r = add_row(self, self.s, "case/1", evidence=shots)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn(f"已經用在同一項的另一次觀測（第 {first} 筆）", last_json(r)["problems"][0])
+        self.assertIn("在 corrects 寫它的編號、在 note 寫原因", last_json(r)["problems"][0])  # 說出怎麼更正
+        second = self.add(evidence=shots, corrects=[first], note="重看截圖：圖有出來，只是還在載入")
+        r = add_row(self, self.s, "case/1", verdict="fail", evidence=shots)
+        self.assertEqual(r.returncode, 2)  # 第一筆被更正了，這張現在是第二筆的截圖：不更正它就不能再用
+        self.assertIn(f"已經用在同一項的另一次觀測（第 {second} 筆）", last_json(r)["problems"][0])
+        third = self.add(verdict="fail", evidence=shots, corrects=[second], note="還是破圖")  # 更正過的再更正一次：第一筆早就不算數，不用（也不能）再寫它
+        self.assertEqual(jsonl(self.s, "checks.jsonl")[third - 1]["corrects"], [second])
+
+    def test_a_row_that_was_corrected_cannot_be_corrected_again(self):
+        """已經被更正過的列不能再寫進 corrects：不然複查不同意過的那一筆可以一再被引用，引用它的每一筆都不用複查。說明要說出現在該更正哪一筆。"""
+        def refused(corrects, *words):
+            before = len(jsonl(self.s, "checks.jsonl"))
+            r = add_row(self, self.s, "case/1", corrects=corrects, note="重看截圖以後更正")
+            self.assertEqual((r.returncode, len(jsonl(self.s, "checks.jsonl"))), (2, before), r.stdout)
+            for text in words:
+                self.assertIn(text, last_json(r)["problems"][0])
+
+        first = self.add()
+        second = self.add(corrects=[first], note="複查看到的不同，重看截圖")
+        once = "一筆結果列只能被更正一次"
+        refused([first], f"corrects 寫的第 {first} 筆已經被第 {second} 筆更正過；{once}。要更正的話，更正第 {second} 筆：corrects 寫 [{second}]")
+        refused([first, second], f"第 {first} 筆已經被第 {second} 筆更正過")  # 連同更正它的那一筆一起寫也不行
+        refused([second, first], f"第 {first} 筆已經被第 {second} 筆更正過")
+        third = self.add(corrects=[second], note="第二筆的說明寫得不清楚")  # 對照：更正的是更正它的那一筆
+        refused([first], f"第 {first} 筆已經被第 {second} 筆更正過，第 {second} 筆後來又被第 {third} 筆更正；{once}。要更正的話，更正第 {third} 筆：corrects 寫 [{third}]")
+        refused([second], f"第 {second} 筆已經被第 {third} 筆更正過；{once}。要更正的話，更正第 {third} 筆：corrects 寫 [{third}]")
+        other = self.add("廠商名稱#1")  # 對照：別項沒有被更正過的列照常可以更正
+        self.add("廠商名稱#1", corrects=[other], note="名稱看錯了")
+        self.assertEqual([row["corrects"] for row in jsonl(self.s, "checks.jsonl")], [[], [first], [second], [], [other]])
+
+    def test_two_rows_of_one_file_cannot_correct_the_same_row(self):
+        first = self.add(verdict="fail")
+        path = os.path.join(temp_dir(self), "rows.json")
+        again = lambda: row(self.s, "case/1", corrects=[first], note="第一筆看錯了")
+        write_json(path, [again(), again()])
+        r = call("checks_append.py", "row", "--session", self.s, "--file", path)
+        self.assertEqual((r.returncode, len(jsonl(self.s, "checks.jsonl"))), (2, 1))
+        self.assertEqual(len(last_json(r)["problems"]), 1)
+        self.assertIn(f"第 2 筆：corrects 寫的第 {first} 筆已經被這個檔案的第 1 筆更正過；一筆結果列只能被更正一次。這個檔案的第 1 筆還沒寫入、不能被更正：這個檔案裡，更正它的只留一筆",
+                      last_json(r)["problems"][0])
+        write_json(path, [again(), row(self.s, "廠商名稱#1")])  # 對照：只有一筆更正它
+        self.assertEqual(call("checks_append.py", "row", "--session", self.s, "--file", path).returncode, 0)
+
+    def test_a_row_corrected_twice_in_an_old_log_is_corrected_by_the_first(self):
+        """舊的紀錄裡同一筆被更正兩次：算第一筆更正它的（跟 checks_validate 同一個算法），第二筆還算數，可以被更正。"""
+        first = self.add()
+        second = self.add(corrects=[first], note="重看截圖")
+        third = self.add()
+        records = jsonl(self.s, "checks.jsonl")
+        records[third - 1]["corrects"] = [first]
+        write_text(os.path.join(self.s, "checks.jsonl"), "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records))
+        r = add_row(self, self.s, "case/1", corrects=[first], note="再更正一次")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn(f"第 {first} 筆已經被第 {second} 筆更正過；一筆結果列只能被更正一次。要更正的話，更正第 {second} 筆", last_json(r)["problems"][0])
+        r = add_row(self, self.s, "case/1", evidence=self.shots_of(third))
+        self.assertIn(f"已經用在同一項的另一次觀測（第 {third} 筆）", last_json(r)["problems"][0])  # 第三筆沒有更正到誰，它自己還算數
+        self.add(evidence=self.shots_of(third), corrects=[third], note="第三筆的結論寫反了")
+        self.add(corrects=[second], note="第二筆也寫錯")
+
+    def test_what_cannot_be_corrected(self):
+        mine = self.add(self.IMG, target=self.G("G1"), verdict="fail")
+        other_game = self.add(self.IMG, target=self.G("G2"), verdict="fail")
+        other_item = self.add("遊戲動畫#1", target=self.G("G1"))
+        other_provider = self.add(self.IMG, target=self.G("G1"), provider="乙", verdict="fail")
+        ruling = ("ruling", "--session", self.s, "--item", "電子/測試內容/遊戲入口圖#1", "--provider", "甲", "--game", "G1", "--verdict", "fail")
+        ruled = last_json(call("checks_append.py", *ruling, stdin="這款打不開", home=self.home))["seq"]
+        why = "看錯了"
+        for name, corrects, note, words in (
+            ("a_row_that_does_not_exist", [99], why, "第 99 筆不是已經寫入的結果列"),
+            ("a_ruling", [ruled], why, f"第 {ruled} 筆不是已經寫入的結果列"),
+            ("another_game", [other_game], why, f"第 {other_game} 筆是 電子/測試內容/遊戲入口圖#1（甲，G2），跟這一筆不是同一項、同一間遊戲商、同一個對象"),
+            ("another_item", [other_item], why, "遊戲動畫#1（甲，G1）"),
+            ("another_provider", [other_provider], why, "（乙，G1）"),
+            ("one_of_them_is_another_game", [mine, other_game], why, f"第 {other_game} 筆"),
+            ("no_reason", [mine], "", "在 note 寫更正的原因"),
+            ("a_reason_of_punctuation", [mine], "…", "在 note 寫更正的原因"),
+            ("not_a_list", mine, why, "corrects 要是結果列編號的清單"),
+            ("a_text", [str(mine)], why, "corrects 要是結果列編號的清單"),
+            ("true", [True], why, "corrects 要是結果列編號的清單"),
+            ("null", None, why, "corrects 要是結果列編號的清單"),
+        ):
+            with self.subTest(name):
+                r = add_row(self, self.s, self.IMG, target=self.G("G1"), corrects=corrects, note=note)
+                self.assertEqual(r.returncode, 2, r.stdout)
+                self.assertIn(words, last_json(r)["problems"][0])
+                self.assertEqual(len(jsonl(self.s, "checks.jsonl")), 5)
+        self.add(self.IMG, target=self.G("G1"), corrects=[mine], note=why)
+
+    def test_after_the_plan_changed_the_old_screenshot_can_be_judged_again(self):
+        """改了預期，舊的結果不再算數；照新的預期重看原本的截圖、用 corrects 再寫一筆，就不用重新操作。"""
+        def checked():
+            rc = call("checks_validate.py", "--session", self.s).returncode
+            found = load(self.s, "checks-validated.json")
+            return rc, found["open"], {row["seq"]: (row["valid"], row["verdict"], row["problems"]) for row in found["rows"]}
+
+        first = self.add()
+        mk_plan(self.s, entries=edit("case/1", expect="別的預期"))
+        approve(self, self.s, self.home, replace=True)
+        self.assertEqual(checked(), (1, [first], {first: (False, None, ["entry_changed"])}))  # 對照：沒有更正以前要重測
+        second = self.add(evidence=self.shots_of(first), corrects=[first], note="預期改過了，照新的預期重看同一張截圖")
+        self.assertEqual(checked(), (0, [], {first: (False, None, ["corrected"]), second: (True, "pass", [])}))
+
+    def test_a_row_of_the_same_file_cannot_be_corrected(self):
+        """還沒寫入的沒有編號；同一個檔案裡前一筆寫錯，就直接改那一筆。"""
+        first = self.add(verdict="fail")
+        path = os.path.join(temp_dir(self), "rows.json")
+        write_json(path, [row(self.s, "case/1", verdict="fail"), row(self.s, "case/1", corrects=[first + 1], note="上一筆看錯了")])
+        r = call("checks_append.py", "row", "--session", self.s, "--file", path)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn(f"第 2 筆：corrects 寫的第 {first + 1} 筆不是已經寫入的結果列", last_json(r)["problems"][0])
+        self.assertEqual(len(jsonl(self.s, "checks.jsonl")), 1)
+
+    def test_a_corrected_row_is_not_counted_as_a_failed_launch_nor_as_an_opened_game(self):
+        """三次打不開才能換替補、最後一次打得開就不能換：被更正的那幾筆都不算。"""
+        fail = lambda **over: self.add(self.IMG, target=self.G("G1"), verdict="fail", **over)
+
+        def substitute():
+            r = run("checks_append.py", "substitute", "--session", self.s, "--provider", "甲", "--from", "G1", "--to", "G6", env={"CHECKLIST_HOME": self.home})
+            return r.returncode, last_json(r).get("problems", [""])[0]
+
+        fail()
+        fail(corrects=[fail()], note="上一筆記錯畫面了，重新記一次")
+        rc, said = substitute()
+        self.assertEqual((rc, "未通過 2 次" in said), (2, True), said)  # 寫了三筆，算數的只有兩筆
+        third = fail()
+        opened = self.add(self.IMG, target=self.G("G1"), corrects=[third], note="其實打得開，只是載入比較久")
+        rc, said = substitute()
+        self.assertEqual((rc, "打得開" in said), (2, True), said)
+        fail(corrects=[opened], note="重看截圖：停在載入畫面，沒有進到遊戲")
+        self.assertEqual(substitute()[0], 0)  # 打得開的那一筆被更正了：三次未通過
 
 
 if __name__ == "__main__":

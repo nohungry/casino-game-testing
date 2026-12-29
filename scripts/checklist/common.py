@@ -121,6 +121,22 @@ def safe_name(s):
     return NOT_FOR_FILE_NAMES.sub("_", s) or "_"
 
 
+def join(texts):
+    """報告裡並列的幾樣東西，用頓號接起來；不是文字的先變成文字。"""
+    return "、".join(map(str, texts))
+
+
+def in_brackets(texts):
+    """接在一句話後面的補充：（甲、乙）；沒有東西就不寫括號。"""
+    texts = list(texts)
+    return f"（{join(texts)}）" if texts else ""
+
+
+def case_name(label):
+    """報告裡寫 Case 3；清單存檔的名稱是 case 3。"""
+    return re.sub(r"^case (?=\d)", "Case ", label)
+
+
 def a1(row, col):
     """試算表的儲存格位置；列與欄都從 1 起，a1(14, 3) 是 C14。"""
     letters = ""

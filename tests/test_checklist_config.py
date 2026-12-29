@@ -3,7 +3,8 @@
 
 資料全部是編造的。每條檢查都有必須擋下與應該通過的樣本：
 - 設定檔：RED 是必須擋下的寫法，並確認每一種都是因為指到的那個鍵被擋下，不是碰巧被別條規則擋下。
-- 測試階段資料夾：輸入不對時什麼都不建立；同一分鐘開兩次不互相覆蓋。
+- 公版放在 .env、每一站一個 .env.<站點>：沒有寫的公版用 .env 的，沒有寫的站點資料一定擋下。
+- 測試階段資料夾：輸入不對時什麼都不建立；同一分鐘開兩次不互相覆蓋；一次好幾站時，要嘛全部建立，要嘛一個都沒有。
 - 主機名核對、共用工具（逐行紀錄檔寫到一半當機、寫檔失敗、共用資料夾位置）。
 """
 import os, sys
@@ -45,11 +46,14 @@ class Config(unittest.TestCase):
     def test_host_case_is_normalised(self):
         self.assertEqual(self.cfg(GOOD_ENV.replace("dev-demo.example.com", "DEV-Demo.Example.com"))[1]["site"]["front_host"], "dev-demo.example.com")
 
-    def test_folder_links(self):
-        for link in ("https://drive.google.com/drive/folders/FOLDER0001", "https://drive.google.com/drive/u/0/folders/FOLDER0001?usp=sharing"):
-            with self.subTest(link):
-                self.assertEqual(self.cfg(GOOD_ENV.replace("BUG_IMAGE_FOLDER=none", "BUG_IMAGE_FOLDER=" + link))[1]["bug_image_folder"],
-                                 {"id": "FOLDER0001"})
+    def test_the_folder_for_images_is_not_a_setting_any_more(self):
+        """每次測試另外給；舊的設定檔裡還有這一行時不理它，也不影響雜湊。"""
+        import config
+        old = write_env(self, GOOD_ENV + "BUG_IMAGE_FOLDER=https://drive.google.com/drive/folders/FOLDER0009\n")
+        self.assertEqual(config.load(old), config.load(write_env(self, GOOD_ENV)))
+        given = config.load(old, {"id": "FOLDER0001"})[0]
+        self.assertEqual((config.load(old)[0]["bug_image_folder"], given["bug_image_folder"]), (None, {"id": "FOLDER0001"}))
+        self.assertNotEqual(given["sha256"], config.load(old)[0]["sha256"])
 
     RED = [  # (name, old, new, text the problem must contain)
         ("blank", "TEMPLATE_CASES_NAME=樣板商", "TEMPLATE_CASES_NAME=", "TEMPLATE_CASES_NAME"),
@@ -69,9 +73,10 @@ class Config(unittest.TestCase):
         ("template_book_none", "TEMPLATE_BOOK=https://docs.google.com/spreadsheets/d/BOOKTMPL0001/edit?gid=1#gid=1", "TEMPLATE_BOOK=none",
          "TEMPLATE_BOOK"),
         ("published_link", "BOOKTMPL0001/edit?gid=1#gid=1", "e/2PACX-abc/pubhtml?gid=1", "TEMPLATE_BOOK"),
-        ("folder_is_a_sheet", "BUG_IMAGE_FOLDER=none", "BUG_IMAGE_FOLDER=https://docs.google.com/spreadsheets/d/BOOKBUGS0001/edit",
-         "BUG_IMAGE_FOLDER"),
         ("account_with_a_space", "member01,agent01", "member 01,agent01", "TEST_ACCOUNTS"),
+        ("site_that_cannot_be_a_file_name", "示範站", "示範/站", "SITE_LABEL"),
+        ("site_that_ends_with_a_dot", "示範站", "示範站.", "SITE_LABEL"),
+        ("site_with_an_invisible_character", "示範站", "示範\u200b站", "SITE_LABEL"),
     ]
 
     def test_red_samples(self):
@@ -116,7 +121,7 @@ class Config(unittest.TestCase):
                 self.assertEqual(self.refused_keys(self.with_value(key, "none")), [key])
 
     def test_none_in_another_spelling_or_inside_a_list(self):
-        for key, value in (("TEST_ACCOUNTS", "None"), ("TEST_ACCOUNTS", "none,member01"), ("TEMPLATE_CASES_NAME", "NONE"), ("BUG_IMAGE_FOLDER", "None")):
+        for key, value in (("TEST_ACCOUNTS", "None"), ("TEST_ACCOUNTS", "none,member01"), ("TEMPLATE_CASES_NAME", "NONE")):
             with self.subTest(key, value=value):
                 self.assertEqual(self.refused_keys(self.with_value(key, value)), [key])
 
@@ -192,7 +197,7 @@ class Config(unittest.TestCase):
         path = write_env(self, "")
         with open(path, "wb") as f:
             f.write(GOOD_ENV.encode("cp950"))
-        for name, env, needle in (("missing", path + ".missing", ".env.example"), ("not_utf8", path, "UTF-8")):
+        for name, env, needle in (("missing", path + ".missing", "sites.py"), ("not_utf8", path, "UTF-8")):
             with self.subTest(name):
                 r = run("config.py", "--env", env)
                 self.assertEqual(r.returncode, 2)
@@ -226,9 +231,80 @@ class Config(unittest.TestCase):
         self.assertNotEqual(config.load(write_env(self, GOOD_ENV.replace("示範站", "另一站")))[0]["sha256"], c["sha256"])
 
 
+SITE_LINES, TEMPLATE_LINES = ("".join(line for line in GOOD_ENV.splitlines(True) if line.startswith("TEMPLATE_") == shared) for shared in (False, True))
+
+
+def site_env(label="示範站", front="dev-demo.example.com", admin="dev-demo-admin.example.com"):
+    """只有站點四個鍵的設定檔。"""
+    return SITE_LINES.replace("示範站", label).replace("dev-demo.example.com", front).replace("dev-demo-admin.example.com", admin)
+
+
+JIA = site_env("甲站", "dev-a.example.com", "dev-a-admin.example.com")
+YI = site_env("乙站", "dev-b.example.com", "dev-b-admin.example.com")
+
+
+class SharedTemplates(unittest.TestCase):
+    """公版放在 .env，每一站一個 .env.<站點>。"""
+
+    def load(self, shared, own, name=".env.乙站"):
+        """同一個資料夾裡有 .env（shared；None 是沒有）與這一站的設定檔（own），讀這一站的。"""
+        import config
+        path = write_env(self, own, name)
+        if shared is not None:
+            write_text(os.path.join(os.path.dirname(path), ".env"), shared)
+        return config.load(path)
+
+    def refused_keys(self, shared, own):
+        got, problems = self.load(shared, own)
+        self.assertIsNone(got)
+        return [problem.split("：")[0] for problem in problems]
+
+    def test_a_site_uses_the_templates_in_env(self):
+        import config
+        got, problems = self.load(TEMPLATE_LINES, SITE_LINES)
+        self.assertEqual(problems, [])
+        self.assertEqual({**got, "env_file": ".env", "sha256": None}, {**config.load(write_env(self, GOOD_ENV))[0], "sha256": None})
+        self.assertEqual(got["env_file"], ".env.乙站")
+
+    def test_a_template_written_in_the_site_file_is_the_one_used(self):
+        own = SITE_LINES + "TEMPLATE_BUGLIST=https://docs.google.com/spreadsheets/d/BOOKBUGS0002/edit?gid=8\n"
+        got, _ = self.load(TEMPLATE_LINES, own)
+        self.assertEqual((got["template_buglist"], got["template_book"]), ({"book_id": "BOOKBUGS0002", "gid": "8"}, {"id": "BOOKTMPL0001"}))
+        self.assertEqual(self.refused_keys(TEMPLATE_LINES, SITE_LINES + "TEMPLATE_BOOK=\n"), ["TEMPLATE_BOOK"])  # 有寫、空白：不拿 .env 的來補
+
+    def test_what_belongs_to_a_site_is_never_taken_from_env(self):
+        """少寫了後台主機名，不能用到別站的。"""
+        for key in ("SITE_LABEL", "SITE_FRONT_HOST", "SITE_ADMIN_HOST", "TEST_ACCOUNTS"):
+            with self.subTest(key):
+                self.assertEqual(self.refused_keys(GOOD_ENV, re.sub(f"(?m)^{key}=.*\n", "", YI)), [key])
+
+    def test_a_template_that_neither_file_has(self):
+        self.assertEqual(self.refused_keys(re.sub("(?m)^TEMPLATE_BOOK=.*\n", "", TEMPLATE_LINES), SITE_LINES), ["TEMPLATE_BOOK"])
+        self.assertEqual(self.refused_keys(None, SITE_LINES), [line.split("=")[0] for line in TEMPLATE_LINES.splitlines()])
+        self.assertEqual(self.load(None, GOOD_ENV)[1], [])  # 自己都有寫，不需要 .env
+
+    def test_env_that_cannot_be_read_is_named(self):
+        import config
+        for own, says in ((SITE_LINES, True), (GOOD_ENV, False)):  # 自己都有寫時用不到 .env，它壞了也沒關係
+            with self.subTest(says):
+                path = write_env(self, own, ".env.乙站")
+                write_bytes(os.path.join(os.path.dirname(path), ".env"), TEMPLATE_LINES.encode("cp950"))
+                problems = config.load(path)[1]
+                self.assertEqual([problem.split(" 不是 UTF-8")[0].endswith(".env") for problem in problems], [True] if says else [])
+
+
 class Session(unittest.TestCase):
-    def init(self, env_text=GOOD_ENV, book=GOOD_BOOK, root=None):
-        return run("session_init.py", "--env", write_env(self, env_text), "--mode", "regression", "--book", book, "--root", root)
+    def init(self, *envs, book=GOOD_BOOK, root=None, images="none", order=(), name=".env"):
+        """envs 是各站設定檔的內容（沒給就是 GOOD_ENV），各放在自己的資料夾。"""
+        given = [arg for text in envs or (GOOD_ENV,) for arg in ("--env", write_env(self, text, name))]
+        return run("session_init.py", *given, "--mode", "regression", "--book", book, "--images", images, *order, "--root", root)
+
+    def several(self, *envs, root, order=()):
+        """同一次測試好幾站，時間固定在 2026-12-29 15:00；回傳最後一行。"""
+        given = [arg for text in envs for arg in ("--env", write_env(self, text + TEMPLATE_LINES))]
+        with mock.patch("common.now_ts", return_value="2026-12-29 15:00:00"):
+            r = call("session_init.py", *given, "--mode", "regression", "--book", GOOD_BOOK, "--images", "none", *order, "--root", root)
+        return last_json(r)
 
     def root(self):
         d = tempfile.mkdtemp()
@@ -237,26 +313,95 @@ class Session(unittest.TestCase):
 
     def test_creates_folder_with_config_and_session(self):
         s, home = mk_session(self)
-        self.assertRegex(os.path.basename(s), r"^checklist-\d{8}-\d{4}$")
+        self.assertRegex(os.path.basename(s), r"^checklist-\d{8}-\d{4}-示範站$")
         sess = load(s, "session.json")
-        self.assertEqual((sess["mode"], sess["book"]), ("regression", {"id": "BOOKPROV0001"}))
-        self.assertEqual((sess["schema"], set(sess)), (1, {"schema", "created_at", "mode", "book", "env_path"}))
+        self.assertEqual((sess["mode"], sess["book"], sess["images"]), ("regression", {"id": "BOOKPROV0001"}, None))
+        self.assertEqual((sess["schema"], set(sess)), (1, {"schema", "created_at", "mode", "book", "env_path", "images", "run"}))
         self.assertTrue(os.path.isabs(sess["env_path"]))
         self.assertEqual(load(s, "config.json")["site"]["label"], "示範站")
         for d in ("lists/raw", "evidence", "audit"):
             self.assertTrue(os.path.isdir(os.path.join(s, d)))
+        # 只有這幾樣：沒有 captures（擷取頁面內容的程式拿掉了，畫面由 AI 看）
+        self.assertEqual((sorted(os.listdir(s)), os.listdir(os.path.join(s, "lists"))), (["audit", "config.json", "evidence", "lists", "session.json"], ["raw"]))
+
+    def test_one_site_is_a_run_too(self):
+        s, _ = mk_session(self)
+        folder = os.path.basename(s)
+        self.assertEqual(load(s, "session.json")["run"], {
+            "id": folder.removeprefix("checklist-").removesuffix("-示範站"), "order": "one_by_one",
+            "sessions": [{"site": "示範站", "folder": folder, "browser": "playwright"}]})
+
+    def test_several_sites(self):
+        import runs
+        for order, browsers in (((), ["playwright", "playwright"]), (("--order", "together"), ["playwright", "playwright-2"])):
+            with self.subTest(order):
+                root = self.root()
+                j = self.several(JIA, YI, root=root, order=order)
+                paths = [os.path.join(root, f"checklist-20261229-1500-{site}").replace("\\", "/") for site in ("甲站", "乙站")]
+                self.assertEqual(j, {"ok": True, "session": paths[0], "sessions": [
+                    {"site": site, "session": path, "browser": browser} for site, path, browser in zip(("甲站", "乙站"), paths, browsers)]})
+                about = [load(path, "session.json") for path in paths]
+                self.assertEqual((about[0]["run"], about[0]["run"]["id"]), (about[1]["run"], "20261229-1500"))
+                self.assertNotEqual(about[0]["env_path"], about[1]["env_path"])
+                self.assertEqual([load(path, "config.json")["site"]["front_host"] for path in paths], ["dev-a.example.com", "dev-b.example.com"])
+                self.assertEqual([[tuple(site) for site in runs.sites_of(path)] for path in paths], [list(zip(("甲站", "乙站"), paths, browsers))] * 2)
+
+    def test_the_same_site_or_host_twice(self):
+        """兩站的主機名相同，就會在同一個後台改兩次設定。"""
+        for name, other, says in (
+            ("same_site", JIA, "「甲站」"),
+            ("same_name", site_env("甲站", "dev-c.example.com", "dev-c-admin.example.com"), "「甲站」"),
+            ("same_front", site_env("丙站", "dev-a.example.com", "dev-c-admin.example.com"), "dev-a.example.com"),
+            ("same_admin", site_env("丙站", "dev-c.example.com", "dev-a-admin.example.com"), "dev-a-admin.example.com"),
+            ("front_is_the_others_admin", site_env("丙站", "dev-a-admin.example.com", "dev-c-admin.example.com"), "dev-a-admin.example.com"),
+        ):
+            with self.subTest(name):
+                root = self.root()
+                j = self.several(JIA, YI, other, root=root)
+                self.assertEqual((j["ok"], len(j["problems"]), says in j["problems"][0], os.listdir(root)), (False, 1, True, []))
+
+    def test_names_that_differ_only_in_case_are_the_same_folder(self):
+        root = self.root()
+        j = self.several(site_env("QX", "dev-a.example.com", "dev-a-admin.example.com"), site_env("qx", "dev-b.example.com", "dev-b-admin.example.com"), root=root)
+        self.assertEqual((j["ok"], os.listdir(root)), (False, []))
 
     def test_second_session_same_minute(self):
         root = self.root()
-        a, b = (last_json(self.init(root=root))["session"] for _ in range(2))
-        self.assertEqual(b, a + "-2")
-        self.assertTrue(os.path.isdir(a) and os.path.isdir(b))
+        folders = [[os.path.basename(each["session"]) for each in self.several(*envs, root=root)["sessions"]] for envs in ((JIA,), (JIA,), (YI,))]
+        self.assertEqual(folders, [["checklist-20261229-1500-甲站"], ["checklist-20261229-1500-2-甲站"], ["checklist-20261229-1500-3-乙站"]])
+
+    def test_all_sites_take_the_next_number_together(self):
+        root = self.root()
+        os.mkdir(os.path.join(root, "checklist-20261229-1500-乙站"))
+        j = self.several(JIA, YI, root=root)
+        self.assertEqual([os.path.basename(each["session"]) for each in j["sessions"]], ["checklist-20261229-1500-2-甲站", "checklist-20261229-1500-2-乙站"])
+        self.assertEqual({load(each["session"], "session.json")["run"]["id"] for each in j["sessions"]}, {"20261229-1500-2"})
+        self.assertEqual(os.listdir(os.path.join(root, "checklist-20261229-1500-乙站")), [])
 
     def test_bad_input_creates_nothing(self):
         root = self.root()
         for env, book in ((GOOD_ENV.replace("示範站", ""), GOOD_BOOK), (GOOD_ENV, "not-a-link")):
-            self.assertEqual(self.init(env, book, root).returncode, 2)
+            self.assertEqual(self.init(env, book=book, root=root).returncode, 2)
             self.assertEqual(os.listdir(root), [])
+
+    def test_the_folder_for_images(self):
+        root = self.root()
+        for link in ("https://drive.google.com/drive/folders/FOLDER0001", "https://drive.google.com/drive/u/0/folders/FOLDER0001?usp=sharing"):
+            with self.subTest(link):
+                s = last_json(self.init(images=link, root=root))["session"]
+                self.assertEqual((load(s, "session.json")["images"], load(s, "config.json")["bug_image_folder"]), ({"id": "FOLDER0001"},) * 2)
+        made = os.listdir(root)
+        for wrong in ("None", "", "https://docs.google.com/spreadsheets/d/BOOKBUGS0001/edit"):
+            with self.subTest(wrong):
+                r = self.init(images=wrong, root=root)
+                self.assertEqual((r.returncode, [problem.split("：")[0] for problem in last_json(r)["problems"]], os.listdir(root)), (2, ["--images"], made))
+        r = run("session_init.py", "--env", write_env(self, GOOD_ENV), "--mode", "regression", "--book", GOOD_BOOK, "--root", root)
+        self.assertEqual((r.returncode, "--images" in last_json(r)["problems"][0], os.listdir(root)), (2, True, made))  # 沒有問就不能開始
+
+    def test_problems_say_which_file(self):
+        problems = self.several(JIA, YI.replace("乙站", ""), root=self.root())["problems"]
+        self.assertEqual(len(problems), 1)
+        self.assertRegex(problems[0], r"\.env.*SITE_LABEL")
 
     def test_the_template_workbook_is_not_a_providers_workbook(self):
         root = self.root()
@@ -276,21 +421,30 @@ class Session(unittest.TestCase):
     def test_kind_of_test(self):
         self.assertEqual(load(mk_session(self, mode="new_provider")[0], "session.json")["mode"], "new_provider")
         root = self.root()
-        r = run("session_init.py", "--env", write_env(self, GOOD_ENV), "--mode", "other", "--book", GOOD_BOOK, "--root", root)
+        r = run("session_init.py", "--env", write_env(self, GOOD_ENV), "--mode", "other", "--book", GOOD_BOOK, "--images", "none", "--root", root)
         self.assertEqual((r.returncode, last_json(r)["ok"], os.listdir(root)), (2, False, []))
 
     def test_nothing_is_left_when_writing_fails_half_way(self):
-        import session_init
-        root, out = self.root(), io.StringIO()
-        args = ["--env", write_env(self, GOOD_ENV), "--mode", "regression", "--book", GOOD_BOOK, "--root", root]
-        failure = mock.patch("common.write_json_atomic", side_effect=OSError(28, "磁碟已滿"))
-        with mock.patch("common.setup_io"), failure, contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(session_init.main(args), 2)
-        self.assertEqual((json.loads(out.getvalue())["ok"], os.listdir(root)), (False, []))
+        """兩站各寫兩個檔案；不管停在第幾個，全部都不留。"""
+        import common
+        write = common.write_json_atomic
+        for allowed in range(4):
+            with self.subTest(allowed):
+                root, done = self.root(), []
 
-    def test_problems_of_settings_and_link_are_reported_together(self):
-        r = self.init(GOOD_ENV.replace("示範站", ""), "not-a-link", self.root())
-        self.assertEqual(len(last_json(r)["problems"]), 2)
+                def until_full(path, obj):
+                    if len(done) == allowed:
+                        raise OSError(28, "磁碟已滿")
+                    done.append(path)
+                    write(path, obj)
+
+                with mock.patch("common.write_json_atomic", side_effect=until_full):
+                    j = self.several(JIA, YI, root=root)
+                self.assertEqual((j["ok"], "磁碟已滿" in j["problems"][0], len(done), os.listdir(root)), (False, True, allowed, []))
+
+    def test_problems_of_settings_and_links_are_reported_together(self):
+        r = self.init(GOOD_ENV.replace("示範站", ""), book="not-a-link", images="not-a-link", root=self.root())
+        self.assertEqual(len(last_json(r)["problems"]), 3)
 
     def test_paths_are_stored_with_forward_slashes(self):
         s, _ = mk_session(self)
@@ -299,6 +453,122 @@ class Session(unittest.TestCase):
     def test_host_check_without_a_readable_config(self):
         r = run("host_check.py", "--session", self.root(), "--front-host", "dev-demo.example.com", "--admin-host", "dev-demo-admin.example.com")
         self.assertEqual((r.returncode, last_json(r)["ok"]), (2, False))
+
+
+class AddSites(unittest.TestCase):
+    """測到一半加站：加在同一次測試裡，其他的都跟原本的相同。"""
+    BING = site_env("丙站", "dev-c.example.com", "dev-c-admin.example.com")
+
+    def first(self, *envs, order="together"):
+        """15:00 開始的一次測試，回傳各站的資料夾。"""
+        given = [arg for text in envs or (JIA,) for arg in ("--env", write_env(self, text + TEMPLATE_LINES))]
+        with mock.patch("common.now_ts", return_value="2026-12-29 15:00:00"):
+            r = call("session_init.py", *given, "--mode", "new_provider", "--book", GOOD_BOOK, "--images", "https://drive.google.com/drive/folders/FOLDER0001",
+                     "--order", order, "--root", temp_dir(self))
+        self.assertEqual(r.returncode, 0, r.stdout)
+        return [site["session"] for site in last_json(r)["sessions"]]
+
+    def add(self, session, *envs, templates=None, options=()):
+        given = [arg for text in envs for arg in ("--env", write_env(self, text + (templates or TEMPLATE_LINES)))]
+        return call("session_init.py", "--add-to", session, *given, *options)
+
+    def refused(self, session, *envs, **kw):
+        """不能加；原本的站與資料夾都不變。回傳說明。"""
+        root = os.path.dirname(session)
+        files = lambda: {name: read_bytes(os.path.join(root, name, "session.json")) for name in os.listdir(root)}
+        before = files()
+        r = self.add(session, *envs, **kw)
+        self.assertEqual((r.returncode, last_json(r)["ok"], files()), (2, False, before))
+        return "\n".join(last_json(r)["problems"])
+
+    def test_the_new_sites_join_the_same_test(self):
+        paths = self.first(JIA)
+        with mock.patch("common.now_ts", return_value="2026-12-29 16:30:00"):
+            j = last_json(self.add(paths[0], YI, self.BING))
+        root = os.path.dirname(paths[0])
+        want = [{"site": site, "session": f"{root}/checklist-20261229-1500-{site}", "browser": browser}
+                for site, browser in (("甲站", "playwright"), ("乙站", "playwright-2"), ("丙站", "playwright-3"))]
+        self.assertEqual(j, {"ok": True, "session": paths[0], "sessions": want})
+        about = [load(site["session"], "session.json") for site in want]
+        self.assertEqual([info["run"] for info in about], [{"id": "20261229-1500", "order": "together", "sessions": [
+            {"site": site["site"], "folder": os.path.basename(site["session"]), "browser": site["browser"]} for site in want]}] * 3)
+        same = lambda info: {key: info[key] for key in ("schema", "mode", "book", "images")}
+        self.assertEqual([same(info) for info in about], [same(about[0])] * 3)
+        self.assertEqual([info["created_at"] for info in about], ["2026-12-29 15:00:00", "2026-12-29 16:30:00", "2026-12-29 16:30:00"])
+        self.assertEqual([load(site["session"], "config.json")["bug_image_folder"] for site in want], [{"id": "FOLDER0001"}] * 3)
+        self.assertEqual(set(os.listdir(want[2]["session"])), set(os.listdir(paths[0])) - {".lock"})
+
+    def test_from_any_site_and_browsers_take_turns(self):
+        paths = self.first(JIA, YI)
+        sites = [site_env(f"第{n}站", f"dev-{n}.example.com", f"dev-{n}-admin.example.com") for n in (3, 4, 5)]
+        self.assertEqual([site["browser"] for site in last_json(self.add(paths[1], *sites))["sessions"]], ["playwright", "playwright-2", "playwright-3", "playwright-4", "playwright"])
+        paths = self.first(JIA, order="one_by_one")
+        self.assertEqual([site["browser"] for site in last_json(self.add(paths[0], YI))["sessions"]], ["playwright"] * 2)
+
+    def test_red_samples(self):
+        paths = self.first(JIA, YI)
+        for name, env, says in (
+            ("already_there", JIA, "「甲站」"),
+            ("the_same_host", site_env("丙站", "dev-c.example.com", "dev-b-admin.example.com"), "dev-b-admin.example.com"),
+            ("a_wrong_setting", self.BING.replace("SITE_LABEL=丙站", "SITE_LABEL="), "SITE_LABEL"),
+        ):
+            with self.subTest(name):
+                self.assertIn(says, self.refused(paths[0], env))
+        self.assertRegex(self.refused(paths[0], self.BING, templates=TEMPLATE_LINES.replace("BOOKTMPL0001", "BOOKTMPL0002")), "「丙站」用的公版跟「甲站」不同")
+        self.assertIn("「丙站」", self.refused(paths[0], self.BING, self.BING))
+
+    def test_what_comes_from_the_first_site_cannot_be_given(self):
+        paths = self.first()
+        for option in (("--mode", "regression"), ("--book", GOOD_BOOK), ("--images", "none"), ("--order", "together"), ("--root", os.path.dirname(paths[0]))):
+            with self.subTest(option[0]):
+                self.assertRegex(self.refused(paths[0], YI, options=option), f"--add-to.*{option[0]}")
+
+    def test_the_folder_is_not_a_site_of_a_test(self):
+        paths = self.first(JIA, YI)
+        shutil.copytree(paths[0], paths[0] + "-x")
+        self.assertIn("是複製來的", self.refused(paths[0] + "-x", self.BING))
+        shutil.rmtree(paths[0] + "-x")
+        for name, folder in (("no_folder", paths[0] + "-y"), ("not_a_test", temp_dir(self))):
+            with self.subTest(name):
+                r = self.add(folder, self.BING)
+                self.assertEqual((r.returncode, last_json(r)["problems"][0].startswith("--add-to")), (2, True), r.stdout)
+        shutil.rmtree(paths[1])
+        self.assertIn("找不到 乙站 的測試階段資料夾", self.refused(paths[0], self.BING))
+
+    def test_a_folder_that_is_not_complete(self):
+        for name, file, text in (("not_json", "session.json", "{"), ("no_site", "config.json", "{}")):
+            with self.subTest(name):
+                paths = self.first()
+                write_text(os.path.join(paths[0], file), text)
+                self.assertRegex(self.refused(paths[0], YI), "--add-to：.* 不是完整的測試階段資料夾")
+
+    def test_a_folder_from_before_runs_were_recorded(self):
+        paths = self.first()
+        rewrite(paths[0], lambda info: info.pop("run"), "session.json")
+        self.assertIn("沒有記這次要跑哪幾站", self.refused(paths[0], YI))
+
+    def test_a_folder_with_the_same_name_is_not_touched(self):
+        paths = self.first()
+        there = paths[0].replace("甲站", "乙站")
+        os.mkdir(there)
+        r = self.add(paths[0], YI)
+        self.assertEqual((r.returncode, os.listdir(there)), (2, []))
+        self.assertRegex(last_json(r)["problems"][0], f"{os.path.basename(there)} 已經有了.*刪掉再執行一次")
+        self.assertEqual(len(load(paths[0], "session.json")["run"]["sessions"]), 1)
+
+    def test_everything_is_as_before_when_one_file_cannot_be_written(self):
+        """新的站建好了、原本的站有一個寫不進去：新的刪掉，原本的都不變。留著的話，會有一站找不到資料夾，整次測試都不能做。"""
+        paths, replace = self.first(JIA, YI), os.replace
+        second = os.path.normcase(os.path.abspath(os.path.join(paths[1], "session.json")))
+        for name, only_when_changing in (("already_in_use", False), ("in_use_after_the_first_was_changed", True)):
+
+            def in_use(source, target):
+                if os.path.normcase(os.path.abspath(target)) == second and not (only_when_changing and source == target):
+                    raise PermissionError(13, "正在使用中", target)
+                replace(source, target)
+
+            with self.subTest(name), mock.patch("os.replace", side_effect=in_use):
+                self.assertIn("正在使用中", self.refused(paths[0], self.BING))
 
 
 class Common(unittest.TestCase):
@@ -444,6 +714,13 @@ class Common(unittest.TestCase):
         self.assertEqual([common.norm(s) for s in (None, "\ufeff 甲\u200b \n\t乙\u3000")], ["", "甲 乙"])
         self.assertEqual([common.safe_name(s) for s in ('a/b\\c:d*e?f"g<h>i|j\n', "", "甲")], ["a_b_c_d_e_f_g_h_i_j_", "_", "甲"])
         self.assertEqual([common.a1(row, col) for row, col in ((14, 3), (1, 26), (1, 27), (2, 703))], ["C14", "Z1", "AA1", "AAA2"])
+
+    def test_words_for_reports(self):
+        """各份報告共用的寫法（原本在只給下注用的程式裡，那支拿掉了）。"""
+        import common
+        self.assertEqual((common.join(["甲", 2]), common.join(name for name in ())), ("甲、2", ""))
+        self.assertEqual([common.in_brackets(texts) for texts in (["甲", "乙"], [], iter(["甲"]))], ["（甲、乙）", "", "（甲）"])
+        self.assertEqual([common.case_name(label) for label in ("case 3 看入口", "case 看入口", "showcase 3")], ["Case 3 看入口", "case 看入口", "showcase 3"])
 
 
 class Samples(unittest.TestCase):

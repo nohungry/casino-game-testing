@@ -6,9 +6,12 @@
   python3 scripts/checklist/audit.py prepare --session <測試階段資料夾>
   python3 scripts/checklist/audit.py compare --session <測試階段資料夾> --package <編號>
 
-prepare：把還沒複查的結果做成一包 audit/package-<編號>/。要複查的是由 AI 判定的結果、無此功能、無法測試、事前確認。
-  - 包裡只有項目的文字與截圖的複本，沒有原本的結果、觀測、備註；檔名重新編過，看不出原本叫什麼。
-  - 混入幾個只有空白圖的項目：判讀不是「看不出來」，就表示沒有真的看圖。哪些是混入的記在包外面的 audit/.key-<編號>.json。
+prepare：把還沒複查的結果做成一包 audit/package-<編號>/。每一筆算數的結果都是 AI 看畫面判定的，都要複查；金額也只有複查會再算一次。
+  不用複查的只有一種：這一筆更正（corrects）的結果列複查不同意過，而且這一筆是那一次不同意記下以後才寫的；它就是 AI 重看截圖以後寫的。
+  不同意記下以前就寫好的更正（例如這一包做好以後、比對以前寫的）照常要複查：AI 還沒看過複查的意見。判斷只有一份，在 states.review_of。
+  - 包裡只有項目的文字、截圖的複本、每一張截圖是什麼（captions），與執行的代理從畫面抄下來的數字（numbers）：下注的明細 bets、其他的數字 values。
+    沒有原本的結果、AI 寫的看了什麼與看到什麼、備註（每一注的 note 也不放）、observed 的其他鍵；檔名重新編過，看不出原本叫什麼。
+  - 混入幾個只有空白圖的項目，文字與數字跟真的一樣：判讀不是「看不出來」，就表示沒有真的看圖。哪些是混入的記在包外面的 audit/.key-<編號>.json。
   - 同一項、同一個對象的第二次觀測放到下一包：重測過的多半是未通過，放在一起就猜得到原本的結果。
   - 截圖先全部讀好才建立資料夾，package.json 最後寫：讀不到截圖時不會留下做到一半的一包。
   - 一包最多 ROWS_PER_PACKAGE 筆，left 是還剩幾筆；要重複 prepare 與 compare，直到 package 是 null。
@@ -16,7 +19,8 @@ prepare：把還沒複查的結果做成一包 audit/package-<編號>/。要複�
 compare：讀複查代理寫的 readings.json，跟原本的結果比對，寫進 audit.jsonl。
   - 漏判讀、同一項判讀兩次、寫了包裡沒有的項目、判讀的字不對，整包都不算，什麼都不寫；改好 readings.json 可以再比對一次。
   - 混入的空白圖沒抓出來，這一包就作廢（記在 .key-<編號>.json 的 void），之後改 readings.json 也不能再用。
-  - 不同意的只記錄，不改原本的結果；之後列入待人工確認。
+  - 不同意的只記錄，不改原本的結果；那個對象會變成沒測，由執行的代理重看截圖，用 corrects 再寫一筆。
+    每一筆紀錄的 ts 是記下的時間：晚於它才寫的更正才當成複查過（同一秒的不算）。
 
 最後一行輸出：prepare 是 {"ok", "package", "dir", "entries", "planted", "left"}；compare 是 {"ok", "agree", "disagree"}，
 或 {"ok": false, "problems": [代碼]}（代碼的意思見 LABELS）。
@@ -31,14 +35,16 @@ import build_snapshot
 import checks_validate
 import common
 import kinds
-from checks_validate import AUDITS
+from checks_validate import AUDITS, CHECKS
 from common import Refused
-from shapes import has_shape, is_list_of, is_text
+from shapes import has_shape, is_list_of, is_text, is_texts
+from states import review_of
 
 READINGS = "readings.json"
 ROWS_PER_PACKAGE = 30
 PLANTED = 2
 CANNOT_JUDGE = "cannot_judge"
+NOT_FOR_REVIEW = ("note",)  # 一注的明細裡不給複查看的：備註是 AI 的說明，會看得出原本的看法
 LABELS = {
     "already_compared": "這一包已經比對過",
     "package_void": "這一包先前沒有抓出混入的空白圖，已經作廢，要重新做一包、換一個代理",
@@ -73,12 +79,13 @@ def key_path(session, number):
 
 
 class Package:
-    """一包複查：項目的文字、截圖的複本。先全部放在記憶體，save() 才寫出來。"""
+    """一包複查：項目的文字、截圖的複本、抄下來的數字。先全部放在記憶體，save() 才寫出來。"""
 
     def __init__(self, session, number):
         self.number, self.folder = number, package_folder(session, number)
         self.plan = {entry["id"]: entry for entry in common.read_session(session, "plan.json")["entries"]}
         self.index = build_snapshot.index_items(common.read_session(session, "lists", "test-list.json"))
+        self.observed = {record["seq"]: record["observed"] for record in common.read_jsonl(os.path.join(session, CHECKS))[0] if record["type"] == "row"}
         self.entries, self.files = [], {}
 
     def add(self, row, purpose, files):
@@ -97,8 +104,26 @@ class Package:
             "question": "answer" if row["kind"] == "precheck" else "verdict",
             "allowed": row["allowed"],
             "files": names,
+            "captions": self.captions_of(row, len(names)),
+            "numbers": self.numbers_of(row),
         })
         return audit_id
+
+    def captions_of(self, row, files):
+        """每一張截圖是什麼（observed.shots），跟 files 同一個順序；沒有寫是 None。混入的只有一張圖，就只給第一個。"""
+        shots = self.observed[row["seq"]].get("shots")
+        return shots[:files] if is_texts(shots) and len(shots) >= files else None
+
+    def numbers_of(self, row):
+        """執行的代理從畫面抄下來的數字：bets 是下注的明細，values 是其他讀到的數字；沒有寫的是 None。
+
+        只給這兩個鍵：observed 的其他鍵（看了什麼、看到什麼、找過哪些地方、答案）看得出原本的結果，不給。舊版寫的不是這個格式的，當成沒有寫。
+        """
+        observed = self.observed[row["seq"]]
+        bets, values = observed.get("bets"), observed.get("values")
+        bets = bets if isinstance(bets, list) and all(isinstance(bet, dict) for bet in bets) else None
+        return {"bets": [{key: value for key, value in bet.items() if key not in NOT_FOR_REVIEW} for bet in bets] if bets else None,
+                "values": values if isinstance(values, dict) and values else None}
 
     def item_text(self, item_id, provider):
         item, entry = self.index[item_id], self.plan[item_id]
@@ -129,9 +154,19 @@ def expected_reading(row):
     return row["answer"] if row["kind"] == "precheck" else row["verdict"]
 
 
+def to_review(session):
+    """算數、還沒複查的結果列。
+
+    複查不同意以後才寫的那一筆更正，states.review_of 當成複查過：那是 AI 重看截圖以後寫的，不用再複查。
+    不同意記下以前就寫好的更正照常列在這裡；同一筆不同意過的結果列，也只有第一筆更正它的不用複查（checks_validate.corrections）。
+    這裡不另外判斷，跟狀態用的是同一個 review_of。
+    """
+    audits = common.read_jsonl(os.path.join(session, AUDITS))[0]
+    return [row for row in checks_validate.validate(session)["rows"] if row["needs_audit"] and review_of(row, audits) is None]
+
+
 def do_prepare(a):
-    done = {line["row_sha256"] for line in common.read_jsonl(os.path.join(a.session, AUDITS))[0]}
-    waiting = [row for row in checks_validate.validate(a.session)["rows"] if row["needs_audit"] and row["row_sha256"] not in done]
+    waiting = to_review(a.session)
     if not waiting:
         common.emit({"ok": True, "package": None})
         return common.EXIT_OK
