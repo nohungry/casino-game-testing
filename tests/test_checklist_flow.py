@@ -192,15 +192,16 @@ class Words(unittest.TestCase):
                 self.assertEqual(sorted(told - set(self.WRITTEN_BY_AI)), [])
 
     def test_only_what_cannot_be_found_out_is_asked(self):
-        """開始前只問五題，順序是測試人員指定的；要跑哪幾站、一站一站或同時多站，測試人員說過不要問，寫在「不問的兩件事」。"""
+        """開始前只問表單連結；遊戲商名稱、圖片資料夾、類型、全測或抽測、用 Chrome、一站一站或同時多站、要跑哪幾站都自己決定，寫在「不問、自己決定的」。"""
         section = doc(SKILL).split("## 一、詢問")[1].split("\n## ")[0]
-        asked = re.findall(r"(?m)^(\d)\. \*\*([^*]+)\*\*", section)
-        self.assertEqual([number for number, _ in asked], list("12345"))
-        for (_, title), word in zip(asked, ("Bug 表單連結", "Bug 圖片資料夾連結", "遊戲商名稱", "類型", "全測")):
-            self.assertIn(word, title)
-        not_asked = section.split("**不問的兩件事**")[1]
-        for word in ("一站一站跑，還是同時多站跑", "要跑哪幾站", "從 Case 分頁讀", "主測站", "抽測站"):
+        asked = re.findall(r"(?m)^(\d)\. \*\*([^*]+)\*\*", section.split("**不問、自己決定的**")[0])
+        self.assertEqual(asked, [("1", "Bug 表單連結")])
+        not_asked = section.split("**不問、自己決定的**")[1]
+        for word in ("**遊戲商名稱**", "**Bug 圖片資料夾**", "**類型**", "**全測還是抽測**", "**用 Chrome 讀寫表單**", "一站一站跑，還是同時多站跑", "要跑哪幾站", "從 Case 分頁讀", "主測站", "抽測站"):
             self.assertIn(word, not_asked)
+        start = doc(SKILL).split("## 開始：第一則回覆就是問題")[1].split("\n## ")[0]
+        for word in ("只執行這一行", "不看 `reports/` 裡以前的資料夾", "不執行 `check_setup.py`", "不檢查環境", "不向測試人員報告"):
+            self.assertIn(word, start)
         self.assertNotIn("請測試人員確認", doc(SKILL).split("## 七、")[1].split("\n## ")[0].replace("不是要請測試人員確認", ""))
 
     def test_sections_and_files_referred_to_exist(self):
