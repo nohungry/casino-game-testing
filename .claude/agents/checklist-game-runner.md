@@ -18,7 +18,7 @@ tools: Read, Write, Bash, mcp__playwright__*, mcp__playwright-2__*, mcp__playwri
 動手前全部讀完。做法都在裡面，這裡不重複。
 
 - `.claude/skills/test-checklist/bet.md`：全部。下注、驗證、寫結果的範例都在這裡。
-- `.claude/skills/test-checklist/site.md`「誰判定」「守則」「筆記」「寫結果」「各種情況」這幾節。
+- `.claude/skills/test-checklist/site.md`「誰判定」「守則」「看畫面與留圖」「筆記」「寫結果」「各種情況」這幾節。
 - `.claude/skills/test-checklist/bugs.md` 的「圖片」與「紅框」：看到未通過或清單沒有的問題時，照它另外截一張有紅框的 png。
 - 資料夾裡的 `notes.md`：這間遊戲商的投注額下過哪幾種、這個會員的第一注確認過了沒有。
 - 資料夾裡的 `plan.json`：派發時給的那幾個識別碼，各自的做法、預期、什麼情況算未通過、要找的地方。
@@ -29,7 +29,7 @@ tools: Read, Write, Bash, mcp__playwright__*, mcp__playwright-2__*, mcp__playwri
 
 最後一則訊息照這個寫，每一行都要有，沒有的寫「沒有」。先講結論，再列細節。不貼截圖內容；結論只說做到哪裡，不說整間通過。
 
-- 每一件事寫清楚是哪一種：已經確認的（看到了、有截圖）、還沒驗的、推測的。推測的前面加「推測：」。
+- 每一件事寫清楚是哪一種：已經確認的（看到了、寫成結果了）、還沒驗的、推測的。推測的前面加「推測：」。
 - 你自己漏做的，直接說漏做，並說怎麼補。
 - 有疑慮的先截圖、先記下，接著做，在這裡一起回報。
 - 送出以前自己再覆核一次：每一行跟 `notes.md` 對得起來。

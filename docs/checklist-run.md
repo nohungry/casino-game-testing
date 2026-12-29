@@ -34,7 +34,7 @@
 | `audit/package-<編號>/readings.json` | 複查代理的判讀（第 10 節）。由 AI 寫 |
 | `audit/.key-<編號>.json` | 那一包哪些是混入的、真的項目原本的結果；複查代理不能看 |
 | `audit.jsonl` | 複查的結果 |
-| `evidence/` | 截圖。由 AI 寫；用 `mark_image.py` 加紅框的複本也在這裡 |
+| `evidence/` | 需要留的截圖：下注前後的餘額、有問題的畫面。由 AI 寫；用 `mark_image.py` 加紅框的複本也在這裡。`look.jpg`、`look-1.jpg` 這幾個是看畫面用的暫存檔，會一直蓋掉 |
 | `evidence/games-<遊戲商>.json` | 大廳遊戲清單（第 4 節的 `games_evidence`）。由 AI 寫 |
 | `setting.json` | 正要記下的一筆後台設定（第 13 節），每次蓋掉。由 AI 寫 |
 | `settings-journal.jsonl` | 改過哪些後台設定、改回了沒有（第 13 節） |
@@ -212,11 +212,10 @@ Bug 複驗（`/test-checklist retest`）用另一種資料夾 `reports/retest-<�
 
 | 結果 | 必要內容 |
 |---|---|
-| 任何結果 | 至少一張截圖 |
 | 通過、未通過 | `observed.looked_at` 看了什麼、`observed.seen` 看到什麼，都要有字。有金額的，`seen` 寫出讀到的數字與算式 |
-| 動畫、視訊的項目 | 計畫的 `motion` 是 `true` 的：通過、未通過都要三張不同時間的截圖；寫通過的話，三張的內容不能全部相同 |
+| 未通過 | 另外要至少一張截圖。其他的結果不用附 |
 | 事前確認 | `verdict` 是 `answered`；`observed.answer` 是答案：是、否，或那一格在表單裡出現過的值 |
-| 無此功能 | `observed.searched`：計畫列出的每一個地方都找過，每處寫 `place` 哪裡、`evidence` 第幾張截圖（從 0 起） |
+| 無此功能 | `observed.searched`：計畫列出的每一個地方都找過，每處寫 `place` 哪裡；那一處有附截圖時加上 `evidence` 第幾張（從 0 起） |
 | 無法測試 | `reason_code`：下面「無法測試的原因」之一 |
 
 `observed` 另外可以寫下面這幾個鍵。有寫的，程式只看型態，不看內容對不對：
@@ -225,27 +224,27 @@ Bug 複驗（`/test-checklist retest`）用另一種資料夾 `reports/retest-<�
 |---|---|
 | `bets` | 下注的明細，一注一個物件。每個值照畫面上的字寫成文字，沒讀到的寫 `null`，不推算 |
 | `values` | 下注以外讀到的數字：名稱對應文字 |
-| `shots` | 每一張截圖是什麼：文字的清單，順序與個數跟 `evidence` 相同 |
+| `shots` | 有附截圖時，每一張是什麼：文字的清單，順序與個數跟 `evidence` 相同 |
 | `a`、`b` | 兩個地方的文字：各有 `where` 在哪裡看到、`text` 讀到的文字 |
 
 - `bets` 每一注的鍵不限。報告認得這幾個，照這個順序印：`member` 會員、`game` 遊戲、`stake` 投注額、`before` 下注前餘額、`after` 結算後餘額、`win` 贏分、`bill_no` 注單號、`round_no` 局號、`at` 下注的時間、`note` 備註。其他的鍵接在後面。
 - `a`、`b` 兩處的文字不同、結果卻寫通過時，照樣寫入，照 AI 寫的算。重算時加上 `texts_differ` 的註記（第 9 節），報告會列出來請人看一次。
 - `observed` 其他的鍵原樣存，報告照原樣印。
-- 複查代理看得到 `bets`（不含每一注的 `note`）、`values`、`shots`，看不到 `looked_at`、`seen` 與其他的鍵（第 10 節）。金額要讓它從截圖重算得出來：數字放 `bets` 或 `values`，截圖要拍得到那些數字。
+- 複查代理看得到 `bets`（不含每一注的 `note`）、`values`、`shots`，看不到 `looked_at`、`seen` 與其他的鍵（第 10 節）。附了截圖的金額，要讓它從截圖重算得出來：數字放 `bets` 或 `values`，截圖要拍得到那些數字。
 
 有下注明細的一筆（寫成 `row.json`）：
 
 ```json
 {"item_id": "case/3", "provider": "甲", "platform": "PC", "target": {"game": "遊戲一", "entrance": null},
  "kind": "money", "verdict": "pass", "reason_code": null, "note": "",
- "evidence": ["evidence/g1-before.jpg", "evidence/g1-after.jpg", "evidence/g1-history.jpg"],
+ "evidence": ["evidence/g1-before.jpg", "evidence/g1-after.jpg"],
  "observed": {
    "looked_at": "遊戲一，member01，下最低的 1.00 一注",
    "seen": "下注前 1,000.00，投注 1.00，贏分 0.50，結算後 999.50；1,000.00−1.00+0.50=999.50，相符。遊戲內的紀錄多一筆，局號 R1001",
    "bets": [{"member": "member01", "game": "遊戲一", "stake": "1.00", "before": "1,000.00", "after": "999.50", "win": "0.50",
              "bill_no": null, "round_no": "R1001", "at": "2026-12-29 15:02:11", "note": null}],
    "values": {"離開遊戲以後站點錢包的餘額": "999.50"},
-   "shots": ["下注前：投注額與餘額", "結算後：餘額與贏分", "遊戲內的投注紀錄"]
+   "shots": ["下注前：投注額與餘額", "結算後：餘額與贏分"]
  }}
 ```
 
@@ -323,7 +322,7 @@ Bug 複驗（`/test-checklist retest`）用另一種資料夾 `reports/retest-<�
 | `search_places` | 要找過哪些地方，才能說沒有這個功能 |
 | `needs` | 需要的能力，照做法寫：`look` 看畫面、`mobile` 看手機版畫面、`bet` 下注、`reports` 讀報表、`second_account` 用第二個會員、`settings` 改後台設定、`activity` 站上要有活動。會測的項目寫了 `second_account`，這次就要有第二個會員；寫了 `settings`，`TEST_ACCOUNTS` 就不能是 `none`。項目的文字提到維護、關閉遊戲館、禁玩、禁止投注（下注）、峰頂、餘額上限、贈禮開關卻沒有 `settings`（只由 Case 判定的，看那些 Case），或有 `settings` 卻有適用的遊戲商沒有一筆 `settings[]` 的 `items` 列到它，都不擋，確認畫面會列出來 |
 | `will_test`、`skip_reason`、`skip_quote` | 會不會測；不會測的原因（第 3 節）；測試人員指定不測時的原話。會測的項目，原因與原話是 `null` |
-| `motion` | 動畫或視訊：要三張不同時間的截圖 |
+| `motion` | 動畫或視訊：看有沒有在動。測的時候隔一點時間看三次畫面 |
 | `is_launch` | 「開啟遊戲」的項目：打不開就是這一項未通過，換替補遊戲也不會消失。有列替補的遊戲商至少要有一個；範圍是 `game`，而且要有自己的結果：全檢表項目只由 Case 判定時，標在那個 Case |
 | `governs` | 只有事前確認：這一題答「是」時，哪些項目不能整間填無此功能 |
 
@@ -404,15 +403,15 @@ Bug 複驗（`/test-checklist retest`）用另一種資料夾 `reports/retest-<�
 | `basis_sha256` | 這一筆還算不算數的依據，由程式填：寫入當時這一項的內容、範圍、預期、未通過的情況、`motion`、是不是只由 Case 判定、要不要手機版與第二個會員（`needs` 的 `mobile`、`second_account`）、主要入口，合起來的雜湊。之後清單或計畫改了其中一樣，這一筆就不算數。做法的文字與種類不算在裡面 |
 | `verdict` | `pass` 通過、`fail` 未通過、`no_feature` 無此功能、`cannot_test` 無法測試；事前確認是 `answered`。就是 AI 寫的，程式不改 |
 | `observed` | 實際看到的，要寫什麼見第 3 節 |
-| `evidence[]` | 證據檔：`path`、`mtime` 與 `mtime_epoch` 檔案時間、`sha256` |
+| `evidence[]` | 附的截圖，沒有附是空的：`path`、`mtime` 與 `mtime_epoch` 檔案時間、`sha256` |
 | `reason_code` | 無法測試的原因；其他是 `null` |
 | `note` | 補充說明；有 `corrects` 時是更正的原因 |
 | `corrects` | 這一筆更正了哪幾筆結果列的編號；沒有是 `[]` |
 | `method` | 計畫裡這一項的 `method.source`；由程式填 |
 
-寫入時給程式的檔案（`row.json`）只寫 `item_id`、`provider`、`platform`、`target`、`kind`、`verdict`、`observed`、`evidence`、`reason_code`、`note`，要更正時加 `corrects`；`evidence` 只寫路徑（`evidence/<檔名>`）。可以是一筆，也可以是好幾筆的清單：全部檢查過才一起寫，有任何一筆不行就一筆都不寫，並說出是第幾筆。
+寫入時給程式的檔案（`row.json`）只寫 `item_id`、`provider`、`platform`、`target`、`kind`、`verdict`、`observed`、`evidence`、`reason_code`、`note`，要更正時加 `corrects`；`evidence` 只寫路徑（`evidence/<檔名>`），不附截圖可以不寫。可以是一筆，也可以是好幾筆的清單：全部檢查過才一起寫，有任何一筆不行就一筆都不寫，並說出是第幾筆。
 
-證據檔要是截圖（png、jpg、webp），直接放在 `evidence/` 裡、不分子資料夾，而且是這次測試建立以後才有的。同一張截圖不能當成同一項同一個對象的第二次觀測；重新操作後要存成新的檔名。重新截的圖內容剛好完全相同時可以寫入，會註記 `same_image`，列在報告最前面。「開啟遊戲」與動畫的項目（`is_launch`、`motion`），內容已經當成別款遊戲證據的截圖不能再用來證明通過或無此功能（無此功能至少一張是這款遊戲自己的就可以）；其他項目可以共用，例如一張後台注單的截圖可以證明很多項。
+附的截圖要是 png、jpg 或 webp，直接放在 `evidence/` 裡、不分子資料夾，而且是這次測試建立以後才有的。`look.jpg`、`look-1.jpg` 這種檔名是看畫面用的暫存檔，不能附。同一張截圖不能當成同一項同一個對象的第二次觀測；重新操作後要存成新的檔名。重新截的圖內容剛好完全相同時可以寫入，會註記 `same_image`，列在報告最前面。「開啟遊戲」與動畫的項目（`is_launch`、`motion`），內容已經當成別款遊戲證據的截圖不能再用來證明通過或無此功能（無此功能至少一張是這款遊戲自己的就可以）；其他項目可以共用，例如同一注的截圖可以證明好幾項。
 
 **更正**（`corrects`）：看錯或寫錯的結果列，用新的一筆更正。
 
@@ -429,7 +428,7 @@ Bug 複驗（`/test-checklist retest`）用另一種資料夾 `reports/retest-<�
 | `target` | 只裁決一款遊戲或一個入口；兩個都是 `null` 時裁決整項 |
 | `verdict`、`answer` | 測試人員決定的結果；事前確認是 `answered` 加上答案 |
 | `quote` | 測試人員的原話 |
-| `based_on[]` | 裁決當時依據的結果列：`seq`、當時的 `valid`、`verdict`、`answer`（同第 9 節），以及複查當時是不是不同意 `disagreed`。至少一筆有截圖。之後多了或少了結果列，或這幾筆的值變了，就要重新確認 |
+| `based_on[]` | 裁決當時依據的結果列：`seq`、當時的 `valid`、`verdict`、`answer`（同第 9 節），以及複查當時是不是不同意 `disagreed`。之後多了或少了結果列，或這幾筆的值變了，就要重新確認 |
 | `covers` | 裁決整項時，當時整項包含哪些部分：`<識別碼>`（它自己、判定它的 Case）的 `basis_sha256` 與 `targets` 要測的遊戲或入口（`-` 是整間測一次）。之後變了就要重新確認。只裁決一款遊戲或一個入口時是 `null` |
 
 ### 作廢的行（`type` 是 `void_line`）
@@ -451,7 +450,7 @@ Bug 複驗（`/test-checklist retest`）用另一種資料夾 `reports/retest-<�
 
 ## 9. 驗證結果（checks-validated.json）
 
-每次從 `checks.jsonl` 與現在的計畫、清單、截圖檔重算。結果就是 AI 寫的：這裡只看該寫的有沒有寫齊、截圖還在不在、清單與計畫有沒有改過、有沒有被更正。`generated_at` 是重算的時間，`checks_sha256` 是當時那個檔案的雜湊。
+每次從 `checks.jsonl` 與現在的計畫、清單、截圖檔重算。結果就是 AI 寫的：這裡只看該寫的有沒有寫齊、附的截圖還在不在、清單與計畫有沒有改過、有沒有被更正。`generated_at` 是重算的時間，`checks_sha256` 是當時那個檔案的雜湊。
 
 | 欄位 | 說明 |
 |---|---|
@@ -476,19 +475,17 @@ Bug 複驗（`/test-checklist retest`）用另一種資料夾 `reports/retest-<�
 | `problems` | 不算數的原因，代碼見下表 |
 | `flags`、`same_images` | 註記；跟之前的觀測內容完全相同的是哪幾張截圖 |
 | `row_sha256` | 這一筆內容的雜湊（不含編號與時間） |
-| `needs_audit` | 要不要複查：算數的都要 |
+| `needs_audit` | 要不要複查：算數而且有附截圖的都要；沒有附的，複查看不到東西 |
 | `corrects`、`corrected_by` | 這一筆真的更正了哪幾筆；被哪一筆更正，沒有是 `null` |
 
 `problems` 的代碼：
 
 | 代碼 | 說明 |
 |---|---|
-| `evidence_missing` | 沒有證據檔 |
+| `evidence_missing` | 未通過沒有附截圖 |
 | `search_incomplete` | 該找的地方沒有找完 |
 | `reason_missing` | 沒有寫無法測試的原因 |
 | `observed_missing` | 沒有寫看了什麼、看到什麼 |
-| `motion_needs_three` | 動畫要三張不同時間的截圖 |
-| `motion_same_image` | 動畫的截圖內容都一樣，看不出有在動 |
 | `answer_not_allowed` | 答案不在可選的答案裡 |
 | `verdict_not_allowed` | 這種檢查不能填這個結果：事前確認只能是 `answered`，其他的只能是四種結果 |
 | `evidence_changed` | 證據檔在登記後被改過或不見了 |
@@ -501,7 +498,7 @@ Bug 複驗（`/test-checklist retest`）用另一種資料夾 `reports/retest-<�
 
 ## 10. 複查
 
-每一筆算數的結果都要複查：都是 AI 看畫面判定的，金額也只有複查會再算一次。不用複查的只有一種：複查不同意以後，AI 重看截圖、用 `corrects` 寫的更正（它更正的那一筆複查不同意過，而且不同意是在這一筆寫入以前記下的）。更正寫在複查結果出來以前的，照常複查。
+算數而且有附截圖的結果都要複查：下注的（金額只有複查會再算一次）與未通過的。沒有附截圖的不複查，複查看不到東西。有附截圖而不用複查的只有一種：複查不同意以後，AI 重看截圖、用 `corrects` 寫的更正（它更正的那一筆複查不同意過，而且不同意是在這一筆寫入以前記下的）。更正寫在複查結果出來以前的，照常複查。
 
 ### audit/package-&lt;編號&gt;/package.json
 
@@ -549,7 +546,7 @@ Bug 複驗（`/test-checklist retest`）用另一種資料夾 `reports/retest-<�
 2. 沒有算數的結果列：沒測。被更正的列不算數。
 3. 先未通過、後通過：待人工確認。未通過只出現一次：沒測，要再測一次。一次無此功能、一次通過，或事前確認前後答案不同：待人工確認。看得出是哪一筆寫錯的，用 `corrects` 更正它，就不會到這裡。
 4. 有一筆的截圖被改過或不見了，而且把它算進去結果會不同：待人工確認。
-5. 其他取最差的結果：未通過、無法測試、無此功能、通過。決定結果的那幾筆都要複查過，還沒複查是待複查。複查不同意：沒測，原因是 `auditor_disagrees`。這種不用重測，也不問測試人員：AI 重看截圖，用 `corrects` 再寫一筆，照它寫的算。
+5. 其他取最差的結果：未通過、無法測試、無此功能、通過。決定結果的那幾筆裡，有附截圖的都要複查過，還沒複查是待複查。複查不同意：沒測，原因是 `auditor_disagrees`。這種不用重測，也不問測試人員：AI 重看截圖，用 `corrects` 再寫一筆，照它寫的算。
 6. 第一次判定無此功能：直接是無此功能，原因是 `first_no_feature`，報告列在「判定沒有這個功能的（請看一次）」。以前記住過（`decisions.json`）、這一次也沒有任何遊戲通過或未通過的，沒有原因，不再列。
 
 ### 合成一項的狀態
@@ -622,14 +619,14 @@ Bug 複驗（`/test-checklist retest`）用另一種資料夾 `reports/retest-<�
 
 ## 13. 後台設定的紀錄（settings-journal.jsonl）
 
-改一筆設定以前先執行 `settings.py open` 記下，記下來了才改；改回以後執行 `settings.py close`。程式只記錄，不讀後台的頁面、不比對內容：有沒有改對、有沒有改回，由 AI 看畫面，截圖附在紀錄裡。
+改一筆設定以前先執行 `settings.py open` 記下，記下來了才改；改回以後執行 `settings.py close`。程式只記錄，不讀後台的頁面、不比對內容：有沒有改對、有沒有改回，由 AI 看畫面，把看到的值寫下來；不用附截圖。
 
 `open` 的檔案（`setting.json`）：
 
 ```json
 {"setting": "S1", "page": "遊戲維護設定", "target": "9001/1",
  "cells": [{"name": "狀態", "from": "關", "to": "開"}],
- "shots": ["evidence/s1-before.jpg"], "note": "", "restore": true}
+ "note": "", "restore": true}
 ```
 
 | 欄位 | 說明 |
@@ -637,7 +634,7 @@ Bug 複驗（`/test-checklist retest`）用另一種資料夾 `reports/retest-<�
 | `setting` | 計畫 `settings[]` 的 `id`；計畫沒有列的設定不改 |
 | `page`、`target` | 在後台的哪一頁、改哪個對象，照畫面寫 |
 | `cells[]` | 改的每一格，至少一格：`name` 欄名、`from` 原本的值、`to` 改成什麼，都照畫面上的文字寫。新增一筆、額度增減、刪除注單也用同一種寫法 |
-| `shots` | 改以前那一頁的截圖 `evidence/<檔名>`，至少一張 |
+| `shots` | 改以前那一頁的截圖 `evidence/<檔名>`。不用附，可以不寫；原本的值在 `cells` 的 `from` |
 | `note` | 說明；可以不寫 |
 | `restore` | 可以不寫，預設 `true`。`false` 是不用改回的（例如補測試額度）：記下來，但不算還沒改回 |
 
@@ -649,7 +646,7 @@ Bug 複驗（`/test-checklist retest`）用另一種資料夾 `reports/retest-<�
 | `id` | 這一筆設定的編號 `T1`、`T2`…，照記下的順序；`close` 寫的是它結案的那一筆 |
 | `session`、`site`、`admin_host` | 記下時資料夾的位置、站點名稱、後台主機名 |
 | `seq`、`ts` | 這個資料夾的第幾行、時間 |
-| `shots[]` | 截圖：`path`、`mtime`、`sha256`。`open` 是改以前的，`close` 是改回以後的 |
+| `shots[]` | 有附的截圖：`path`、`mtime`、`sha256`。`open` 是改以前的，`close` 是改回以後的 |
 | `note` | 說明 |
 | `setting`、`timing`、`page`、`target`、`cells`、`restore` | 只有 `open`：同上面的檔案；`timing` 是計畫那一筆寫的 `prepare` 或 `test` |
 | `left` | 只有 `close`：測試人員決定不改回時的原話（`--left`）；改回的是 `null` |

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""audit.py：每一筆算數的結果都要複查；複查包看不到原結果，只看得到截圖與抄下來的數字；混入的空白圖沒被抓到時整次作廢。
+"""audit.py：算數而且有附截圖的結果都要複查；複查包看不到原結果，只看得到截圖與抄下來的數字；混入的空白圖沒被抓到時整次作廢。
 
 資料全部是編造的；要驗證的那一次用命令列執行，準備樣本的在同一個行程裡執行，純函式直接呼叫。
 """
@@ -59,6 +59,16 @@ class Audit(unittest.TestCase):
 
     def log(self, s=None):
         return jsonl(s or self.s, "audit.jsonl")
+
+    def test_a_result_without_a_picture_is_not_reviewed(self):
+        """沒有附截圖的，複查看不到東西：不放進包裡，也不會一直等複查。"""
+        s = self.fresh("case/1")
+        for suffix in ("廠商名稱#1", "遊戲動畫#1"):
+            self.assertEqual(add_row(self, s, suffix, evidence=[]).returncode, 0)
+        folder, package, key = self.prepare(s)
+        self.assertEqual([row["seq"] for row in key["real"].values()], [1])
+        self.assertEqual(self.answer(folder, package, key, s=s).returncode, 0)
+        self.assertIsNone(last_json(run("audit.py", "prepare", "--session", s))["package"])
 
     def test_a_second_observation_of_the_same_game_goes_into_the_next_package(self):
         """重測過的多半是未通過；同一包裡看得到兩次，就猜得到原本的結果。"""

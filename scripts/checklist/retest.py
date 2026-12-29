@@ -582,9 +582,10 @@ def is_image(path):
         return f.read(len(start)) == start
 
 
-def shots_of(folder, info, names, site, log):
-    """（截圖的位置與雜湊, 哪裡不對）。要在這個資料夾的 evidence/ 裡、真的是圖片、是這次複驗截的，而且沒有用在別站的結果。"""
-    created, found, problems = common.epoch_of(info["created_at"]), [], [] if names else ["shots 要有至少一張這一站的截圖"]
+def shots_of(folder, info, request, site, log):
+    """（截圖的位置與雜湊, 哪裡不對）。要在這個資料夾的 evidence/ 裡、真的是圖片、是這次複驗截的，而且沒有用在別站的結果。通過的可以沒有截圖。"""
+    names = request["shots"]
+    created, found, problems = common.epoch_of(info["created_at"]), [], [] if names or request["verdict"] == "pass" else ["shots 要有至少一張這一站的截圖"]
     elsewhere = {shot["sha256"]: record["site"] for record in log.of("result") if record["site"].casefold() != site.casefold() for shot in record["shots"]}
     for name in dict.fromkeys(names):
         path = os.path.join(folder, *name.split("/"))
@@ -616,7 +617,7 @@ def do_result(a):
         refuse_if_done(log, bug)
         if site.casefold() not in log.hosts():
             raise Refused(f"「{site}」還沒有核對過主機名，不能記結果：先執行 retest.py host --site '{site}'，主機名從那一站前台、後台分頁現在的網址讀")
-        shots, problems = shots_of(a.folder, info, request["shots"], site, log)
+        shots, problems = shots_of(a.folder, info, request, site, log)
         if problems:
             raise Refused(*problems)
         log.add("result", key=bug["key"], row=bug["row"], no=bug["no"], site=site, verdict=request["verdict"], text=request["text"], shots=shots)

@@ -53,14 +53,12 @@ SKIP_REASONS = {
 BET_TERMS = ("下注", "投注")  # 項目的文字有這些字、計畫卻沒有要下注的，確認畫面會列出來請測試人員核對
 LATE_WRITE_MINUTES = 30  # 寫入時間比證據晚超過這麼久，列為事後補登
 
-# 一筆結果列不算數的原因。前八個由 judge() 判斷；evidence_changed、corrected 由 checks_validate.py 判斷，entry_changed 兩邊都會
+# 一筆結果列不算數的原因。前六個由 judge() 判斷；evidence_changed、corrected 由 checks_validate.py 判斷，entry_changed 兩邊都會
 PROBLEM_LABELS = {
-    "evidence_missing": "沒有證據檔",
+    "evidence_missing": "未通過沒有附截圖",
     "search_incomplete": "該找的地方沒有找完",
     "reason_missing": "沒有寫無法測試的原因",
     "observed_missing": "沒有寫看了什麼、看到什麼",
-    "motion_needs_three": "動畫要三張不同時間的截圖",
-    "motion_same_image": "動畫的截圖內容都一樣，看不出有在動",
     "answer_not_allowed": "答案不在可選的答案裡",
     "verdict_not_allowed": "這種檢查不能填這個結果",
     "evidence_changed": "證據檔在登記後被改過或不見了",
@@ -99,28 +97,23 @@ def texts_differ(observed):
 
 
 def _no_feature(row, entry):
-    """計畫列出的地方都找過，而且每一處都有截圖。{遊戲商} 換成名稱再比，兩種寫法都可以。"""
-    files = len(row["evidence"])
-    named = lambda place: norm(fill_name(place or "", row["provider"]))
+    """計畫列出的地方都找過。{遊戲商} 換成名稱再比，兩種寫法都可以。"""
+    named = lambda place: norm(fill_name(place, row["provider"]))
     written = row["observed"].get("searched")
-    searched = {named(s.get("place")) for s in (written if isinstance(written, list) else [])
-                if isinstance(s, dict) and isinstance(s.get("place"), str) and type(s.get("evidence")) is int and 0 <= s["evidence"] < files}
+    searched = {named(s["place"]) for s in (written if isinstance(written, list) else []) if isinstance(s, dict) and isinstance(s.get("place"), str)}
     require(all(named(place) in searched for place in entry["search_places"]), "search_incomplete")
 
 
-def _looked(row, entry):
-    """通過或未通過：要寫看了什麼、看到什麼。動畫類另外要三張不同時間的截圖，寫通過的話內容不能全部相同。"""
+def _looked(row):
+    """通過或未通過：要寫看了什麼、看到什麼。未通過另外要有截圖：複查看的是它，登記 Bug 也要用。"""
     require(row["verdict"] in ("pass", "fail"), "verdict_not_allowed")
     require(all(is_said(row["observed"].get(key)) for key in ("looked_at", "seen")), "observed_missing")
-    if entry["motion"]:
-        require(len({file["mtime_epoch"] for file in row["evidence"]}) >= 3, "motion_needs_three")
-        require(row["verdict"] == "fail" or len({file["sha256"] for file in row["evidence"]}) > 1, "motion_same_image")
+    require(row["verdict"] == "pass" or row["evidence"], "evidence_missing")
 
 
 def _check(row, entry):
     """該寫的沒有寫齊就丟 NotCounted。順序有意義：前面的規則先決定。每一種種類都一樣，只有事前確認填的是答案。"""
     require(row["kind"] == entry["kind"], "entry_changed")
-    require(row["evidence"], "evidence_missing")
     if row["kind"] == "precheck":
         require(row["verdict"] == "answered", "verdict_not_allowed")
         require(row["observed"].get("answer") in entry["allowed"], "answer_not_allowed")
@@ -129,7 +122,7 @@ def _check(row, entry):
     elif row["verdict"] == "cannot_test":
         require(row.get("reason_code") in CANNOT_TEST_REASONS, "reason_missing")
     else:
-        _looked(row, entry)
+        _looked(row)
 
 
 def judge(row, entry):

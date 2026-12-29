@@ -86,6 +86,15 @@ class Validate(unittest.TestCase):
                 rc, r = self.one("廠商名稱#1", verdict=verdict, observed=observed)
                 self.assertEqual((rc, r["valid"], r["evaluated"], r["verdict"], r["flags"], r["needs_audit"]), (0, True, True, verdict, flags, True))
 
+    def test_a_result_without_a_picture_counts_and_is_not_reviewed(self):
+        """複查只看截圖，沒有附的沒有東西可以看：照 AI 寫的算。對照：同樣的結果有附截圖的要複查（test_valid_rows 與下一個測試）。"""
+        for suffix, over in (("case/1", {}), ("遊戲動畫#1", {}), ("是否有大廳#1", {}),
+                             ("廠商名稱#1", dict(verdict="no_feature", observed={"searched": [{"place": "遊戲選單"}]})),
+                             ("廠商名稱#1", dict(verdict="cannot_test", reason_code="environment_down"))):
+            with self.subTest(suffix, **over):
+                rc, r = self.one(suffix, evidence=[], **over)
+                self.assertEqual((rc, r["valid"], r["evaluated"], r["needs_audit"], r["evidence"], r["problems"], r["flags"]), (0, True, True, False, [], [], []))
+
     def test_no_feature_and_cannot_test_are_reviewed_too(self):
         rc, r = self.one("廠商名稱#1", verdict="no_feature", observed={"searched": [{"place": "遊戲選單", "evidence": 0}]})
         self.assertEqual((rc, r["verdict"], r["needs_audit"]), (0, "no_feature", True))
@@ -95,10 +104,9 @@ class Validate(unittest.TestCase):
     def test_an_incomplete_row_of_an_older_version_does_not_count(self):
         """該寫的沒寫齊，現在寫入時就擋下；舊的紀錄裡有的，重算時不算數，也不複查。"""
         for name, suffix, over, problem in (
-            ("no_evidence", "case/1", dict(evidence=[]), "evidence_missing"),
+            ("a_fail_without_a_picture", "case/1", dict(verdict="fail", evidence=[]), "evidence_missing"),
             ("nothing_seen", "case/1", dict(observed={"looked_at": "畫面"}), "observed_missing"),
             ("text_match_with_the_texts_only", "廠商名稱#1", dict(observed=self.sides("甲", "甲")), "observed_missing"),
-            ("motion_with_one_screenshot", "遊戲動畫#1", dict(evidence=[evidence(self.s)]), "motion_needs_three"),
             ("no_reason", "case/1", dict(verdict="cannot_test"), "reason_missing"),
             ("answer_not_allowed", "是否有大廳#1", dict(observed={"answer": "也許"}), "answer_not_allowed"),
         ):
@@ -130,7 +138,7 @@ class Validate(unittest.TestCase):
         """不算數的紀錄會一直留著；重測好、指定不測、不用再測的遊戲，就不用再處理。"""
         image = "電子/測試內容/遊戲入口圖#1"
         found = lambda: (lambda rc, j: (rc, j["open"], j["counts"]["rejected"], j["counts"]["open"]))(*self.result())
-        bad = lambda suffix, **over: self.assertEqual(add_old_row(self, self.s, suffix, evidence=[], **over).returncode, 0)
+        bad = lambda suffix, **over: self.assertEqual(add_old_row(self, self.s, suffix, observed={"looked_at": "畫面"}, **over).returncode, 0)
         add_row(self, self.s, "case/1")
         bad("case/1")
         self.assertEqual(found(), (1, [2], 1, 1))  # 先前那一筆算數，但後來這次沒有記好
@@ -162,12 +170,12 @@ class Validate(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
 
         for _ in range(2):
-            add_old_row(self, self.s, "case/1", evidence=[])
+            add_old_row(self, self.s, "case/1", observed={"looked_at": "畫面"})
         self.assertEqual(opened(), [1, 2])
         add_row(self, self.s, "case/1")
         self.assertEqual(opened(), [])
         rule("case/1")
-        add_old_row(self, self.s, "case/1", evidence=[])
+        add_old_row(self, self.s, "case/1", observed={"looked_at": "畫面"})
         self.assertEqual(opened(), [5])  # 裁決在這一筆之前
         rule("case/1")
         self.assertEqual(opened(), [])
@@ -182,7 +190,7 @@ class Validate(unittest.TestCase):
 
     def test_a_whole_item_ruling_settles_its_rejected_rows(self):
         add_row(self, self.s, "遊戲入口圖#1")
-        add_old_row(self, self.s, "遊戲入口圖#1", evidence=[])
+        add_old_row(self, self.s, "遊戲入口圖#1", observed={"looked_at": "畫面"})
         self.assertEqual(self.result()[1]["open"], [2])
         args = ("--item", "電子/測試內容/遊戲入口圖#1", "--provider", "甲", "--verdict", "pass")
         self.assertEqual(call("checks_append.py", "ruling", "--session", self.s, *args, stdin="算通過", home=self.home).returncode, 0)
@@ -354,7 +362,7 @@ class Validate(unittest.TestCase):
         self.assertNotEqual(self.result()[1]["rows"][2]["row_sha256"], before)
 
     def test_a_rejected_row_of_an_item_now_left_to_its_case_is_not_open(self):
-        add_old_row(self, self.s, "遊戲動畫#1", target={"game": "G1", "entrance": None}, evidence=[])
+        add_old_row(self, self.s, "遊戲動畫#1", target={"game": "G1", "entrance": None}, observed={"looked_at": "畫面"})
         rc, j = self.result()
         self.assertEqual((rc, j["open"]), (1, [1]))
         mk_plan(self.s, entries=edit("遊戲動畫#1", own_test=False, derive_from=["case/2"], method={"source": "case", "text": "照 test case"}))

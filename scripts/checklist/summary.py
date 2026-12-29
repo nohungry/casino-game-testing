@@ -38,7 +38,7 @@ from plan_validate import names_with_role
 from targets import WHOLE_PROVIDER, ProviderTargets, for_second_member_too
 
 NO_RESULT = (*status.WITHOUT_RESULT, *status.OPEN)  # 一款遊戲是這幾種時，等於沒有測到結果
-BY_AI = "每一項通不通過與金額都由 AI 看畫面判定，程式沒有另外計算或比對"  # 「這次沒有涵蓋」固定的第一行
+BY_AI = "每一項通不通過與金額都由 AI 看畫面判定，程式沒有另外計算或比對；沒有附截圖的結果沒有複查"  # 「這次沒有涵蓋」固定的第一行
 FIRST_NO_FEATURE = ("no_feature", "first_no_feature")  # AI 這次第一次判定沒有這個功能，還沒有人看過
 
 # AI 記在 observed.bets 的一注：鍵 → 報告裡的說法，照這個順序寫；其他的鍵照原樣接在後面

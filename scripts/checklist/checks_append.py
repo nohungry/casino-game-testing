@@ -20,10 +20,11 @@ ruling、skip、unskip、void-line 要有測試人員的原話，照抄，由標
     每一種檢查要寫的都一樣（欄位見 docs/checklist-run.md 第 7 節）：
       通過、未通過：observed 的 looked_at（看了什麼）與 seen（看到什麼；有金額的寫出讀到的數字與算式）。
       事前確認：observed 的 answer。無此功能：observed 的 searched，計畫列的每一個地方都找過。無法測試：reason_code。
-      都要至少一張截圖；動畫的項目要三張不同時間的，寫通過的話內容不能全部相同。
+      只有未通過一定要附截圖（evidence 至少一張）；其他的結果把看到什麼寫成文字就好，有附的照樣檢查、照樣存。
     observed 另外可以寫 bets（下注的明細）、values（其他讀到的數字）、shots（每一張截圖是什麼）、a 與 b（兩處的文字）；其他的鍵原樣存。
     a、b 兩處的文字不同、結果卻寫通過時照樣寫入，只在標準錯誤印一行提醒。
-    證據檔要是 evidence/ 裡、這次測試產生的截圖；同一張截圖不能當成同一項同一個對象的第二次觀測。
+    附的截圖要是 evidence/ 裡、這次測試產生的；同一張截圖不能當成同一項同一個對象的第二次觀測。
+    look.jpg、look-1.jpg 這種檔名是看畫面用的暫存檔，每次都會蓋掉，不能附。
     「開啟遊戲」與動畫的項目，內容已經是別款遊戲證據的截圖不能再用來證明通過；其他項目可以共用（一張後台注單的截圖可以證明很多項）。
     corrects：之前看錯或寫錯的結果列，用新的一筆更正。寫同一項、同一間遊戲商、同一個對象的編號，並在 note 寫原因；
     被更正的那幾筆不再算數，它們的截圖可以再用。
@@ -41,6 +42,7 @@ ruling、skip、unskip、void-line 要有測試人員的原話，照抄，由標
 退出碼：0 已寫入；2 不能寫（沒有寫入任何東西）。
 """
 import os
+import re
 import sys
 
 import build_snapshot
@@ -58,6 +60,7 @@ DECISIONS = "decisions.json"
 LAUNCH_FAILURES = 3  # 打不開幾次才能換替補
 # 截圖檔固定的開頭，依副檔名
 IMAGE_STARTS = {".png": b"\x89PNG\r\n\x1a\n", ".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff", ".webp": b"RIFF"}
+LOOK = re.compile(r"look(-\d+)?\.\w+", re.IGNORECASE)  # 看畫面用的暫存檔：同一個檔名一直蓋掉，過一下就是別的畫面
 
 
 def is_place(value):
@@ -75,12 +78,17 @@ def is_values(value):
     return isinstance(value, dict) and all(map(is_text, value.values()))
 
 
+def is_searched(value):
+    """找過的地方，一處一個物件；那一處有附截圖時，evidence 是第幾張。"""
+    return is_list_of({"place": is_text})(value) and all(place.get("evidence") is None or is_count(place["evidence"]) for place in value)
+
+
 # observed 裡程式會看的鍵：{鍵: (檢查函式, 要怎麼寫)}。有寫才看型態，其他的鍵原樣存；哪些一定要寫，由 kinds.judge 看
 OBSERVED = {
     "looked_at": (is_text_or_none, "文字：看了什麼"),
     "seen": (is_text_or_none, "文字：看到什麼"),
     "answer": (is_text_or_none, "文字：事前確認的答案"),
-    "searched": (is_list_of({"place": is_text, "evidence": is_count}), '清單，每一個是 {"place": "<找過哪裡>", "evidence": <第幾張截圖，從 0 起>}'),
+    "searched": (is_searched, '清單，每一個是 {"place": "<找過哪裡>"}；那一處有附截圖時加上 "evidence": <第幾張，從 0 起>'),
     "a": (is_place, '{"where": "<在哪裡看到>", "text": "<讀到的文字>"}'),
     "b": (is_place, '{"where": "<在哪裡看到>", "text": "<讀到的文字>"}'),
     "bets": (is_bets, "清單，一注一個物件，值都是文字或 null（金額照畫面上的字寫、加引號，沒讀到寫 null）"),
@@ -111,12 +119,10 @@ def how_to_complete(code, row, entry, allowed):
     places = "、".join(common.fill_name(place, row["provider"]) for place in entry["search_places"])
     reasons = "、".join(f"{reason}（{text}）" for reason, text in kinds.CANNOT_TEST_REASONS.items())
     return {
-        "evidence_missing": "evidence 至少要有一張這次測試的截圖，寫成 evidence/<檔名>",
-        "search_incomplete": f'無此功能要在 observed.searched 寫出計畫列的每一個地方（{places}），每一個是 {{"place": "<哪裡>", "evidence": <第幾張截圖，從 0 起>}}',
+        "evidence_missing": "evidence 至少要有一張看得到問題的截圖，寫成 evidence/<檔名>",
+        "search_incomplete": f'無此功能要在 observed.searched 寫出計畫列的每一個地方（{places}），每一個是 {{"place": "<哪裡>"}}',
         "reason_missing": f"無法測試要在 reason_code 寫原因，只能是 {reasons}",
         "observed_missing": "通過、未通過都要在 observed 寫 looked_at（看了什麼）與 seen（看到什麼；有金額的寫出讀到的數字與算式），都要有字",
-        "motion_needs_three": "這一項看的是有沒有在動：隔一點時間各拍一張，evidence 放三張不同時間的截圖",
-        "motion_same_image": "畫面真的沒有動，verdict 寫 fail；有在動就重新拍，三張的內容不能完全相同",
         "answer_not_allowed": f"observed.answer 只能是 {'、'.join(allowed or ())}",
         "verdict_not_allowed": "事前確認的 verdict 是 answered；其他項目是 pass、fail、no_feature、cannot_test",
     }.get(code, "照 docs/checklist-run.md 第 7 節補齊")
@@ -278,7 +284,8 @@ def check_observed(row):
     wrong = [f"observed 的 {key} 要是{text}" for key, (fits, text) in OBSERVED.items() if key in observed and not fits(observed[key])]
     if wrong:
         raise Refused(*wrong)
-    require(all(0 <= place["evidence"] < files for place in observed.get("searched", [])), "searched 的 evidence 要是證據檔的順序，從 0 起")
+    numbers = [place["evidence"] for place in observed.get("searched", []) if place.get("evidence") is not None]
+    require(all(0 <= number < files for number in numbers), "searched 的 evidence 要是證據檔的順序，從 0 起")
     require(len(observed.get("shots", row["evidence"])) == files, f"observed 的 shots 要跟 evidence 一樣多（{files} 個）：每一張截圖寫一個")
 
 
@@ -328,6 +335,7 @@ def about_evidence(session, row):
     found = []
     for name in row["evidence"]:
         require(is_evidence_path(name), f"證據檔要在這次資料夾的 evidence/ 裡，寫成 evidence/<檔名>：{name}")
+        require(not LOOK.fullmatch(os.path.basename(name)), f"{name} 是看畫面用的暫存檔，會被蓋掉，不能當證據；要留的圖另外取檔名")
         path = session.path(name)
         require(os.path.isfile(path), f"沒有這個證據檔：{name}")
         require(is_image(path), f"證據檔要是截圖（png、jpg、webp）：{name}")
@@ -344,7 +352,7 @@ def refuse_shared(session, row, entry):
     """「開啟遊戲」與動畫的項目，內容已經當成別款遊戲證據的截圖不能再用：同一組截圖不能證明好幾款遊戲都打得開、都在動。
 
     其他項目不限制：一張後台注單或報表的截圖裡就有好幾款遊戲。未通過與無法測試也不限制（好幾款都打不開時，錯誤畫面本來就一模一樣）。
-    無此功能要附每一個找過的地方，大廳那一張每款都相同，所以至少有一張是這款遊戲自己的就好。被更正的結果列不算別款遊戲的證據。
+    無此功能的截圖裡，大廳那一張每款都相同，所以至少有一張是這款遊戲自己的就好。被更正的結果列不算別款遊戲的證據。沒有附截圖的不用看。
     """
     game = row["target"]["game"]
     if game is None or not (entry["is_launch"] or entry["motion"]) or row["verdict"] not in ("pass", "no_feature"):
@@ -357,7 +365,7 @@ def refuse_shared(session, row, entry):
         return
     first = others[shared[0]["sha256"]]
     raise Refused(f"{'、'.join(file['path'] for file in shared)} 的內容已經當成別款遊戲的證據（{which(first)}：{first['item_id']}，{first['provider']}，{first['target']['game']}）。"
-                  "這一項每款遊戲要有自己的截圖：另外拍，或從 evidence 拿掉；大廳一個畫面有好幾款時，只拍這一款的那一格")
+                  "這一項的截圖要是這款遊戲自己的：從 evidence 拿掉，或另外拍")
 
 
 def refuse_incomplete(session, row, entry):
@@ -371,6 +379,7 @@ def refuse_incomplete(session, row, entry):
 
 def checked_row(session, row):
     """核對 AI 寫的一筆結果，回傳（計畫的那一項, 要寫的內容）；不行就丟 Refused。"""
+    row = {"evidence": [], **row} if isinstance(row, dict) else row  # 沒有附截圖的可以不寫 evidence
     wrong = wrong_keys(row, ROW_SHAPE)
     require(not wrong, f"缺少欄位，或欄位的型態不對：{'、'.join(wrong)}（欄位見 docs/checklist-run.md 第 7 節）")
     corrects = row.get("corrects", [])
@@ -447,8 +456,8 @@ def do_ruling(session, a):
     if not whole:
         check_target(entry, provider, target)
     rows = rows_behind(session, entry, a, target)
-    observed = any(row["evidence"] and "entry_changed" not in row["problems"] for row in rows)
-    require(observed, f"{a.item} 還沒有任何附截圖的觀測（清單或計畫改過以前的不算），不能裁決；這次不測的話用 skip")
+    observed = any("entry_changed" not in row["problems"] for row in rows)
+    require(observed, f"{a.item} 還沒有任何觀測（清單或計畫改過以前的不算），不能裁決；這次不測的話用 skip")
     key = decision_key(common.read_session(session.folder, "config.json")["site"]["label"], a.provider, session.index[a.item]["hash"])
     if a.remember:  # 先改記住的決定；寫不進去就連裁決都不寫。只改了決定、沒寫裁決時，再執行一次就好
         remember_no_feature(key, a.quote)

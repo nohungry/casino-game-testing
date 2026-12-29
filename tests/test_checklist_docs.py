@@ -302,7 +302,6 @@ class WholeSession:
     def change_a_setting(self):
         """改以前記下（範例的那一筆），改回以後結案。"""
         example = self.examples["setting.json"]
-        self.shots(example["shots"])
         opened = self.ok("settings.py", "open", "--session", self.first, *self.hosts(self.first), "--file", self.put("setting.json", example), real=True)
         self.ok("settings.py", "close", "--session", self.first, "--id", opened["id"], "--shot", *self.shots(["evidence/s1-after.jpg"]))
 

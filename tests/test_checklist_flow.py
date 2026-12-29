@@ -143,7 +143,7 @@ class Commands(unittest.TestCase):
 
 class Words(unittest.TestCase):
     # 瀏覽器工具的名稱與參數、JSON 的字：不是清單測試的程式定的
-    ELSEWHERE = {"filename", "jpeg", "css", "scale", "url", "find", "file_upload", "null", "true", "false"}
+    ELSEWHERE = {"filename", "jpeg", "css", "scale", "clip", "url", "find", "file_upload", "null", "true", "false"}
     # <S> 裡由 AI 寫的檔案，照 SKILL 守則寫的順序
     WRITTEN_BY_AI = ["plan.json", "part.json", "row.json", "notes.md", "setting.json", "records.json", "bug.json", "finding.json", "evidence/", "readings.json"]
 
@@ -246,10 +246,12 @@ class Examples(unittest.TestCase):
             rows = example if isinstance(example, list) else [example]
             self.assertTrue(rows)
             for row in rows:
+                row = {"evidence": [], **row}  # 沒有附截圖的可以不寫，跟 checks_append 一樣
                 self.assertEqual(wrong_keys(row, checks_append.ROW_SHAPE), [])
                 checks_append.check_observed(row)
                 if row["verdict"] in ("pass", "fail"):
                     self.assertTrue(row["observed"].get("looked_at") and row["observed"].get("seen"))
+                self.assertTrue(row["verdict"] != "fail" or row["evidence"])  # 未通過一定要附
                 self.assertEqual([name for name in row["evidence"] if not re.fullmatch(r"evidence/[^/]+", name)], [])
             return "結果列"
         if "captured_at" in example:

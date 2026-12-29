@@ -116,7 +116,7 @@ class Summary(unittest.TestCase):
             "金額顯示：要在別的站測，另外開一次",
             "請核對原話",
             "可以",
-            "## 這次沒有涵蓋\n\n- 每一項通不通過與金額都由 AI 看畫面判定，程式沒有另外計算或比對\n",
+            "## 這次沒有涵蓋\n\n- 每一項通不通過與金額都由 AI 看畫面判定，程式沒有另外計算或比對；沒有附截圖的結果沒有複查\n",
             "- 手機版（MOBILE 欄留空）\n",
             "遊戲抽測 5／8 款：G1、G2、G3、G4、G5",
             "沒有用第二個會員測\n",
@@ -133,7 +133,7 @@ class Summary(unittest.TestCase):
         self.assertIn("完成度：完成\n", text)
         self.has(
             self.part(text, "這次沒有涵蓋"),
-            "- 每一項通不通過與金額都由 AI 看畫面判定，程式沒有另外計算或比對\n",  # 全部通過也要寫
+            "- 每一項通不通過與金額都由 AI 看畫面判定，程式沒有另外計算或比對；沒有附截圖的結果沒有複查\n",  # 全部通過也要寫
             "手機版（MOBILE 欄留空）",
             "遊戲抽測 5／8 款",
             "文字比對只出現過一致",
@@ -269,7 +269,7 @@ class Summary(unittest.TestCase):
 
         def nothing_found(s):
             add_row(self, s, "是否有大廳#1", evidence=[evidence(s, name="lobby.png")])
-            add_row(self, s, "是否有大廳#1", evidence=[])  # 沒有截圖，不算數
+            add_old_row(self, s, "是否有大廳#1", observed={"answer": "也許"}, evidence=[])  # 不在可選的答案裡，不算數
             for g in ("G1", "G2", "G3", "G4", "G5"):
                 add_row(self, s, "遊戲動畫#1", target=self.G(g), **self.NO_FEATURE)
                 self.cli(s, "ruling", "--item", self.ANIM, "--provider", "甲", "--game", g, "--verdict", "no_feature", stdin="沒有動畫")

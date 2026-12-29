@@ -4,26 +4,26 @@
 
 用法：
   python3 scripts/checklist/settings.py open   --session <資料夾> --front-host <主機名> --admin-host <主機名> --file <JSON 檔>
-  python3 scripts/checklist/settings.py close  --session <資料夾> --id <T1> --shot evidence/<檔名> [--shot …] [--note <說明>] [--left]
+  python3 scripts/checklist/settings.py close  --session <資料夾> --id <T1> --note <改回以後畫面上的值> [--shot evidence/<檔名> …] [--left]
   python3 scripts/checklist/settings.py status --session <資料夾>
   python3 scripts/checklist/settings.py remind [--root reports]
 
-這支程式只記錄，不讀後台的頁面、不比對內容：有沒有改對、有沒有改回，由 AI 看畫面，截圖附在紀錄裡。
+這支程式只記錄，不讀後台的頁面、不比對內容：有沒有改對、有沒有改回，由 AI 看畫面，把看到的值寫下來。不用附截圖；改不回去這類需要留圖的才附。
 
-open：改一筆設定以前先執行，記下來了才改。檔案的內容（note、restore 可以不寫）：
+open：改一筆設定以前先執行，記下來了才改。檔案的內容（shots、note、restore 可以不寫）：
   {"setting": "S1", "page": "<哪一頁>", "target": "<哪個對象>", "cells": [{"name": "<欄名>", "from": "<原本的值>", "to": "<改成什麼>"}, …],
    "shots": ["evidence/<檔名>", …], "note": "", "restore": true}
   - setting 是計畫 settings 的編號；計畫沒有列的設定不改。
   - cells 至少一格，照畫面上的文字寫。新增一筆、額度增減、刪除注單也用同一種寫法，例如 {"name": "餘額", "from": "1,000.00", "to": "1,500.00"}。
-  - shots 是改以前那一頁的截圖，至少一張。
+  - shots 是改以前那一頁的截圖；不用附，cells 的 from 已經寫了原本的值。
   - restore 寫 false 是不用改回的（例如補測試額度）：記下來，但不算還沒改回。
   只在這幾種情況擋下（代碼見 LABELS，計畫的見 plan_approve.LABELS）：檔案的格式不對、截圖不是這次 evidence/ 裡的圖檔、主機名跟設定檔不同、
   計畫沒有確認或確認以後改過範圍、setting 不是計畫的編號、紀錄寫不進去。
   只提醒、照樣記下的：同一筆設定還有沒改回的、別的資料夾同一個後台有沒改回的、共用日誌少了這個資料夾的紀錄。
-close：改回以後執行，--shot 是改回以後那一頁的截圖，至少一張。計畫改過也可以執行。記下以後沒有改成的也要 close，--note 寫原因。
-  - --left：測試人員決定不改回。原話照抄，由標準輸入送；--shot 給那一頁現在的截圖。
+close：改回以後執行，--note 寫改回以後在畫面上看到的值（有給 --shot 就可以不寫）。計畫改過也可以執行。記下以後沒有改成的也要 close，--note 寫原因。
+  - --left：測試人員決定不改回。原話照抄，由標準輸入送；--note 寫那一頁現在的值。
   - 資料夾已經刪掉的：沒有地方放截圖，只能請測試人員決定，用 --left、不給 --shot。
-  擋下的情況：沒有這個編號、已經結案、沒有給截圖或截圖不是這次 evidence/ 裡的圖檔、紀錄寫不進去。
+  擋下的情況：沒有這個編號、已經結案、--note 與 --shot 都沒有給、截圖不是這次 evidence/ 裡的圖檔、紀錄寫不進去。
 status：這個資料夾記了幾筆、哪些還沒改回、別的資料夾同一個後台有沒有還沒改回的、紀錄檔有沒有讀不懂的行。
 remind：給開始對話的 hook 用。列出每個資料夾還沒改回的設定（共用日誌記的，加上 --root 底下各資料夾記的）；都改回了就什麼都不輸出。
 
@@ -72,7 +72,7 @@ LABELS = {
     # close
     "id_unknown": "沒有這個編號",
     "already_closed": "這一筆已經結案",
-    "shot_missing": "要給改回以後的截圖：--shot evidence/<檔名>",
+    "nothing_seen": "沒有寫改回以後看到什麼：--note 寫畫面上現在的值",
     "folder_gone": "這個資料夾已經不在，沒有地方放截圖：請測試人員決定怎麼結案，加 --left、不給 --shot，原話由標準輸入送",
 }
 
@@ -83,7 +83,7 @@ REQUEST = {
     "page": is_said,
     "target": is_said,
     "cells": lambda value: bool(value) and is_list_of()(value) and all(has_shape(cell, CELL) and set(cell) == set(CELL) for cell in value),
-    "shots": lambda value: bool(value) and is_texts(value),
+    "shots": is_texts,
     "note": is_text,
     "restore": is_flag,
 }
@@ -269,12 +269,12 @@ def still_open(session):
 
 
 def request_of(path):
-    """open 的檔案，note、restore 沒寫的補上；格式不對就擋下。"""
+    """open 的檔案，shots、note、restore 沒寫的補上；格式不對就擋下。"""
     try:
         given = common.read_json(path)
     except (OSError, ValueError) as e:
         raise Refused(f"--file：讀不到 {path}，或不是 JSON（{type(e).__name__}）") from None
-    request = {"note": "", "restore": True, **given} if isinstance(given, dict) else {}
+    request = {"shots": [], "note": "", "restore": True, **given} if isinstance(given, dict) else {}
     wrong = [*wrong_keys(request, REQUEST), *(key for key in request if key not in REQUEST)]
     stop({"bad_shape": wrong} if wrong else {})
     return request
@@ -348,8 +348,8 @@ def do_close(a, quote):
     if now.gone:
         if quote is None or a.shot:
             problems["folder_gone"] = []
-    elif not a.shot:
-        problems["shot_missing"] = []
+    elif not a.shot and not is_said(a.note):
+        problems["nothing_seen"] = []
     else:
         shots = shots_of(a.session, a.shot, problems)
     stop(problems)
@@ -386,7 +386,7 @@ def remind(root):
         lines.append(f"  {journal.lines[-1]['site']}（{folder}）")
         lines += [f"    {told(record)}" for record in journal.open()]
         lines.append(f"    這個資料夾已經不在：改回以後請測試人員決定，執行 python3 scripts/checklist/settings.py close --session '{folder}' --id <編號> --left，原話由標準輸入送" if journal.gone
-                     else f"    改回以後：python3 scripts/checklist/settings.py close --session '{folder}' --id <編號> --shot evidence/<改回以後的截圖>")
+                     else f"    改回以後：python3 scripts/checklist/settings.py close --session '{folder}' --id <編號> --note '<改回以後畫面上的值>'")
     return "\n".join(["按清單測試改過、還沒改回的後台設定：", *lines]) if lines else ""
 
 
@@ -404,8 +404,8 @@ def build_parser():
     p["open"].add_argument("--admin-host", required=True, help="後台分頁網址裡的主機名")
     p["open"].add_argument("--file", required=True, help="內容的 JSON 檔（欄位見檔頭）")
     p["close"].add_argument("--id", required=True, help="open 給的編號，例如 T1")
-    p["close"].add_argument("--shot", action="append", default=[], help="改回以後的截圖 evidence/<檔名>；好幾張就給好幾次")
-    p["close"].add_argument("--note", default="", help="說明")
+    p["close"].add_argument("--shot", action="append", default=[], help="需要留圖時，改回以後的截圖 evidence/<檔名>；好幾張就給好幾次")
+    p["close"].add_argument("--note", default="", help="改回以後在畫面上看到的值")
     p["close"].add_argument("--left", action="store_true", help="測試人員決定不改回；原話由標準輸入送")
     p["remind"].add_argument("--root", default=REPORTS, help="測試階段資料夾放在哪裡（預設是 repo 的 reports）")
     return ap

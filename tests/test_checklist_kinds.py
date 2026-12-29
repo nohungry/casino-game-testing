@@ -21,9 +21,8 @@ def ev(n, t0=1_700_000_000):
     return [{"path": f"evidence/{i}.png", "mtime_epoch": t0 + i, "sha256": f"{i:064x}"} for i in range(n)]
 
 
-STILL = [{**e, "sha256": "0" * 64} for e in ev(3)]  # 時間不同、內容完全一樣的三張
 LOOKED = {"looked_at": "入口", "seen": "圖正常"}
-SEARCHED = {"searched": [{"place": "遊戲選單", "evidence": 0}]}
+SEARCHED = {"searched": [{"place": "遊戲選單"}]}
 BETS = {"bets": [{"member": "member01", "game": "遊戲一", "stake": "1.00", "before": "1,000.00", "after": "999.50", "win": "0.50", "bill_no": None, "note": None}],
         "values": {"投注報表總計": "16,424.53"}, "shots": ["下注前"]}
 SIDES = lambda a, b, where=("前台", "後台"): {"a": {"where": where[0], "text": a}, "b": {"where": where[1], "text": b}}
@@ -49,14 +48,18 @@ def every_kind(kind):
     return {
         "green": [
             (wrote(kind), E, "pass"),
+            (wrote(kind, files=0), E, "pass"),  # 結果平常不附截圖，未通過才一定要
             (wrote(kind, "fail", {"looked_at": "入口", "seen": "圖破了"}), E, "fail"),
             (wrote(kind, "no_feature", SEARCHED), E, "no_feature"),
+            (wrote(kind, "no_feature", SEARCHED, files=0), E, "no_feature"),
             (wrote(kind, "cannot_test", {}, reason_code="environment_down"), E, "cannot_test"),
+            (wrote(kind, "cannot_test", {}, files=0, reason_code="environment_down"), E, "cannot_test"),
+            (wrote(kind), planned(kind, motion=True), "pass"),  # 動畫也由 AI 看畫面判定，不看附了幾張
             (wrote(kind, observed={**LOOKED, **BETS, "自己加的": [1, {"x": None}]}), E, "pass"),  # 其他的鍵不管
         ],
         "red": [
-            (wrote(kind, files=0), E, "evidence_missing"),
             (wrote(kind, "fail", files=0), E, "evidence_missing"),
+            (wrote(kind, "fail", files=0), planned(kind, motion=True), "evidence_missing"),
             (wrote(kind, observed={"looked_at": "入口"}), E, "observed_missing"),
             (wrote(kind, "fail", {"seen": "圖破了"}), E, "observed_missing"),
             (wrote(kind, observed=BETS), E, "observed_missing"),  # 只抄了數字，沒有寫看了什麼、看到什麼
@@ -66,7 +69,6 @@ def every_kind(kind):
             (wrote(kind, "cannot_test", LOOKED), E, "reason_missing"),
             (wrote(kind, "cannot_test", {}, reason_code="later"), E, "reason_missing"),
             (wrote(kind), planned("precheck"), "entry_changed"),
-            (wrote(kind, files=2), planned(kind, motion=True), "motion_needs_three"),
         ],
     }
 
@@ -76,12 +78,11 @@ SAMPLES = {kind: every_kind(kind) for kind in CODES if kind != "precheck"}
 MORE = {
     "visual": {
         "green": [
-            (wrote(files=3), M, "pass"),
+            (wrote(files=0), M, "pass"),
             (wrote(verdict="no_feature", observed=SEARCHED), M, "no_feature"),
             (wrote(verdict="no_feature", observed={"searched": [{"place": " 遊戲\u200b選單 ", "evidence": 0}]}), planned(), "no_feature"),
             (wrote(verdict="cannot_test", observed={}, reason_code="environment_down"), M, "cannot_test"),
-            (wrote(verdict="fail", files=STILL), M, "fail"),  # 沒有在動，就是未通過
-            (wrote(files=[*STILL[:2], ev(3)[2]]), M, "pass"),  # 三張裡有一張不同，就是有在動
+            (wrote(verdict="fail"), M, "fail"),  # 沒有在動，就是未通過
             *[(wrote(verdict="no_feature", observed={"searched": [{"place": place, "evidence": 0}]}), planned(search_places=["{遊戲商}的選單"]), "no_feature")
               for place in ("甲的選單", "{遊戲商}的選單")],
         ],
@@ -91,13 +92,9 @@ MORE = {
             (wrote(observed={"looked_at": "入口", "seen": "\u3164"}), planned(), "observed_missing"),  # 看不見的字元
             (wrote(observed={"looked_at": "", "seen": "圖正常"}), planned(), "observed_missing"),
             (wrote(observed={"looked_at": 1, "seen": ["圖正常"]}), planned(), "observed_missing"),
-            (wrote(files=[ev(1)[0]] * 3), M, "motion_needs_three"),
-            (wrote(files=STILL), M, "motion_same_image"),
             (wrote(verdict="no_feature", observed={"searched": [{"place": "乙的選單", "evidence": 0}]}), planned(search_places=["{遊戲商}的選單"]), "search_incomplete"),
             (wrote(verdict="no_feature", observed={**LOOKED, "searched": []}), planned(), "search_incomplete"),
             (wrote(verdict="no_feature", observed={"searched": [{"evidence": 0}]}), planned(), "search_incomplete"),
-            (wrote(verdict="no_feature", observed={"searched": [{"place": "遊戲選單", "evidence": 1}]}), planned(), "search_incomplete"),  # 沒有那一張截圖
-            (wrote(verdict="no_feature", observed={"searched": [{"place": "遊戲選單", "evidence": True}]}), planned(), "search_incomplete"),
             (wrote(verdict="no_feature", observed=SEARCHED), planned(search_places=["遊戲選單", "設定頁"]), "search_incomplete"),
             (wrote(verdict="no_feature", observed={"searched": "遊戲選單"}), planned(), "search_incomplete"),  # 舊的紀錄可能不是清單
             (wrote(verdict="no_feature", observed={"searched": ["遊戲選單"]}), planned(), "search_incomplete"),
@@ -107,22 +104,17 @@ MORE = {
         "green": [(wrote("text_match", "fail", {**LOOKED, **SIDES("甲", "乙")}), planned("text_match"), "fail")],
         "red": [(wrote("text_match", observed=SIDES("甲", "甲")), planned("text_match"), "observed_missing")],  # 只寫兩處的文字不夠：每一種都要寫看了什麼、看到什麼
     },
-    "flow": {
-        "green": [(wrote("flow", files=3), planned("flow", motion=True), "pass")],
-        "red": [(wrote("flow", files=STILL), planned("flow", motion=True), "motion_same_image")],  # 動畫的檢查不分種類
-    },
 }
 for kind, more in MORE.items():
     for colour in ("green", "red"):
         SAMPLES[kind][colour] += more[colour]
 P = planned("precheck")
 SAMPLES["precheck"] = {
-    "green": [(answer("是"), P, "answered"), (answer("單一錢包"), planned("precheck", allowed=["是", "否", "單一錢包"]), "answered")],
+    "green": [(answer("是"), P, "answered"), (answer("是", files=0), P, "answered"), (answer("單一錢包"), planned("precheck", allowed=["是", "否", "單一錢包"]), "answered")],
     "red": [
         (answer("也許"), P, "answer_not_allowed"),
         (answer(["是"]), P, "answer_not_allowed"),
         (wrote("precheck", "answered", LOOKED), P, "answer_not_allowed"),  # 沒有寫答案
-        (answer("是", files=0), P, "evidence_missing"),
         (wrote("precheck", "pass", {"answer": "是", **LOOKED}), P, "verdict_not_allowed"),
         (wrote("precheck", "no_feature", {"answer": "是", **SEARCHED}), P, "verdict_not_allowed"),
         (wrote("precheck", "cannot_test", {"answer": "是"}, reason_code="environment_down"), P, "verdict_not_allowed"),

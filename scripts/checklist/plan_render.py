@@ -39,7 +39,7 @@ from common import Refused
 from targets import for_second_member_too
 
 SCREEN = "plan-screen.json"
-JUDGED_BY_AI = "每一項通不通過由 AI 看畫面判定，金額由 AI 自己算，都附截圖"  # 印在標題下面
+JUDGED_BY_AI = "每一項通不通過由 AI 看畫面判定，金額由 AI 自己算；下注前後的餘額與未通過的才留截圖"  # 印在標題下面
 SEVERAL = "各間遊戲商"  # 一項適用好幾間遊戲商時，{遊戲商} 顯示成這幾個字
 WHOSE = {"member": "，會員 ", "agent": "，代理 ", "site": "，入口 "}
 UNTIL = {"prepare": "整個測試期間都改著，最後改回", "test": "測完那幾項馬上改回"}
@@ -266,7 +266,7 @@ def bet_lines(plan, doubts=()):
     """要不要下注、AI 怎麼下、金額誰算。投注額由 AI 照規則選，計畫裡沒有；程式不抽、不算、不比對。doubts 是 plan_validate.to_check() 的結果。"""
     if not any("bet" in entry["needs"] for entry in plan["entries"] if entry["will_test"]):
         return ["這次不下注"]
-    lines = ["下注：AI 照畫面下注；下注前後的餘額、贏分、注單由 AI 讀出來自己算，寫在結果並附截圖",
+    lines = ["下注：AI 照畫面下注；下注前後的餘額、贏分、注單由 AI 讀出來自己算，寫在結果；下注前後的餘額留截圖",
              "　　　投注額由 AI 照規則選：每款遊戲先下最低的，再選幾種別款遊戲還沒下過的；同一間遊戲商的遊戲合起來，每一種都要下過（含最高）",
              f"　　　贏與輸都要看到：最低的投注額最多再下 {WIN_LOSS_ROUNDS} 局",
              "　　　遊戲裡有「購買免費遊戲」的，要測的每一款遊戲買一次並玩完",
@@ -364,7 +364,7 @@ TOO_LIGHT = (
     ("提到下注，但計畫沒有要下注的項目", kinds.BET_TERMS, lambda entry: "bet" not in entry["needs"], None),
     ("提到禁止、關閉、維護這類設定，但計畫沒有要改設定的項目", SETTING_TERMS, lambda entry: "settings" not in entry["needs"], "setting_not_planned"),
     ("提到報表、反水、歷史紀錄，但計畫沒有要讀報表的項目", REPORT_TERMS, lambda entry: "reports" not in entry["needs"], None),
-    ("提到動畫、視訊，但一張截圖就算數的項目", ("動畫", "視訊", "影片"), lambda entry: not entry["motion"], None),
+    ("提到動畫、視訊，但計畫沒有寫要看動畫的項目", ("動畫", "視訊", "影片"), lambda entry: not entry["motion"], None),
     ("提到手機，但看的是電腦版的項目", ("手機",), lambda entry: "mobile" not in entry["needs"], None),
 )
 # plan_validate.to_check() 的這幾種各有地方印：下注那一段、設定的最後、TOO_LIGHT；關於一筆設定的印在那一筆底下。其他的由 other_doubt_lines() 印

@@ -6,8 +6,8 @@
   python3 scripts/checklist/audit.py prepare --session <測試階段資料夾>
   python3 scripts/checklist/audit.py compare --session <測試階段資料夾> --package <編號>
 
-prepare：把還沒複查的結果做成一包 audit/package-<編號>/。每一筆算數的結果都是 AI 看畫面判定的，都要複查；金額也只有複查會再算一次。
-  不用複查的只有一種：這一筆更正（corrects）的結果列複查不同意過，而且這一筆是那一次不同意記下以後才寫的；它就是 AI 重看截圖以後寫的。
+prepare：把還沒複查的結果做成一包 audit/package-<編號>/。算數而且有附截圖的都要複查：下注的（金額只有複查會再算一次）與未通過的。
+  沒有附截圖的不複查，複查看不到東西（checks_validate 的 needs_audit）。有附截圖而不用複查的只有一種：這一筆更正（corrects）的結果列複查不同意過，而且這一筆是那一次不同意記下以後才寫的；它就是 AI 重看截圖以後寫的。
   不同意記下以前就寫好的更正（例如這一包做好以後、比對以前寫的）照常要複查：AI 還沒看過複查的意見。判斷只有一份，在 states.review_of。
   - 包裡只有項目的文字、截圖的複本、每一張截圖是什麼（captions），與執行的代理從畫面抄下來的數字（numbers）：下注的明細 bets、其他的數字 values。
     沒有原本的結果、AI 寫的看了什麼與看到什麼、備註（每一注的 note 也不放）、observed 的其他鍵；檔名重新編過，看不出原本叫什麼。

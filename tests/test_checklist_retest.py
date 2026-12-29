@@ -335,6 +335,11 @@ class Results(Retest):
         self.assertEqual(self.result(3, "甲站", "pass")["state"], "pass")
         self.assertEqual(self.result(3, "甲站", "ask", "技術說遊戲商未提供")["state"], "ask")
 
+    def test_a_pass_does_not_need_a_shot(self):
+        """已經正常的不用截圖：寫看到什麼就好。"""
+        self.result(2, "甲站", shots=[])
+        self.assertEqual(jsonl(self.folder, "retests.jsonl")[-1]["shots"], [])
+
     def test_the_site_is_found_whatever_its_case(self):
         self.read("buglist", [HEAD, bug("1", "Site-A", "說明")])
         self.list("--row", 2)
@@ -358,7 +363,8 @@ class Results(Retest):
             ("text_has_a_sign_the_browser_hides", {"text": "餘額 a=1"}, "text 不能有 =：瀏覽器工具會把這種內容遮住"),
             ("row_not_listed", {"row": 4}, "第 4 列不在要複驗的清單裡；清單上是第 2、3 列"),
             ("site_not_ticked", {"row": 3, "site": "乙站"}, "「乙站」不是第 3 列（編號 2）勾的站點；第 3 列（編號 2）勾的是：甲站"),
-            ("no_shot", {"shots": []}, "shots 要有至少一張這一站的截圖"),
+            ("a_fail_without_a_shot", {"verdict": "fail", "shots": []}, "shots 要有至少一張這一站的截圖"),
+            ("a_question_without_a_shot", {"verdict": "ask", "shots": []}, "shots 要有至少一張這一站的截圖"),
             ("shot_outside_the_evidence_folder", {"shots": ["outside.png"]}, "截圖要放在這個資料夾的 evidence/ 裡"),
             ("shot_by_a_path_that_leaves_the_folder", {"shots": ["evidence/../outside.png"]}, "截圖要放在這個資料夾的 evidence/ 裡"),
             ("shot_missing", {"shots": ["evidence/none.png"]}, "沒有這張截圖：evidence/none.png"),

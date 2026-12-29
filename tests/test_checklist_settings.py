@@ -114,6 +114,16 @@ class RecordTest(Case):
         self.assertEqual((record["closed_at"], record["closing_shots"], record["closing_note"], record["left"], still), (own[1]["ts"], [after, before], "畫面上是 off", None, []))
         self.assertEqual({key: record[key] for key in ("shots", "note", "opened_at")}, {"shots": [before], "note": "測禁止下注", "opened_at": line["ts"]})
 
+    def test_screenshots_are_optional(self):
+        """改以前的值在 cells，改回以後看到的值寫在 --note：兩邊都不用截圖。"""
+        for number, over in enumerate((dict(shots=[]), dict(shots=DROP)), 1):
+            with self.subTest(over=over):
+                self.assertEqual(self.open(**over)["id"], f"T{number}")
+                self.assertEqual(self.fine("close", "--id", f"T{number}", "--note", "禁止下注 off")["open"], [])
+        records, still = self.read()
+        self.assertEqual([(each["shots"], each["closing_shots"], each["closing_note"]) for each in records], [([], [], "禁止下注 off")] * 2)
+        self.assertEqual(still, [])
+
     def test_change_that_stays(self):
         """restore 是 false：記下來，但不算還沒改回。"""
         found = self.open(setting="S2", page="額度管理", cells=[{"name": "餘額", "from": "1,000.00", "to": "1,500.00"}], restore=False)
@@ -148,7 +158,7 @@ class RefusedTest(Case):
 
     def test_file_that_is_not_filled_in(self):
         for name, over in (
-            *((f"no {key}", {key: DROP}) for key in ("setting", "page", "target", "cells", "shots")),
+            *((f"no {key}", {key: DROP}) for key in ("setting", "page", "target", "cells")),
             ("setting is not text", dict(setting=1)),
             ("page says nothing", dict(page="  ")),
             ("target says nothing", dict(target="——")),
@@ -158,7 +168,6 @@ class RefusedTest(Case):
             ("cell without the value before", dict(cells=[CELL, {"name": "餘額上限", "to": "1"}])),
             ("cell value is not text", dict(cells=[{**CELL, "to": True}])),
             ("cell with something else", dict(cells=[{**CELL, "row": "甲"}])),
-            ("no shots", dict(shots=[])),
             ("shots is one name", dict(shots="evidence/a.png")),
             ("note is not text", dict(note=None)),
             ("restore is not yes or no", dict(restore="false")),
@@ -247,8 +256,10 @@ class RefusedTest(Case):
         shot = evidence(self.session)
         self.assertIn("（T9）", self.refused("id_unknown", "close", "--id", "T9", "--shot", shot))
         self.refused("id_unknown", "close", "--id", "S1", "--shot", shot)
-        self.refused("shot_missing", "close", "--id", "T1")
-        self.refused("shot_missing", "close", "--id", "T1", "--left", stdin="先留著")
+        for said in ((), ("--note", ""), ("--note", "。。。")):  # 沒有截圖，也沒有寫看到什麼
+            with self.subTest(said=said):
+                self.refused("nothing_seen", "close", "--id", "T1", *said)
+                self.refused("nothing_seen", "close", "--id", "T1", *said, "--left", stdin="先留著")
         for words in ("", "\n", "。。。"):
             with self.subTest(words=words):
                 before = self.written()
@@ -425,7 +436,7 @@ class JournalTest(Case):
         self.open(setting="S2")
         self.open(restore=False)
         text = self.remind()
-        for part in (f"示範站（{common.absolute(self.session)}）", f"T1 S1 {PAGE}（member01）：禁止下注「off」→「on」", "T2 S2", f"close --session '{common.absolute(self.session)}' --id <編號> --shot"):
+        for part in (f"示範站（{common.absolute(self.session)}）", f"T1 S1 {PAGE}（member01）：禁止下注「off」→「on」", "T2 S2", f"close --session '{common.absolute(self.session)}' --id <編號> --note '<改回以後畫面上的值>'"):
             self.assertIn(part, text)
         self.assertEqual(("T3 S1" in text, text.count("準備用的"), text.count("還沒改回")), (False, 1, 3))  # 不用改回的不提醒；「還沒改回」標題一次、兩筆各一次
         self.close("T1")
@@ -440,7 +451,7 @@ class JournalTest(Case):
         self.open()
         shutil.rmtree(self.session)
         text = self.remind(temp_dir(self))
-        self.assertTrue("T1 S1" in text and "已經不在" in text and "--left" in text and "--shot" not in text, text)
+        self.assertTrue("T1 S1" in text and "已經不在" in text and "--left" in text and "--note" not in text, text)
         self.fine("close", "--id", "T1", "--left", stdin="那天我自己改回了")
         self.assertEqual(self.remind(), "")
 

@@ -34,7 +34,7 @@ class Screen(unittest.TestCase):
         out = self.screen()
         self.has(
             out,
-            "按清單測試計畫　回歸測試\n每一項通不通過由 AI 看畫面判定，金額由 AI 自己算，都附截圖\n站點：示範站　前台 dev-demo.example.com　後台 dev-demo-admin.example.com",
+            "按清單測試計畫　回歸測試\n每一項通不通過由 AI 看畫面判定，金額由 AI 自己算；下注前後的餘額與未通過的才留截圖\n站點：示範站　前台 dev-demo.example.com　後台 dev-demo-admin.example.com",
             "會員：member01（上層代理 agent01）　第二個會員：member02（上層代理 agent01）\n",
             "\n甲（電子）主要入口 9001/1（開啟）　其他入口：8002/1（開啟）\n",
             "遊戲：G1、G2、G3、G4、G5　替補：G6、G7　第二個會員：G8\n",
@@ -127,7 +127,7 @@ class Screen(unittest.TestCase):
         launch, name = "電子/測試內容/遊戲入口圖#1", "電子/測試內容/廠商名稱#1"
         self.has(self.screen(only=[name, launch]), "只測這 3 項，清單的其他 6 項不在這次範圍：\n  - 廠商名稱\n  - 遊戲入口圖\n  - case 2 遊戲入口／遊戲列表／圖與名稱：看 甲 底下每款遊戲（用來判定上面的項目）\n結果會填進")
 
-    BET = ("下注：AI 照畫面下注；下注前後的餘額、贏分、注單由 AI 讀出來自己算，寫在結果並附截圖\n"
+    BET = ("下注：AI 照畫面下注；下注前後的餘額、贏分、注單由 AI 讀出來自己算，寫在結果；下注前後的餘額留截圖\n"
            "　　　投注額由 AI 照規則選：每款遊戲先下最低的，再選幾種別款遊戲還沒下過的；同一間遊戲商的遊戲合起來，每一種都要下過（含最高）\n"
            "　　　贏與輸都要看到：最低的投注額最多再下 20 局\n"
            "　　　遊戲裡有「購買免費遊戲」的，要測的每一款遊戲買一次並玩完\n"
@@ -379,7 +379,7 @@ class Screen(unittest.TestCase):
         self.assertEqual(self.screen(entries=changed).count("case 2 遊戲入口／遊戲列表／圖與名稱：看 甲 底下每款遊戲"), 1)  # 列在新項目與補測，不再列一次
 
     TOO_LIGHT = {"bet": "提到下注，但計畫沒有要下注的項目（請核對）：\n", "setting": "提到禁止、關閉、維護這類設定，但計畫沒有要改設定的項目（請核對）：\n",
-                 "report": "提到報表、反水、歷史紀錄，但計畫沒有要讀報表的項目（請核對）：\n", "motion": "提到動畫、視訊，但一張截圖就算數的項目（請核對）：\n",
+                 "report": "提到報表、反水、歷史紀錄，但計畫沒有要讀報表的項目（請核對）：\n", "motion": "提到動畫、視訊，但計畫沒有寫要看動畫的項目（請核對）：\n",
                  "mobile": "提到手機，但看的是電腦版的項目（請核對）：\n"}
 
     def test_items_that_may_be_tested_too_lightly_are_listed(self):
@@ -984,7 +984,7 @@ class SameAs(unittest.TestCase):
         r = run("plan_render.py", "--session", paths[1], "--same-as", paths[0], env={"CHECKLIST_HOME": self.home})
         self.assertEqual(r.stdout.splitlines(), [
             "按清單測試計畫　回歸測試",
-            "每一項通不通過由 AI 看畫面判定，金額由 AI 自己算，都附截圖",
+            "每一項通不通過由 AI 看畫面判定，金額由 AI 自己算；下注前後的餘額與未通過的才留截圖",
             f"站點：乙站　前台 {host}　後台 {host.replace('.', '-admin.', 1)}　平台：電腦版",
             "會員：member21（上層代理 agent01）　第二個會員：member22（上層代理 agent01）",
             "甲（電子）主要入口 7002/1（開啟）",
@@ -1003,7 +1003,7 @@ class SameAs(unittest.TestCase):
                            parts=lambda session, number: own_parts(session, number, settings=[setting(target=f"700{number}/1", **change)]))
         self.shown(paths[0])
         lines = self.shown(paths[1], paths[0])
-        place = lines.index("下注：AI 照畫面下注；下注前後的餘額、贏分、注單由 AI 讀出來自己算，寫在結果並附截圖")
+        place = lines.index("下注：AI 照畫面下注；下注前後的餘額、贏分、注單由 AI 讀出來自己算，寫在結果；下注前後的餘額留截圖")
         self.assertEqual(lines[place + 5:place + 10], [
             f"　　　甲{plan_validate.TO_CHECK['bets_once']}（請核對）",  # 第一站也有這一行，這一站照樣印：下注與設定是各站自己的
             "　　　第二個會員沒有要測的項目：要下注的沒有一項是每款遊戲都測的，也沒有一項寫要用第二個會員（請核對）",
@@ -1059,7 +1059,7 @@ class SameAs(unittest.TestCase):
         rewrite(paths[1], lambda plan: edit("遊戲動畫#1", motion=False)(plan["entries"]), "plan.json")
         self.assertIn("提到禁止、關閉、維護這類設定，但計畫沒有要改設定的項目（請核對）：", self.shown(paths[0]))
         lines = self.shown(paths[1], paths[0])
-        words = "提到動畫、視訊，但一張截圖就算數的項目（請核對）："
+        words = "提到動畫、視訊，但計畫沒有寫要看動畫的項目（請核對）："
         self.assertEqual(lines[lines.index(words) + 1], "  - 遊戲動畫")
         self.assertFalse([line for line in lines if "關閉" in line])
 

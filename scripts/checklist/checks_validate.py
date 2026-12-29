@@ -106,7 +106,7 @@ class Validator:
             "problems": problems,
             "flags": flags,
             "row_sha256": common.sha256_text(common.canon_sorted(content)),
-            "needs_audit": not problems,  # 算數的都要複查：每一筆都是 AI 看畫面判定的
+            "needs_audit": bool(row["evidence"]) and not problems,  # 算數而且有附截圖的都要複查；沒有附的，複查看不到東西
             "same_images": [],
             "corrects": [],
             "corrected_by": None,

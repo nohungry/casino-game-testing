@@ -89,6 +89,8 @@ class Append(unittest.TestCase):
         ("evidence_is_the_folder", "case/1", dict(evidence=["evidence/"])),
         ("evidence_is_a_text_file", "case/1", lambda s: dict(evidence=[evidence(s, "結論.txt", content=b"pass")])),
         ("evidence_only_has_the_name_of_an_image", "case/1", lambda s: dict(evidence=[evidence(s, "a.png", content=b"pass")])),
+        ("evidence_is_the_picture_that_is_overwritten", "case/1", lambda s: dict(evidence=[evidence(s, "look.png")])),
+        ("evidence_is_one_of_the_pictures_that_are_overwritten", "case/1", lambda s: dict(evidence=[evidence(s), evidence(s, "Look-2.png")])),
     ]
 
     def test_red_samples_write_nothing(self):
@@ -159,13 +161,11 @@ class Append(unittest.TestCase):
         self.assertEqual(self.ruling("case/1", "--verdict", "pass"), 0)
         self.assertIs(jsonl(self.s, "checks.jsonl")[1]["based_on"][0]["disagreed"], True)
 
-    def test_ruling_needs_an_observation_with_evidence_of_the_current_plan(self):
+    def test_ruling_needs_an_observation_of_the_current_plan(self):
         rule = lambda: self.ruling("case/1", "--verdict", "pass")
         self.assertEqual(rule(), 2)  # 什麼都還沒看
-        self.assertEqual(add_old_row(self, self.s, "case/1", evidence=[]).returncode, 0)  # 舊版寫的、沒有截圖的列：從來不算數
-        self.assertEqual(rule(), 2)
-        add_row(self, self.s, "case/1")
-        self.assertEqual(rule(), 0)
+        add_row(self, self.s, "case/1", evidence=[])
+        self.assertEqual(rule(), 0)  # 看過就可以裁決，不一定要有截圖
         mk_plan(self.s, entries=edit("case/1", expect="別的預期"))
         approve(self, self.s, self.home, replace=True)
         self.assertEqual(rule(), 2)  # nobody has looked at what the plan asks for now
@@ -246,9 +246,10 @@ class Append(unittest.TestCase):
             self.assertEqual(call("checks_append.py", verb, "--session", s, *args, stdin="照測試人員說的", home=home).returncode, 0)
 
         self.assertIn("沒有這個證據檔", last_json(add_row(self, s, "case/1", evidence=["evidence/nope.png"]))["problems"][0])
+        self.assertIn("看畫面用的暫存檔", last_json(add_row(self, s, "case/1", evidence=[evidence(s, "look-1.png")]))["problems"][0])
         add_row(self, s, "case/1")
         add_row(self, s, "是否有大廳#1")
-        says("還沒有任何附截圖的觀測", "ruling", "--item", "case/1", "--provider", "乙", "--verdict", "pass")  # 只看過甲的
+        says("還沒有任何觀測", "ruling", "--item", "case/1", "--provider", "乙", "--verdict", "pass")  # 只看過甲的
         says("事前確認要用 --answer", "ruling", "--item", self.PRE, "--provider", "甲", "--answer", "否", "--verdict", "pass")
         says("清單裡沒有 case/9", "skip", "--item", "case/9")
         says("計畫沒有要測", "unskip", "--item", "電子/測試內容/金額顯示#1")
@@ -624,9 +625,8 @@ class Append(unittest.TestCase):
     def test_an_incomplete_row_is_refused_and_told_what_to_add(self):
         """該寫的沒有寫齊、或程式會看的鍵型態不對：不寫入，並說出要補什麼。每一種檢查都一樣。"""
         s = self.money()
-        still = lambda: [evidence(s, age=age, content=PNG + b"nothing moves") for age in (2, 1, 0)]
         for name, suffix, over, words in (
-            ("no_evidence", "case/1", dict(evidence=[]), "沒有證據檔：evidence 至少要有一張"),
+            ("a_fail_without_a_picture", "case/1", dict(verdict="fail", evidence=[]), "未通過沒有附截圖：evidence 至少要有一張看得到問題的截圖"),
             ("nothing_looked_at", "case/1", dict(observed={"seen": "正常"}), "沒有寫看了什麼、看到什麼：通過、未通過都要在 observed 寫 looked_at"),
             ("nothing_seen_on_a_fail", "case/1", dict(verdict="fail", observed={"looked_at": "畫面"}), "looked_at（看了什麼）與 seen（看到什麼"),
             ("seen_is_only_punctuation", "case/1", dict(observed={"looked_at": "畫面", "seen": "…"}), "都要有字"),
@@ -638,8 +638,6 @@ class Append(unittest.TestCase):
             ("another_place_searched", "case/1", dict(verdict="no_feature", observed={"searched": [{"place": "大廳", "evidence": 0}]}), "計畫列的每一個地方（遊戲選單）"),
             ("answer_not_allowed", "是否有大廳#1", dict(observed={"answer": "也許"}), "答案不在可選的答案裡：observed.answer 只能是 是、否"),
             ("no_answer", "是否有大廳#1", dict(observed=self.LOOKED), "observed.answer 只能是 是、否"),
-            ("motion_with_two_screenshots", "遊戲動畫#1", lambda: dict(evidence=[evidence(s, age=1), evidence(s)]), "動畫要三張不同時間的截圖：這一項看的是有沒有在動"),
-            ("motion_with_one_picture_three_times", "遊戲動畫#1", lambda: dict(evidence=still()), "看不出有在動：畫面真的沒有動，verdict 寫 fail"),
             ("bets_not_a_list", "金額顯示#1", dict(target=self.G("G1"), observed={**self.LOOKED, "bets": self.BETS[0]}), "observed 的 bets 要是清單，一注一個物件"),
             ("a_bet_is_a_number_of_the_old_log", "金額顯示#1", dict(target=self.G("G1"), observed={**self.LOOKED, "bets": ["B1"]}), "observed 的 bets 要是清單"),
             ("an_amount_is_a_number", "金額顯示#1", dict(target=self.G("G1"), observed={**self.LOOKED, "bets": [{**self.BETS[0], "stake": 1.0}]}), "金額照畫面上的字寫、加引號"),
@@ -659,6 +657,32 @@ class Append(unittest.TestCase):
                 self.assertEqual(jsonl(s, "checks.jsonl"), [])
         r = add_row(self, s, "case/1", observed={"looked_at": 1, "seen": 2, "values": 3})  # 每一個不對的鍵都說
         self.assertEqual([problem.split(" 要是")[0] for problem in last_json(r)["problems"]], ["observed 的 looked_at", "observed 的 seen", "observed 的 values"])
+
+    def test_a_result_does_not_need_a_picture(self):
+        """平常不附截圖：evidence 寫空的清單、整個不寫都可以，每一種結果都一樣。只有未通過一定要附（上面的 a_fail_without_a_picture）。"""
+        s = self.money()
+        for name, suffix, over in (
+            ("pass", "case/1", {}),
+            ("motion", "遊戲動畫#1", {}),
+            ("money", "金額顯示#1", dict(target=self.G("G1"), observed={**self.LOOKED, "bets": self.BETS})),
+            ("no_feature", "case/1", dict(verdict="no_feature", observed={"searched": [{"place": "遊戲選單"}]})),
+            ("cannot_test", "case/1", dict(verdict="cannot_test", observed={}, reason_code="environment_down")),
+            ("precheck", "是否有大廳#1", {}),
+        ):
+            content = row(s, suffix, evidence=[], **over)
+            for written in (content, {key: value for key, value in content.items() if key != "evidence"}):
+                with self.subTest(name, keys=len(written)):
+                    path = os.path.join(temp_dir(self), "row.json")
+                    write_json(path, written)
+                    r = call("checks_append.py", "row", "--session", s, "--file", path)
+                    self.assertEqual(r.returncode, 0, r.stdout)
+                    self.assertEqual(jsonl(s, "checks.jsonl")[-1]["evidence"], [])
+
+    def test_only_the_names_of_the_pictures_that_are_overwritten_are_refused(self):
+        """look、look-1 是看畫面用的暫存檔；名稱裡只是有這幾個字的照收。"""
+        for name in ("lookup.png", "g1-look.png", "look-a.png", "looks-1.png"):
+            with self.subTest(name):
+                self.assertEqual(add_row(self, self.s, "case/1", evidence=[evidence(self.s, name)]).returncode, 0)
 
     def test_what_may_be_left_out_of_observed(self):
         """bets、values、shots、a、b 都可以不寫；寫了、型態也對就收。"""
