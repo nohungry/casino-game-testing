@@ -61,7 +61,10 @@ async function checklistWriter(op, range, values, was, book, gid, sha256) {
   const shown = () => {
     const now = new DataTransfer(), table = "application/x-vnd.google-spreadsheet-compact-table+json", rows = [[]];
     if (!send("copy", now) || !["text/plain", table].every((type) => now.types.includes(type))) refuse("讀不到選取的格子現在的內容");
-    if (now.getData(table).includes('"=')) refuse("選取的格子有公式");
+    const content = (() => { try { return JSON.parse(now.getData(table)); } catch { return null; } })();
+    if (content === null || typeof content !== "object") refuse("讀不到選取的格子現在的內容");
+    delete content[10]; // 下拉選單的規則，裡面也有 "="，不是格子的公式
+    if (JSON.stringify(content).includes('"=')) refuse("選取的格子有公式");
     const eachCell = /(?:"((?:[^"]|"")*[\t\n](?:[^"]|"")*)"(?=[\t\n]|$)|([^\t\n]*))(\t|\n|$)/gy;
     for (const [, lines, line, end] of now.getData("text/plain").replace(/\r\n?/g, "\n").matchAll(eachCell)) {
       rows.at(-1).push(norm(lines === undefined ? line : lines.replaceAll('""', '"')));
@@ -72,12 +75,22 @@ async function checklistWriter(op, range, values, was, book, gid, sha256) {
   };
   const at = (rows, r, c) => rows?.[r]?.[c] ?? "";
   const before = shown();
+  const clearing = values.flat().every((value) => value === "");
+  // 合併的儲存格：讀取時每一格都是同樣的字，複製時只有第一格有。清空時，左邊或上面連著同樣的字、第一格還是那些字的空白格，當成合併的
+  const merged = (r, c, dr, dc) => {
+    for (let n = 1; at(was, r - n * dr, c - n * dc) === at(was, r, c) && r - n * dr >= 0 && c - n * dc >= 0; n++) {
+      if (at(before, r - n * dr, c - n * dc) !== "") return at(before, r - n * dr, c - n * dc) === at(was, r, c);
+    }
+    return false;
+  };
   for (const rows of [before, was ?? []]) rows.forEach((row, r) => row.forEach((_, c) => {
     const [now, old] = [at(before, r, c), at(was, r, c)];
-    if (now !== old) refuse(`選取範圍的第 ${r + 1} 列第 ${c + 1} 欄，現在是${now ? `「${now}」` : "空白"}，應該是${old ? `「${old}」` : "空白"}`);
+    if (now !== old && !(clearing && now === "" && (merged(r, c, 0, 1) || merged(r, c, 1, 0)))) {
+      refuse(`選取範圍的第 ${r + 1} 列第 ${c + 1} 欄，現在是${now ? `「${now}」` : "空白"}，應該是${old ? `「${old}」` : "空白"}`);
+    }
   }));
   const cells = values.flat().length;
-  if (values.flat().every((value) => value === "")) {
+  if (clearing) {
     for (const type of ["keydown", "keyup"]) cell.dispatchEvent(new KeyboardEvent(type, { key: "Delete", code: "Delete", keyCode: 46, which: 46, bubbles: true, cancelable: true }));
     for (let tries = 0; shown().flat().some(Boolean); tries++) {
       if (tries === 10) throw new Error("沒有清空；可能沒有編輯權限。看畫面選取的範圍對不對，再用鍵盤按一次 Delete");

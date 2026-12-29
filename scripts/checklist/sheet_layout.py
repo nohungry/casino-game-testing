@@ -467,7 +467,9 @@ class Layout:
             for record in sheet_batch.checked(site.session).values():
                 if record["gid"] == capture["gid"] and before["captured_at"] <= record["read_at"] <= capture["captured_at"]:
                     batch = sheet_batch.load(site.session, record["batch"])
-                    for cell in (*batch["cells"], *batch["recomputed"]):
+                    lost = set(record["not_written"])  # 說過不寫的批次、沒有寫進去的格子：應該的樣子還是原本的
+                    kept = [cell for cell in batch["cells"] if a1(cell["row"], cell["col"]) not in lost]
+                    for cell in (*kept, *(batch["recomputed"] if kept else ())):
                         spot, loose = (cell["row"], cell["col"]), sheet_batch.is_formula(cell) or sheet_batch.only_reminds(cell)
                         (formulas.add if loose else formulas.discard)(spot)
                         if not loose:

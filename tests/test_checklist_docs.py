@@ -168,7 +168,8 @@ class Docs(unittest.TestCase):
 class WholeSession:
     """一次測試從頭走到尾：兩站，每一種檔案、每一種紀錄都寫過。
 
-    結果列由 AI 寫（有下注明細、有更正）；改一筆後台設定再改回；記一個清單沒有的問題、登記一個 Bug；補表單的欄位、填結果與投注紀錄。
+    結果列由 AI 寫（有下注明細、有更正）；改一筆後台設定再改回；記一個清單沒有的問題、登記一個 Bug；補表單的欄位、填結果與投注紀錄；
+    把一項全檢表補測的項目加進 Case 分頁。
     AI 寫的檔案照流程放在資料夾裡，內容用欄位文件的範例（examples），那幾次用命令列執行：範例寫錯，這裡就做不下去。
     表單是假的：sheets 是每個分頁現在的儲存格，讀一次存一個擷取檔。
 
@@ -182,6 +183,7 @@ class WholeSession:
     FOLDER = "https://drive.google.com/drive/folders/FOLDER0001"
     OTHER_ENV = GOOD_ENV.replace("示範站", "乙站").replace("dev-demo", "dev-other")
     LAUNCH, NAME, QUESTION = "電子/測試內容/遊戲入口圖#1", "電子/測試內容/廠商名稱#1", "電子/事前確認/是否有大廳#1"
+    MOTION = "電子/測試內容/遊戲動畫#1"  # 補測的項目，每一款遊戲都通過：加進 Case 分頁的是它
     BUG_HEADS = ["編號", "日期", "站點", "類型", "遊戲商", "問題說明", "圖片/影片", "處理狀態", "測試站複現", "trello卡片連結", "備註"]
     RECORD_HEADS = ["測試時間", "測試帳號", "遊戲商", "遊戲名稱", "總投注額", "總輸贏", "進入時資產", "離開時資產", "資產正確性", "", ""]
 
@@ -322,7 +324,7 @@ class WholeSession:
         self.ok("bugs.py", "done", "--session", self.first, "--batch", str(batch))
 
     def fill_the_form(self):
-        """補全檢表的表頭、核對，填結果，填投注紀錄（範例的那一份）。"""
+        """補全檢表的表頭、核對，填結果，填投注紀錄（範例的那一份），把一項補測的項目加進 Case 分頁。"""
         for gid in ("11", "12", "13"):
             self.read(gid)
         for _ in range(4):
@@ -341,6 +343,13 @@ class WholeSession:
         self.tc.assertEqual(len(made["batches"]), 1, made)
         self.records_batch = made["batches"][0]
         self.paste(self.records_batch)
+        self.read("12")
+        listed = self.ok("fill.py", "supplements", "--session", self.first, "--provider", "甲", real=True)
+        self.tc.assertEqual(([each["id"] for each in listed["items"]], listed["batches"]), ([self.NAME, self.LAUNCH, self.MOTION], []), listed)
+        added = self.ok("fill.py", "supplements", "--session", self.first, "--provider", "甲", "--item", self.MOTION, real=True)
+        self.tc.assertEqual(([(row["id"], [site["site"] for site in row["sites"]]) for row in added["rows"]], len(added["batches"])), ([(self.MOTION, ["示範站", "乙站"])], 1), added)
+        self.supplements_batch = added["batches"][0]
+        self.paste(self.supplements_batch)
 
     def finish(self):
         """最後留一行讀不出來的，再產生每一站的報告與全部站點的報告。"""
@@ -475,6 +484,8 @@ class EveryField(unittest.TestCase):
         formulas = [cell for batch in batches for cell in batch["recomputed"]]
         self.assertEqual({(cell["value"] is None, cell.get("remind", False)) for cell in formulas}, {(True, False), (False, True), (False, False)})  # 公式、只提醒、要顯示的內容
         self.assertEqual(len(self.content(first, "fill/log.jsonl")), len(batches))
+        added = load(first, "fill", f"batch-{self.made.supplements_batch}.json")  # 補測的項目加進 Case 分頁的那一批：乙站還沒有結果，它的格子留空
+        self.assertEqual((added["purpose"], [cell["value"] for cell in added["cells"]]), ("甲 的補測項目", ["4", "遊戲動畫", "看畫面", "正常顯示", "PASS", "全檢表補測"]))
         self.assertEqual(sorted(os.listdir(os.path.join(first, "bug-images"))), ["示範站_02.jpg"])
         self.assertIn("same_as", load(self.made.other, "plan-screen.json"))
         self.assertEqual(len(load(first, "session.json")["run"]["sessions"]), 2)

@@ -112,7 +112,14 @@ def is_said(value):
 
 
 def fill_name(text, provider):
-    """把 {遊戲商} 換成遊戲商名稱；照字面換，名稱裡的符號沒有特別意思。"""
+    """把 {遊戲商} 換成遊戲商名稱；照字面換，名稱裡的符號沒有特別意思。
+
+    名稱最後已經是類型（甲電子），文字裡 {遊戲商} 後面又接同一個類型的（公版寫「樣板商電子」），類型只留名稱裡的那一個：
+    換成「甲電子」，不是「甲電子電子」。
+    """
+    ending = next((word for word in TYPES if provider.endswith(word)), None)
+    if ending:
+        text = re.sub(re.escape(PLACEHOLDER) + "[ \u3000]*" + re.escape(ending), lambda _: PLACEHOLDER, text)
     return text.replace(PLACEHOLDER, provider)
 
 

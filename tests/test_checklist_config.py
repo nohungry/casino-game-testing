@@ -576,6 +576,15 @@ class Common(unittest.TestCase):
         import common
         self.assertEqual(common.fill_name("看{遊戲商}入口，{遊戲商}", "A\\1+ (電子)"), "看A\\1+ (電子)入口，A\\1+ (電子)")
 
+    def test_fill_name_keeps_the_type_word_once(self):
+        """公版寫「樣板商電子」、這間的名稱是「甲電子」：換完是「甲電子」，不是「甲電子電子」。"""
+        import common
+        self.assertEqual(common.fill_name("查 {遊戲商}電子的投注額，看 {遊戲商} 入口", "甲電子"), "查 甲電子的投注額，看 甲電子 入口")
+        self.assertEqual(common.fill_name("查 {遊戲商} 電子的投注額", "甲電子"), "查 甲電子的投注額")
+        self.assertEqual(common.fill_name("{遊戲商}小遊戲、{遊戲商}電子", "甲小遊戲"), "甲小遊戲、甲小遊戲電子")  # 別的類型照留
+        self.assertEqual(common.fill_name("查 {遊戲商}電子的投注額", "甲"), "查 甲電子的投注額")  # 名稱沒有類型：文字裡的照留
+        self.assertEqual(common.fill_name("查 {遊戲商}電子的投注額", "A\\1電子"), "查 A\\1電子的投注額")  # 名稱裡的符號照字面
+
     def test_jsonl_missing_file_and_half_written_tail(self):
         import common
         f = os.path.join(tempfile.mkdtemp(), "x.jsonl")

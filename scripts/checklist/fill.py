@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""fill.py — 把結果填進測試人員給的表單：補上缺少的分頁與欄位，填全檢表、test case 與投注紀錄，列出哪些填了、哪些還沒填。
+"""fill.py — 把結果填進測試人員給的表單：補上缺少的分頁與欄位，填全檢表、test case 與投注紀錄，把測試人員說要的補測項目加進 test case 分頁，列出哪些填了、哪些還沒填。
 
 用法：
   python3 scripts/checklist/fill.py layout       --session <資料夾> [--accept]            表單還缺什麼、要做哪些步驟；一直執行到 done 是 true
   python3 scripts/checklist/fill.py layout-check --session <資料夾> [--accept]            都補好以後整張核對；通過了才能填
   python3 scripts/checklist/fill.py results      --session <資料夾> --provider <遊戲商>   已經確定的結果做成批次
   python3 scripts/checklist/fill.py records      --session <資料夾> --file <JSON 檔>      AI 寫的投注紀錄做成批次
+  python3 scripts/checklist/fill.py supplements  --session <第一站的資料夾> --provider <遊戲商> [--item <識別碼> …]
+                                                                                          全檢表補測的項目：列出可以加進 test case 分頁的；給 --item 才做成批次
   python3 scripts/checklist/fill.py status       --session <資料夾>                       哪些填了、哪些還沒填與原因（只看，不寫）
 
 這支程式不連試算表。分頁先用瀏覽器讀成擷取檔（lists/raw/<名稱>.json），程式照 gid 自己找每個分頁最後讀的那一份，不用指定名稱。
@@ -43,6 +45,26 @@ records：每一列由 AI 寫在 --file 的 JSON 檔；程式只檢查格式、�
     公式的列數不夠時先列出 extend_formulas（往下複製公式），重新讀取以後才做批次。
   - 寫過的列有一格被別人改過，或要寫的格子已經有別的內容：整列都不寫，列在 conflicts。
 
+supplements：全檢表有、test case 沒有寫到，由 AI 自己寫測法去測的項目（計畫裡 method.source 是 supplement 的全檢表項目），結果填在全檢表。
+  程式不會自己把它們加進 test case 分頁：先列出來，由 AI 問測試人員哪幾條要加；他說要的才用 --item 加，沒說要的不動。
+  好幾站共用一本表單時只加一次，在第一站的資料夾做，每一站的結果一起寫。
+  - 不給 --item：只看，不寫。用 test case 分頁最後讀的內容，不管是什麼時候讀的。
+    items 是至少一站測過（有寫過結果，或測試人員決定過）、分頁裡還沒有的：識別碼、名稱、測試內容（計畫現在寫的做法）、預期結果、每一站現在的情況。
+    added 是分頁裡已經有的：有一列的測試內容跟它相同，而且那一列的主測試項目、次項目或子項目是這個項目名稱。
+    測試內容相同、項目名稱卻不是它的那一列不算：做法寫得一樣的可能是另一項。這種照樣列在 items，並在 notes 說是第幾列，由測試人員看是不是同一項。
+    left_out 是還不能加的與原因：每一站都還沒測過，或計畫沒有寫做法、預期結果。這間遊戲商沒有 test case 分頁時三種都是空的，原因在 notes。
+  - 給 --item（可以好幾個，識別碼照上面列的）：每一項加一列，接在最後一條 case 的下面，做成一批。欄位照分頁現在的表頭找，寫這幾格：
+    項次接著編；項目名稱寫在主測試項目（沒有那一欄就寫次項目，再沒有就寫子項目；三欄都沒有時，寫在測試內容的最前面）；測試內容；預期結果；
+    每一站的結果，寫在那一站的欄，照分頁裡已經有的寫法（同 results）；備註寫「全檢表補測」。
+    還沒有確定結果的站留空，原因在 rows 的 sites：待複查、待人工確認、沒測、還沒有計畫、計畫的確認紀錄不符、只測指定 case 的站。
+    加過的列程式不會再改：之後結果變了、留空的有了結果，由測試人員直接改那一格。
+  - 會停下的（什麼都不寫）：不是第一站的資料夾；這間遊戲商沒有 test case 分頁；--item 不是補測的項目（不在清單或計畫裡、是 case 或事前確認、
+    只由 case 判定）、每一站都還沒測過、已經加過、同一項寫了兩次；最後一條 case 下面不是空白的列，或是隱藏的列；有結果要寫的站在分頁裡沒有欄位。
+    其他同 results：計畫要確認過；分頁要是 30 分鐘內讀的、上一批核對過、別站沒有在寫；要寫的格子不是空白的不會蓋掉。
+    分頁最後面隱藏的列，讀的時候看不出來（同投注紀錄）：貼上時 sheet_writer.js 會再核對要寫的格子是空白的。
+  - notes：新增的列程式只寫文字，沒有設下拉選單與格式；加過的列不會再改；分頁裡測試內容相同、項目名稱不同的列；留空的結果；
+    分頁沒有備註欄、沒有可以寫項目名稱的欄；最後一條 case 在群組標題下面（新增的列會被讀成同一組）。
+
 一本表單有好幾站時，一次只做一站：別站在同一個分頁的批次還沒核對，或分頁與欄位還沒補完，就會停下。
 
 最後一行輸出 {"ok": true, …}：
@@ -51,16 +73,22 @@ records：每一列由 AI 寫在 --file 的 JSON 檔；程式只檢查格式、�
     "conflicts" 別人寫了不同內容、或這一項的文字改過的, "by_others" 沒有結果、但別人寫了字的, "no_result" 沒有結果的, "hidden" 在隱藏的列的}，後四種是 [{"id", "label", "why"}]；
   records {"batches", "steps", "to_read", "tab", "read_at", "filled" 已經是檔案裡寫的內容的列數, "to_write" 要寫的列數,
     "conflicts" 表單上有別的內容、整列沒有寫的 [{"row" 那一列的 key, "why"}], "notes"}；
+  supplements 不給 --item {"batches"（一定是 []）, "tab", "read_at"（沒有 test case 分頁時都是 null）, "items" [{"id", "label", "method", "expect", "sites"}],
+    "added" [{"id", "label", "row" 在第幾列}], "left_out" [{"id", "label", "why"}], "notes"}；
+    sites 是這次的每一站各一筆 {"site", "state" 全檢表這一項在那一站的狀態（結果不能用是 null）, "value" 那一站的欄要寫的字（留空是空字串）, "text" 現在的情況}；
+  supplements --item {"batches", "tab", "read_at", "rows" 新增的每一列 [{"id", "label", "row" 第幾列, "no" 項次, "sites"}], "notes"}；
   status {"tabs" 同 results, "records" {"tab", "read_at", "filled" 這一站寫過、現在還是那個內容的列數, "conflicts" 寫過以後被改掉的 [{"row", "why"}]}（不能比是 null）,
     "problems" 還不能比的與原因, "notes"}。
 退出碼：0 成功；1（layout、layout-check）跟應該的樣子不同；2 輸入不對，或不能做（沒有寫入任何東西）。
 """
+import os
 import sys
 
 import build_snapshot
 import common
 import kinds
 import plan_approve
+import runs
 import sheet_batch
 import sheet_layout
 import sheet_parse
@@ -298,6 +326,25 @@ def checklist_fill(form, provider, found):
     return fill
 
 
+def names_in_cases(form, name):
+    """test case 分頁裡要當成這間遊戲商的名稱：它自己的，與公版寫的。"""
+    return [name, *filter(None, [form.template_cases and form.template_cases["name"]])]
+
+
+def case_words(state, kind, seen):
+    """test case 分頁的一格：（要寫的字，還沒有確定的結果是空字串；現在的情況）。state 是 status.json 裡的那一項，kind 是計畫寫的種類，seen 是分頁裡出現過的寫法。
+
+    PASS、FAIL、無此功能；報表類的項目沒有這個功能，而且分頁裡出現過「無此報表」時寫它。大小寫照分頁裡的。分頁裡沒有「無法測試」這種寫法時，無法測試的留空。
+    """
+    value, why = CASE_VALUES.get(state["state"], ""), reason_of(state)
+    if state["state"] == "no_feature" and kind in REPORT_KINDS and NO_REPORT in seen:
+        value = NO_REPORT
+    value = next((text for text in seen if text.casefold() == value.casefold()), value)  # 照分頁裡的寫法
+    if state["state"] == "cannot_test" and value not in seen:
+        value, why = "", f"{why}；這個分頁沒有「{value}」這種寫法，要寫什麼請測試人員決定"
+    return value, why
+
+
 def cases_fill(form, provider, found):
     """test case：這一站的欄；只抽測的站寫在每一個站點欄。"""
     name, source = provider["name"], form.snapshot["cases"]["sources"][provider["name"]]
@@ -307,7 +354,7 @@ def cases_fill(form, provider, found):
     cols = list(grid.labels()) if form.sampled else [own] if own else []
     if not cols:
         raise Refused(f"「{fill.title}」分頁沒有 {form.site.label} 的欄位了；重新讀取分頁，先執行 fill.py layout")
-    names = [name, *filter(None, [form.template_cases and form.template_cases["name"]])]
+    names = names_in_cases(form, name)
     as_shown = lambda text: common.fill_name(sheet_parse.canonicalise(norm(text), names)[0], name).casefold()
 
     def same_item(case, row):
@@ -318,7 +365,17 @@ def cases_fill(form, provider, found):
         parsed, problems = sheet_parse.parse_cases(fill.capture, names)
         if problems:
             raise Refused(*(f"「{fill.title}」分頁：{problem}" for problem in problems))
-        return {case["hash"]: parsed["rows"][case["id"]] for case in parsed["items"]}
+        rows = {case["hash"]: parsed["rows"][case["id"]] for case in parsed["items"]}
+        # 名稱最後是類型的遊戲商（甲電子）：公版寫「樣板商電子」的那幾項，換成「甲電子」以後雜湊跟清單存檔的不同，照換好名稱的文字再對一次
+        words = lambda case: tuple(as_shown(common.fill_name(case[key], name)) for key in ("action", "expected"))
+        shown = {}
+        for case in parsed["items"]:
+            shown.setdefault(words(case), []).append(parsed["rows"][case["id"]])
+        for case in cases:
+            found = shown.get(words(case), [])
+            if case["hash"] not in rows and len(found) == 1:
+                rows[case["hash"]] = found[0]
+        return rows
 
     cases = [{**case, "row": source["rows"][case["id"]]} for case in form.snapshot["cases"]["items"]]
     rows = rows_now(cases, source, fill.capture, same_item, read_again, fill.title)
@@ -328,13 +385,7 @@ def cases_fill(form, provider, found):
     for item_id, state in found["cases"].items():
         if item_id in elsewhere or (form.sampled and item_id not in form.sampled):
             continue
-        value, why = CASE_VALUES.get(state["state"], ""), reason_of(state)
-        if state["state"] == "no_feature" and kind_of.get(item_id) in REPORT_KINDS and NO_REPORT in seen:
-            value = NO_REPORT
-        value = next((text for text in seen if text.casefold() == value.casefold()), value)  # 照分頁裡的寫法
-        if state["state"] == "cannot_test" and value not in seen:
-            value, why = "", f"{why}；這個分頁沒有「{value}」這種寫法，要寫什麼請測試人員決定"
-        fill.add(item_id, rows[item_id], cols, value, why)
+        fill.add(item_id, rows[item_id], cols, *case_words(state, kind_of.get(item_id), seen))
     return fill
 
 
@@ -361,11 +412,17 @@ def tell_tab(about):
         print("  已經寫了別的結果的：要用這次的，請測試人員先清空那一格；要留著舊的，請他把那一欄的表頭改名，再執行 layout 新增一欄")
 
 
+def provider_named(form, name):
+    """--provider 給的遊戲商；這次沒有就丟 Refused。"""
+    provider = next((each for each in form.lists["providers"] if each["name"] == norm(name)), None)
+    if provider is None:
+        raise Refused(f"--provider：這次沒有「{name}」，只有 {'、'.join(each['name'] for each in form.lists['providers'])}")
+    return provider
+
+
 def do_results(a):
     form = laid_out(a.session)
-    provider = next((each for each in form.lists["providers"] if each["name"] == norm(a.provider)), None)
-    if provider is None:
-        raise Refused(f"--provider：這次沒有「{a.provider}」，只有 {'、'.join(each['name'] for each in form.lists['providers'])}")
+    provider = provider_named(form, a.provider)
     results = status.build(a.session)["providers"][provider["name"]]
     found = [each(form, provider, results) for each in tabs_to_fill(form, provider)]
     batches = make(a.session, list(filter(None, (each.write() for each in found))))
@@ -379,6 +436,253 @@ def do_results(a):
 
 def tell_batches(batches):
     print(f"做成第 {'、'.join(map(str, batches))} 批：照 sheet_batch.py show 貼上，重新讀取分頁，執行 sheet_batch.py check" if batches else "沒有要寫的格子")
+
+
+# ---- 全檢表補測的項目加進 test case 分頁 ----
+
+SUPPLEMENT_NOTE = "全檢表補測"  # 新增的列，備註寫這個
+NAME_COLUMNS = ("main", "sub", "detail")  # 項目名稱寫在第一個有的欄：主測試項目、次項目、子項目
+NOT_CHANGED_LATER = "加過的列程式不會再改：之後結果變了、留空的有了結果，由測試人員直接改那一格"
+
+
+def cell_text(text, provider):
+    """計畫或清單裡的一段文字寫進一格的樣子：{遊戲商} 換成名稱；可以有好幾行，空白的行與多餘的空白去掉。"""
+    return "\n".join(filter(None, map(norm, common.fill_name(text, provider).split("\n"))))
+
+
+def was_tested(found):
+    """這一項在一站測過沒有：有寫過結果，或測試人員決定過（跟全部站點的報告相同）。found 是 status.json 裡的那一項。"""
+    return found["state"] not in ("not_tested", "excluded") or any(target["rows"] for target in found["targets"].values())
+
+
+def checklist_of(site, provider):
+    """一站這間遊戲商全檢表每一項現在的狀態：（{識別碼: status.json 裡的那一項}, None）。那一站的結果現在不能用時是（None, 原因）。
+
+    不能用的：還沒有計畫、紀錄讀不出來、計畫的確認紀錄不符（同 status.py，設定檔之後改了不算）、那一站沒有測這間遊戲商。
+    """
+    if not os.path.exists(os.path.join(site.session, "plan.json")):
+        return None, "還沒有計畫"
+    try:
+        codes = status.approval_problems(site.session)
+        found = None if codes else status.build(site.session)["providers"].get(provider)
+    except status.UNREADABLE as e:
+        return None, f"紀錄讀不出來（{type(e).__name__}：{e}）"
+    if codes:
+        return None, "；".join(plan_approve.LABELS[code] for code in codes)
+    return (found["checklist"], None) if found else (None, "沒有測這間遊戲商")
+
+
+class Supplements:
+    """全檢表補測的項目（計畫裡 method.source 是 supplement 的全檢表項目），哪些可以加進這間遊戲商的 test case 分頁。sites 是這次的全部站點，照順序。
+
+    建立時只看，不寫：items 是至少一站測過、分頁裡還沒有的；added 是分頁裡已經有的；left_out 是還不能加的與原因。
+    tab 是 None 時這間遊戲商沒有 test case 分頁，三種都是空的，原因在 notes。writing 是接著要做批次：分頁要是剛讀的、沒有別人在寫，才往下看。
+    每一項的 sites 是每一站各一筆 {"site", "state", "value", "text"}：state 是全檢表這一項在那一站的狀態，那一站的結果不能用時是 None；
+    value 是那一站的欄要寫的字（case_words），還沒有確定的結果是空字串；text 是現在的情況，或結果不能用的原因。
+    """
+
+    def __init__(self, form, provider, sites, writing=False):
+        self.form, self.provider, self.name, self.sites = form, provider, provider["name"], sites
+        self.tab = self.read_at = None
+        self.items, self.added, self.left_out, self.notes, self.texts = [], [], [], [], {}
+        cases, key = form.snapshot["cases"], "cases-" + common.safe_name(provider["name"])
+        if not (cases and self.name in cases["sources"]):
+            self.notes.append(f"{self.name} 這次沒有 test case 分頁：補測的項目沒有地方加，結果只填在全檢表")
+            return
+        if key not in form.state["tabs"]:
+            raise Refused(f"表單還沒有 {self.name} 的 test case 分頁：先執行 fill.py layout，照它列的做到 done 是 true，再執行 fill.py layout-check")
+        self.fill = fill = Fill(form, provider, key)
+        if fill.capture is None:
+            raise Refused(f"還沒有讀過「{fill.title}」分頁（gid {fill.gid}）；讀取以後再執行一次")
+        if writing:
+            refuse_unless_ready(form.session, fill.gid, fill.name)
+        source = cases["sources"][self.name]
+        self.grid = CaseTab(fill.capture, source["columns"], fill.title)  # 欄位跟這次的清單不同就停下，同 results
+        self.names = names_in_cases(form, self.name)
+        parsed, problems = sheet_parse.parse_cases(fill.capture, self.names)  # 分頁現在的樣子：最後一條 case 在哪裡、已經有哪些 case
+        if problems:
+            raise Refused(*(f"「{fill.title}」分頁：{problem}" for problem in problems))
+        self.tab, self.read_at = fill.title, fill.capture["captured_at"]
+        self.columns, self.cases, self.rows, self.titles = parsed["columns"], parsed["items"], parsed["rows"], parsed["group_titles"]
+        self.name_col = next((self.columns[key] for key in NAME_COLUMNS if self.columns[key]), None)
+        self.seen = dict.fromkeys([*(self.grid.get(row, col) for row in self.rows.values() for col in self.grid.labels()), *source["values_seen"]])
+        sampling = "只測指定的 case，沒有測全檢表"
+        self.results = [(site, *((None, sampling) if form.sampled_by(site) else checklist_of(site, self.name))) for site in sites]
+        self.index = build_snapshot.index_items(form.snapshot)
+        self.entries = {entry["id"]: entry for entry in common.read_session(form.session, "plan.json")["entries"]}
+        for entry in filter(self.is_supplement, self.entries.values()):
+            self.sort(entry)
+
+    def is_supplement(self, entry):
+        """計畫的這一筆是不是這間遊戲商全檢表補測的項目：全檢表的測試項目，測法是 AI 自己寫的。"""
+        item = self.index.get(entry["id"])
+        return (bool(item) and item["section"] == "item" and entry["method"]["source"] == "supplement"
+                and build_snapshot.applies(self.form.snapshot, entry["id"], self.provider))
+
+    def shown(self, text):
+        """比對用的文字：遊戲商名稱的幾種寫法當成同一個，不分大小寫，不管多餘的空白與換行。"""
+        return common.fill_name(sheet_parse.canonicalise(norm(text), self.names)[0], self.name).casefold()
+
+    def rows_of(self, name, action):
+        """分頁裡測試內容跟這一項相同的列：（項目名稱也是它的那一列, 項目名稱不是它的那一列）；沒有是 None。
+
+        兩樣都相同才算已經有這一項。只比測試內容的話，做法寫得一樣的另一項會被當成加過，就沒有人再問它；所以名稱不同的只提醒，由測試人員看。
+        名稱看那一列的主測試項目、次項目、子項目（含上面的群組標題）。分頁沒有可以寫名稱的欄時，名稱寫在測試內容的最前面，只比測試內容。
+        """
+        same = lambda one, other: self.shown(one) == self.shown(other)
+        alike = [case for case in self.cases if same(case["action"], action)]
+        named = [case for case in alike if not self.name_col or any(same(part, name) for part in case["path"])]
+        others = [case for case in alike if case not in named]
+        return tuple(self.rows[found[0]["id"]] if found else None for found in (named, others))
+
+    def sort(self, entry):
+        """一項放進 items、added 或 left_out。"""
+        item_id, about = entry["id"], {"id": entry["id"], "label": self.fill.labels[entry["id"]]}
+        name, method, expect = (cell_text(text, self.name) for text in (self.index[item_id]["name"], entry["method"]["text"], entry["expect"]))
+        action = method if self.name_col else f"{name}：{method}"
+        sites, tested = [], False
+        for site, states, problem in self.results:
+            found = states.get(item_id) if states is not None else None
+            value, text = case_words(found, entry["kind"], self.seen) if found else ("", problem or "不在這一站的範圍")
+            sites.append({"site": site.label, "state": found["state"] if found else None, "value": value, "text": text})
+            tested = tested or bool(found and was_tested(found))
+        row, alike = self.rows_of(name, action) if method and expect else (None, None)
+        if not (method and expect):
+            self.left_out.append({**about, "why": "計畫沒有寫做法或預期結果：加進去以後，這個分頁會讀不出來"})
+        elif row:
+            self.added.append({**about, "row": row})
+        elif not tested:
+            self.left_out.append({**about, "why": "每一站都還沒測過：" + "；".join(f"{each['site']} {each['text']}" for each in sites)})
+        else:
+            self.items.append({**about, "method": method, "expect": expect, "sites": sites})
+            self.texts[item_id] = {"name": name, "action": action, "expect": expect, "alike": alike}
+
+    def alike_notes(self, items):
+        """items 裡，分頁有一列的測試內容跟它相同、項目名稱卻不是它的：可能是測試人員自己加過，要他看。"""
+        return [f"{each['label']}：「{self.tab}」第 {self.texts[each['id']]['alike']} 列的測試內容跟它相同，但那一列的項目名稱不是它；是同一項就不用再加，請測試人員看過"
+                for each in items if self.texts[each["id"]]["alike"]]
+
+    # ---- 加進分頁 ----
+
+    def why_not(self, item_id):
+        """--item 給的這一項不能加的原因；可以加是 None。"""
+        item, entry = self.index.get(item_id), self.entries.get(item_id)
+        if item is None:
+            return f"這次的清單沒有「{item_id}」；識別碼照不給 --item 時列出的寫"
+        label = self.fill.labels[item_id]
+        if item["section"] != "item":
+            return f"「{label}」是{'一條 case，本來就在 test case 分頁' if item['section'] == 'case' else '事前確認'}，不是全檢表補測的項目"
+        if not build_snapshot.applies(self.form.snapshot, item_id, self.provider):
+            return f"「{label}」是{item['type']}的項目，{self.name} 沒有這一項"
+        if entry is None:
+            return f"計畫裡沒有「{label}」這一項"
+        if entry["method"]["source"] != "supplement":
+            return f"「{label}」只由 case 判定，不是補測的項目：test case 分頁已經有判定它的 case"
+        added = next((each for each in self.added if each["id"] == item_id), None)
+        left = next((each for each in self.left_out if each["id"] == item_id), None)
+        if added:
+            return f"「{label}」已經加過：「{self.tab}」第 {added['row']} 列的項目名稱與測試內容跟它相同"
+        return f"「{label}」還不能加：{left['why']}" if left else None
+
+    def refuse_unless_addable(self, ids):
+        """--item 給的每一項都要可以加；有不行的全部列出來，一項都不加。"""
+        repeated = [f"--item：「{item_id}」寫了 {ids.count(item_id)} 次；一項只加一列" for item_id in dict.fromkeys(ids) if ids.count(item_id) > 1]
+        problems = repeated + [f"--item：{why}" for why in map(self.why_not, dict.fromkeys(ids)) if why]
+        if problems:
+            raise Refused(*problems)
+
+    def write(self, ids):
+        """ids 各加一列，接在最後一條 case 的下面：（要寫的這一批，sheet_batch.new 的參數；新增的每一列 [{"id", "label", "row", "no", "sites"}]）。
+
+        下面那幾列要是看得到的空白列，有結果要寫的站要有自己的欄，不然丟 Refused。該提醒的事加進 notes。
+        """
+        grid, title, last = self.grid, self.tab, self.cases[-1]
+        top = self.rows[last["id"]]
+        rows = range(top + 1, top + len(ids) + 1)
+        hidden = sorted(set(rows) & set(self.fill.capture["hidden_rows"]))
+        if hidden:
+            raise Refused(f"「{title}」最後一條 case（第 {top} 列）下面的第 {'、'.join(map(str, hidden))} 列是隱藏的，看不到有沒有內容；"
+                          "請測試人員清除篩選、取消隱藏，再重新讀取分頁")
+        taken = sorted(spot for spot in grid.shown if spot[0] in rows)
+        if taken:
+            raise Refused(f"「{title}」最後一條 case（第 {top} 列）下面的 {a1(*taken[0])} 是「{grid.shown[taken[0]]}」，不是空白的列：新的列要接在最後一條 case 的下面。"
+                          "請測試人員看過：多的內容移走，合併的儲存格取消合併，再重新讀取分頁")
+        chosen = [next(each for each in self.items if each["id"] == item_id) for item_id in ids]
+        cols = {site.label: grid.own(site.label) for site in self.sites}
+        without = [site for site in self.sites if not cols[site.label] and any(at["value"] for each in chosen for at in each["sites"] if at["site"] == site.label)]
+        if without:
+            raise Refused(*(f"「{title}」分頁沒有 {site.label} 的欄位，它的結果沒有地方寫：先在 {site.session} 做完 fill.py layout 與 layout-check，"
+                            "重新讀取這個分頁，再執行一次" for site in without))
+        made = []
+        for nth, (row, each) in enumerate(zip(rows, chosen), 1):
+            label, texts, no = each["label"], self.texts[each["id"]], last["no"] + nth
+            grid.put(row, self.columns["no"], str(no), f"{label} 項次")
+            if self.name_col:
+                grid.put(row, self.name_col, texts["name"], f"{label} 項目名稱")
+            grid.put(row, self.columns["action"], texts["action"], f"{label} 測試內容")
+            grid.put(row, self.columns["expected"], texts["expect"], f"{label} 預期結果")
+            for at in each["sites"]:
+                if at["value"]:
+                    grid.put(row, cols[at["site"]], at["value"], f"{label} {at['site']}")
+            if self.columns["note"]:
+                grid.put(row, self.columns["note"], SUPPLEMENT_NOTE, f"{label} 備註")
+            made.append({"id": each["id"], "label": label, "row": row, "no": no, "sites": each["sites"]})
+        blank = [f"{each['label']} 的 {at['site']}（{at['text']}）" for each in chosen for at in each["sites"] if cols[at["site"]] and not at["value"]]
+        under = next((common.fill_name(each["title"], self.name) for each in reversed(self.titles) if last["no"] in each["cases"]), None)
+        self.notes += [
+            f"「{title}」第 {'、'.join(map(str, rows))} 列是新增的：程式只寫文字，沒有設下拉選單與格式；要跟上面的列一樣，由測試人員自己設定", NOT_CHANGED_LATER,
+            *self.alike_notes(chosen),
+            *([f"留空的結果 {len(blank)} 格，還沒有確定的結果：{'；'.join(blank)}"] if blank else []),
+            *([] if self.columns["note"] else [f"「{title}」沒有備註欄：沒有寫「{SUPPLEMENT_NOTE}」"]),
+            *([] if self.name_col else [f"「{title}」沒有主測試項目、次項目、子項目欄：項目名稱寫在測試內容的最前面"]),
+            *([f"「{title}」最後一條 case 在「{under}」這個標題下面，新增的列下次會被讀成同一組：不是的話，請測試人員在新增的列上面加一列標題"] if under else []),
+        ]
+        cells = grid.cells()
+        return {"purpose": f"{self.name} 的補測項目", "gid": self.fill.gid, "tab": title, "before": self.fill.name, "cells": cells, "recomputed": grid.recomputed()}, made
+
+
+def tell_supplements(found):
+    """不給 --item 時印的：可以加的、已經加過的、還不能加的。"""
+    where = f"「{found.tab}」（{found.read_at} 讀的）" if found.tab else ""
+    print(f"{found.name}{where} 全檢表補測的項目：可以加進 test case 分頁 {len(found.items)} 項，已經加過 {len(found.added)} 項，還不能加 {len(found.left_out)} 項")
+    for each in found.items:
+        print(f"  - {each['id']}　{each['label']}")
+        print(f"    測試內容：{norm(each['method'])}")
+        print(f"    預期結果：{norm(each['expect'])}")
+        print("    " + "；".join(f"{at['site']}：{at['text']}" for at in each["sites"]))
+    if found.items:
+        print("  問測試人員哪幾條要加；他說要的才加，一項一個 --item，識別碼照上面的寫。沒說要的不加")
+    for each in found.added:
+        print(f"  已經加過：{each['label']}（第 {each['row']} 列）")
+    for each in found.left_out:
+        print(f"  還不能加：{each['label']}：{each['why']}")
+
+
+def do_supplements(a):
+    sites = runs.sites_of(a.session)
+    if not common.same_path(sites[0].session, a.session):
+        raise Refused(f"補測的項目只加一次，每一站的結果一起寫：在第一站的資料夾做，改用 --session {sites[0].session}")
+    form = laid_out(a.session)
+    provider = provider_named(form, a.provider)
+    found = Supplements(form, provider, sites, writing=bool(a.item))
+    if not a.item:
+        found.notes += found.alike_notes(found.items)
+        tell_supplements(found)
+        tell_notes(found.notes)
+        return finish({"batches": [], "tab": found.tab, "read_at": found.read_at, "items": found.items, "added": found.added, "left_out": found.left_out,
+                       "notes": found.notes})
+    if found.tab is None:
+        raise Refused(*found.notes)
+    found.refuse_unless_addable(a.item)
+    write, rows = found.write(a.item)
+    batches = make(a.session, [write])
+    print(f"{found.name}「{found.tab}」（{found.read_at} 讀的）：加 {len(rows)} 列")
+    for each in rows:
+        results = "、".join(f"{at['site']} {at['value'] or '留空（' + at['text'] + '）'}" for at in each["sites"])
+        print(f"  - 第 {each['row']} 列，項次 {each['no']}：{each['label']}；{results}")
+    tell_notes(found.notes)
+    tell_batches(batches)
+    return finish({"batches": batches, "tab": found.tab, "read_at": found.read_at, "rows": rows, "notes": found.notes})
 
 
 # ---- 投注紀錄 ----
@@ -626,15 +930,23 @@ def build_parser():
         action(name, do, text).add_argument("--accept", action="store_true", help="不同的地方，測試人員說明過了；原話由標準輸入送")
     action("results", do_results, "已經確定的結果做成批次").add_argument("--provider", required=True, help="遊戲商")
     action("records", do_records, "AI 寫的投注紀錄做成批次").add_argument("--file", required=True, help='AI 寫的 JSON 檔：{"rows": [每一列]}，寫法見檔頭')
+    p = action("supplements", do_supplements, "全檢表補測的項目：列出可以加進 test case 分頁的；給 --item 才做成批次")
+    p.add_argument("--provider", required=True, help="遊戲商")
+    p.add_argument("--item", action="append", default=[], metavar="識別碼", help="測試人員說要加的項目，可重複；不給就只列出，不寫")
     action("status", do_status, "哪些填了、哪些還沒填與原因")
     return ap
+
+
+def only_looks(a):
+    """這個動作只看、不寫：不用鎖，也不看計畫的確認紀錄。"""
+    return a.action == "status" or (a.action == "supplements" and not a.item)
 
 
 def main(argv=None):
     common.setup_io()
     a = build_parser().parse_args(argv)
     try:
-        if a.action == "status":  # 只看，不用鎖
+        if only_looks(a):
             return a.do(a)
         a.quote = common.read_words() if a.accept else None  # 原話先讀完才開始鎖，等輸入時不擋著別的程式
         with common.locked(a.session):

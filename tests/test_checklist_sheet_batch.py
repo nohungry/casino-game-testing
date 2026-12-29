@@ -653,6 +653,9 @@ const AsyncFunction = (async () => {}).constructor;
 """
 TABLE = "application/x-vnd.google-spreadsheet-compact-table+json"  # 試算表另外附的一份；真的試算表 2026-12-29 的樣子，公式在 "8"
 BLANK_CELLS = {"text/plain": "\r\n", "text/html": '<table data-sheets-root="1"><tr><td></td></tr></table>', TABLE: '{"1":1,"2":[-3,194],"3":{},"4":[{"2":4224,"15":"Arial"}],"5":[-3,0],"15":{"1":3,"2":1},"20":3}'}
+# 有下拉選單的空白格（真的試算表 2026-12-29 的樣子）：規則在 "10"，裡面也有 "="，不是格子的公式
+DROPDOWN = ('{"1":1,"2":[-6,194,-2,210],"3":{},"4":[{"2":4096,"15":"Arial"}],"5":[-8,0],"10":[{"1":{"1":{"1":24,"2":[{"1":0,"5":{"1":{"1":0},"2":{"1":2,"2":"PC"}}}],"7":0},'
+            '"2":{"1":{"1":[{"1":4,"6":0},{"1":2,"3":"TRIM","4":1},{"1":3,"5":{"1":2,"2":"PC"}},{"1":2,"3":"EXACT","4":2},{"1":1,"2":"="}]},"3":"R0]FTRIM:1]LSPC]]FEXACT:2]S"}}}],"20":8}')
 PAGE = {"path": "/spreadsheets/d/BOOKPROV0001/edit", "hash": f"#gid={GID}", "box": "A1", "active": "cell", "cellId": "waffle-rich-text-editor",
         "copied": BLANK_CELLS, "blank": BLANK_CELLS, "answers": True, "pastes": True, "clears": True, "focusable": True, "newline": "\n", "miscopied": ["", ""], "hashWhileRunning": None}
 
@@ -831,6 +834,8 @@ class WriterJs(Sheet):
     def test_paste_red_samples_paste_nothing(self):
         call = self.call()
         self.assertEqual(on_page(self, call, box="C8:C12")["pasted"], [{"text/plain": "通過\n通過\n未通過\n通過\n通過"}])
+        with_dropdown = on_page(self, call, box="C8:C12", copied={**BLANK_CELLS, TABLE: DROPDOWN})  # 下拉選單的規則不是公式：照樣貼
+        self.assertEqual(with_dropdown["pasted"], [{"text/plain": "通過\n通過\n未通過\n通過\n通過"}])
         for name, page, text, why in (
             ("template_open_in_the_same_browser", dict(path="/spreadsheets/d/BOOKTMPL0001/edit"), call, "不是要寫的那一本"),
             ("another_tab", dict(hash="#gid=99"), call, "gid=99"),
@@ -844,6 +849,8 @@ class WriterJs(Sheet):
             ("someone_filled_a_cell", dict(copied={**BLANK_CELLS, "text/plain": "\r\n\r\n無此功能\r\n\r\n"}), call, "第 3 列第 1 欄，現在是「無此功能」，應該是空白"),
             ("someone_filled_a_cell_beside_it", dict(copied={**BLANK_CELLS, "text/plain": "\t甲\r\n\t"}), call, "第 1 列第 2 欄，現在是「甲」，應該是空白"),
             ("a_formula_that_shows_nothing", dict(copied={**BLANK_CELLS, TABLE: '{"1":1,"2":[203,194],"3":{"1":[2],"4":[""]},"5":[-2,0],"8":["=IF(R[0]C[1]=1,1,)"],"9":[0],"20":2}'}), call, "有公式"),
+            ("a_formula_in_a_cell_with_a_dropdown", dict(copied={**BLANK_CELLS, TABLE: DROPDOWN.replace('"20":8', '"8":["=counta(R15C[0]:R46C[0])"],"9":[0],"20":8')}), call, "有公式"),
+            ("cells_that_are_not_json", dict(copied={**BLANK_CELLS, TABLE: "不是 JSON"}), call, "讀不到"),
             ("content_cannot_be_read", dict(copied=None), call, "讀不到"),
             ("content_without_text", dict(copied={"text/html": "", TABLE: BLANK_CELLS[TABLE]}), call, "讀不到"),
             ("formulas_cannot_be_read", dict(copied={key: text for key, text in BLANK_CELLS.items() if key != TABLE}), call, "讀不到"),
@@ -905,6 +912,25 @@ class WriterJs(Sheet):
             with self.subTest(name):
                 done = on_page(self, call, **{"box": "D8:D9", "copied": old, **page})
                 self.assertEqual((done["results"], done["pasted"], done["deletes"]), ([result], [], deletes))
+
+    def test_merged_cells_can_be_cleared_but_not_written(self):
+        """合併的儲存格：讀取時每一格都是同樣的字，複製出來只有第一格有。清空可以；要寫字的照樣擋下，由測試人員貼。"""
+        was = lambda value, places: [{**cell(place, value), "was": text} for place, text in places]
+        across = self.call(was("", [("C8", "未通過"), ("D8", "未通過"), ("C9", "通過"), ("D9", "通過")]))
+        down = self.call(was("", [("C8", "未通過"), ("C9", "未通過"), ("C10", "未通過")]))
+        for name, call, box, copied, result, deletes in (
+            ("merged_across", across, "C8:D9", "未通過\t\r\n通過\t", {"cleared": "C8:D9", "cells": 4}, 1),
+            ("merged_down", down, "C8:C10", "未通過\r\n\r\n", {"cleared": "C8:C10", "cells": 3}, 1),
+            ("first_cell_changed", across, "C8:D9", "別的\t\r\n通過\t", {"error": "什麼都沒有貼：選取範圍的第 1 列第 1 欄，現在是「別的」，應該是「未通過」"}, 0),
+            ("first_cell_is_blank_too", across, "C8:D9", "\t\r\n通過\t", {"error": "什麼都沒有貼：選取範圍的第 1 列第 1 欄，現在是空白，應該是「未通過」"}, 0),
+            ("blank_beside_another_text", across, "C8:D9", "未通過\t\r\n別的\t", {"error": "什麼都沒有貼：選取範圍的第 2 列第 1 欄，現在是「別的」，應該是「通過」"}, 0),
+        ):
+            with self.subTest(name):
+                done = on_page(self, call, box=box, copied={**BLANK_CELLS, "text/plain": copied})
+                self.assertEqual((done["results"], done["pasted"], done["deletes"]), ([result], [], deletes))
+        writing = self.call(was("新", [("C8", "未通過"), ("D8", "未通過")]))
+        done = on_page(self, writing, box="C8:D8", copied={**BLANK_CELLS, "text/plain": "未通過\t"})
+        self.assertEqual((done["results"], done["pasted"]), ([{"error": "什麼都沒有貼：選取範圍的第 1 列第 2 欄，現在是空白，應該是「未通過」"}], []))
 
     def test_script_checked_out_on_windows_gives_the_same_call(self):
         import sheet_batch

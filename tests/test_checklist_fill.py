@@ -5,6 +5,7 @@
 - Create、Columns、CopiedTabs：一站，表單缺少分頁或欄位時，從第一次執行 layout 做到 layout-check。
 - Sites：好幾站共用一本表單；refuse_while_others_write 也在這裡。
 - Results、Records、Status：填全檢表、test case、投注紀錄，列出哪些填了。投注紀錄的每一列是 AI 寫的（record()），程式不讀下注紀錄、不算金額。
+- Supplements：全檢表補測的項目先列出來，測試人員說要的才加進 test case 分頁；好幾站時只在第一站的資料夾加一次。
 - WholeWay：用命令列、真的結果做一次。
 每一條會停下的規則都有必須擋下與應該通過的樣本；擋下時 fill/ 裡的檔案沒有變。
 改成只提醒的（全檢表的測試時間跟這次不同、統計跟算出來的不同）與拿掉的（下注紀錄、公式的金額）各有一個「原本擋下、現在通過」的樣本。
@@ -270,6 +271,23 @@ class Create(Case):
         self.assertEqual(self.book.get("Buglist", "C2"), "原有的 Bug")
         self.assertEqual([self.fill("layout")[key] for key in ("done", "steps", "batches")], [True, [], []])
         self.assertEqual(load(self.s, "fill", "layout.json")["tabs"]["buglist"], {"name": "Buglist", "gid": "14"})
+
+    def test_a_batch_that_was_dropped_is_made_again(self):
+        """做好的批次說不寫了（例如要寫的文字後來改了）：再執行 layout，同樣的格子做成新的一批，不能說成表單跟應該的樣子不同。"""
+        self.open()
+        self.follow(self.fill("layout"))
+        out = self.fill("layout")
+        self.assertEqual(out["batches"], [1, 2, 3])
+        tab = self.book.tabs[self.batch(2)["gid"]][0]
+        r = call("sheet_batch.py", "drop", "--session", self.s, "--batch", "2", "--after", self.again(tab))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        again = self.fill("layout")
+        self.assertEqual(sorted(again["batches"]), [1, 3, 4])
+        self.assertEqual(self.cells(4), self.cells(2))
+        for n in (1, 3, 4):
+            self.paste(n)
+        self.assertTrue(self.fill("layout")["done"])
+        self.fill("layout-check")
 
     def test_steps_are_not_listed_again_before_the_form_is_read_again(self):
         self.open()
@@ -795,6 +813,28 @@ class Filling(Case):
 
     def labels(self, about, how):
         return [each["label"].split("／")[-1].split("：")[0] for each in about[how]]
+
+
+class TypeInTheName(Filling):
+    """遊戲商名稱最後是類型（甲電子），公版寫的是「樣板商電子」。"""
+
+    NAME = "甲電子"
+
+    def test_the_type_word_is_written_once_and_moved_rows_are_still_found(self):
+        cases = [("遊戲入口", "遊戲商入口", "電腦版", "看樣板商電子的入口", "有 樣板商 入口"), *CASES[1:]]
+        rows = cases_rows(cases, sites=("丙站", "丁站"))
+        with mock.patch.dict(TEMPLATES, {("BOOKCASE0001", "42"): ("甲乙丙案例", rows)}):
+            self.open(provider=self.NAME, case_rows=rows)
+            self.lay_out()
+        tab = f"測試案例-{self.NAME}"
+        self.assertEqual((self.book.get(tab, "E2"), self.book.get(tab, "F2")), ("看甲電子的入口", "有 甲電子 入口"))
+        self.have({"case/1": "pass"})
+        self.built["providers"][self.NAME] = self.built["providers"].pop("甲")
+        self.book.tabs[self.book.gid(tab)][1].insert(1, [""] * 9)  # 有人在第一條上面加了一列：整個分頁要重新對
+        with mock.patch.object(Book, "value", lambda *a: "0"):
+            self.again("電子遊戲"), self.again(tab)
+            out = self.fill("results", "--provider", self.NAME)
+        self.assertEqual(self.cells(out["batches"][-1]), {"G3": "PASS"})
 
 
 class Results(Filling):
@@ -1366,6 +1406,479 @@ class Status(Filling):
         self.assertIn("先執行 fill.py layout", found["problems"][0])
 
 
+def everything(folder):
+    """資料夾裡的每一個檔案與內容；.lock 是程式排隊用的空檔，不算。"""
+    paths = [os.path.join(where, name) for where, _, names in os.walk(folder) for name in names if name != ".lock"]
+    return {os.path.relpath(path, folder): read_bytes(path) for path in paths}
+
+
+class Supplements(Filling):
+    """全檢表補測的項目加進 test case 分頁：先列出來，測試人員說要的才加。
+
+    表單的 test case 分頁：G、H 欄是丙站、示範站，I 欄是備註，第 2～4 列是 case。計畫裡補測的項目是廠商名稱、遊戲入口圖、金額顯示、遊戲動畫；
+    後面三項的做法都寫「看畫面」。廠商入口圖只由 case 判定，不是補測。
+    """
+
+    NAME, LAUNCH, AMOUNT, MOTION = (f"電子/測試內容/{name}#1" for name in ("廠商名稱", "遊戲入口圖", "金額顯示", "遊戲動畫"))
+    BY_CASE, QUESTION = "電子/測試內容/廠商入口圖#1", "電子/事前確認/是否有大廳#1"
+    COMPARE = "比對前台顯示的甲名稱與後台的遊戲商名稱"  # 計畫裡廠商名稱的做法
+    NEW_ROWS = "「測試案例-甲」第 {} 列是新增的：程式只寫文字，沒有設下拉選單與格式；要跟上面的列一樣，由測試人員自己設定"
+    NOT_CHANGED = "加過的列程式不會再改：之後結果變了、留空的有了結果，由測試人員直接改那一格"
+    UNSETTLED = ("pending_human", "cannot_test_unconfirmed", None)
+
+    def setUp(self):
+        super().setUp()
+        self.elsewhere = {}  # {別站的資料夾名稱: 那一站的結果，或讀的時候丟出的錯誤}
+        patch = mock.patch("status.build", self.build)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def build(self, session):
+        found = self.elsewhere.get(os.path.basename(session), self.built)
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    def have(self, found=None, session=None):
+        """同 Filling.have，另外寫上各對象：還沒有紀錄的沒有結果列，其他的各有一筆。session 是別站的資料夾：只換那一站的結果。"""
+        mine = getattr(self, "built", None)
+        super().have(found)
+        for section in self.built["providers"]["甲"].values():
+            for state in section.values():
+                state["targets"] = {"-": {"state": state["state"], "reason": state["reason"], "rows": [] if state["reason"] == "no_valid_row" else [1]}}
+        if session:
+            self.elsewhere[os.path.basename(session)], self.built = self.built, mine
+
+    def items(self, items):
+        return [arg for item in items for arg in ("--item", item)]
+
+    def listed(self, **kw):
+        """重新讀取 test case 分頁，列出補測的項目（不給 --item）。"""
+        self.again("測試案例-甲")
+        return self.fill("supplements", "--provider", "甲", **kw)
+
+    def add(self, *items, **kw):
+        """重新讀取 test case 分頁，把 items 做成一批。"""
+        self.again("測試案例-甲")
+        return self.fill("supplements", "--provider", "甲", *self.items(items), **kw)
+
+    def not_added(self, why, *items, **kw):
+        """重新讀取 test case 分頁；加 items 必須停下，說明要有 why，什麼都沒有寫。"""
+        self.again("測試案例-甲")
+        return self.stopped(why, "supplements", "--provider", "甲", *self.items(items), **kw)
+
+    def reword(self, item, **over):
+        """確認以後改計畫裡一項的文字。"""
+        rewrite(self.s, lambda plan: edit(item, **over)(plan["entries"]), "plan.json")
+
+    # ---- 只列出來 ----
+
+    def test_what_can_be_added_is_listed_and_nothing_is_written(self):
+        self.ready()
+        self.have({self.NAME: "pass", self.MOTION: self.UNSETTLED, self.LAUNCH: ("not_tested", "fail_not_reproduced", None), self.BY_CASE: "pass", "case/1": "pass"})
+        self.again("測試案例-甲")
+        before = everything(self.s)
+        out = self.fill("supplements", "--provider", "甲")
+        self.assertEqual(everything(self.s), before)
+        self.assertEqual(sorted(out), ["added", "batches", "items", "left_out", "notes", "ok", "read_at", "tab"])
+        self.assertEqual((out["tab"], out["batches"], out["added"], out["notes"]), ("測試案例-甲", [], [], []))
+        self.assertEqual(out["items"][0], {"id": self.NAME, "label": "廠商名稱", "method": self.COMPARE, "expect": "正常顯示",
+                                           "sites": [{"site": "示範站", "state": "pass", "value": "PASS", "text": "通過"}]})
+        # 測過、還沒有確定結果的也列出來：問的時候就要問到，加的時候那一格留空
+        self.assertEqual([(each["id"], each["sites"]) for each in out["items"][1:]], [
+            (self.LAUNCH, [{"site": "示範站", "state": "not_tested", "value": "", "text": "沒測：未通過只出現一次，還沒重現"}]),
+            (self.MOTION, [{"site": "示範站", "state": "pending_human", "value": "", "text": "待人工確認：無法測試，待確認"}])])
+        self.assertEqual(out["left_out"], [{"id": self.AMOUNT, "label": "金額顯示", "why": "每一站都還沒測過：示範站 沒測：還沒有紀錄"}])
+        for text in ("全檢表補測的項目：可以加進 test case 分頁 3 項，已經加過 0 項，還不能加 1 項", f"  - {self.NAME}　廠商名稱", f"    測試內容：{self.COMPARE}",
+                     "    預期結果：正常顯示", "    示範站：通過", "  還不能加：金額顯示：每一站都還沒測過"):
+            with self.subTest(text):
+                self.assertIn(text, self.printed)
+
+    def test_nothing_was_tested(self):
+        self.ready()
+        out = self.listed()
+        self.assertEqual((out["items"], out["added"], len(out["left_out"])), ([], [], 4))
+        self.assertNotIn("問測試人員", self.printed)
+
+    def test_listing_does_not_need_the_approval_but_adding_does(self):
+        """只看的不擋；但確認紀錄不符的站，結果現在不能用，所以一項都不能加，原因寫出來。"""
+        import plan_approve
+
+        self.ready()
+        self.have({self.NAME: "pass"})
+        self.again("測試案例-甲")
+        with mock.patch("plan_approve.approved", lambda session: ["plan_changed"]):
+            before = self.files()
+            self.assertEqual(self.fill("supplements", "--provider", "甲", "--item", self.NAME, code=2)["problems"], ["plan_changed"])
+            self.assertEqual(self.files(), before)
+            out = self.fill("supplements", "--provider", "甲")
+        self.assertEqual((out["items"], out["left_out"][0]["why"]), ([], "每一站都還沒測過：示範站 " + plan_approve.LABELS["plan_changed"]))
+        self.assertEqual(self.fill("supplements", "--provider", "甲", "--item", self.NAME)["batches"], [1])
+
+    # ---- 加進分頁 ----
+
+    def test_each_chosen_item_gets_a_row_below_the_last_case(self):
+        self.ready()
+        self.have({self.NAME: "pass", self.MOTION: "fail", self.LAUNCH: "pass"})
+        out = self.add(self.NAME, self.MOTION)
+        self.assertEqual(self.cells(1), {"A5": "4", "B5": "廠商名稱", "E5": self.COMPARE, "F5": "正常顯示", "H5": "PASS", "I5": "全檢表補測",
+                                         "A6": "5", "B6": "遊戲動畫", "E6": "看畫面", "F6": "正常顯示", "H6": "FAIL", "I6": "全檢表補測"})
+        batch = self.batch(1)
+        self.assertEqual((batch["purpose"], batch["tab"], batch["recomputed"], {key for cell in batch["cells"] for key in cell}), ("甲 的補測項目", "測試案例-甲", [], {"row", "col", "value", "about"}))
+        self.assertEqual(sorted(out), ["batches", "notes", "ok", "read_at", "rows", "tab"])
+        self.assertEqual((out["batches"], [(each["id"], each["label"], each["row"], each["no"]) for each in out["rows"]]), ([1], [(self.NAME, "廠商名稱", 5, 4), (self.MOTION, "遊戲動畫", 6, 5)]))
+        self.assertEqual(out["rows"][1]["sites"], [{"site": "示範站", "state": "fail", "value": "FAIL", "text": "未通過"}])
+        self.assertEqual(out["notes"], [self.NEW_ROWS.format("5、6"), self.NOT_CHANGED])
+        for text in ("甲「測試案例-甲」", "：加 2 列", "  - 第 6 列，項次 5：遊戲動畫；示範站 FAIL", "提醒：" + self.NOT_CHANGED, "做成第 1 批"):
+            with self.subTest(text):
+                self.assertIn(text, self.printed)
+        self.paste(1)
+        self.assertEqual(self.book.shown("32")[4:], [["4", "廠商名稱", "", "", self.COMPARE, "正常顯示", "", "PASS", "全檢表補測"], ["5", "遊戲動畫", "", "", "看畫面", "正常顯示", "", "FAIL", "全檢表補測"]])
+
+    def test_what_was_added_is_not_added_twice(self):
+        """加過的另外標出來，再給一次就停下。做法寫得一樣的另一項不算加過：只比測試內容的話，它會被當成加過，就沒有人再問。"""
+        self.ready()
+        self.have({self.NAME: "pass", self.MOTION: "fail", self.LAUNCH: "pass"})
+        self.add(self.NAME, self.MOTION)
+        self.paste(1)
+        out = self.listed()
+        self.assertEqual(out["added"], [{"id": self.NAME, "label": "廠商名稱", "row": 5}, {"id": self.MOTION, "label": "遊戲動畫", "row": 6}])
+        self.assertEqual([each["id"] for each in out["items"]], [self.LAUNCH])  # 做法也是「看畫面」，但是第 6 列是遊戲動畫的
+        alike = "遊戲入口圖：「測試案例-甲」第 6 列的測試內容跟它相同，但那一列的項目名稱不是它；是同一項就不用再加，請測試人員看過"
+        self.assertEqual(out["notes"], [alike])  # 可能是測試人員自己加的同一項：不當成加過，但是要說
+        for text in ("  已經加過：遊戲動畫（第 6 列）", "提醒：" + alike):
+            with self.subTest(text):
+                self.assertIn(text, self.printed)
+        self.assertEqual(len(self.not_added("「遊戲動畫」已經加過：「測試案例-甲」第 6 列的項目名稱與測試內容跟它相同", self.MOTION, self.LAUNCH)), 1)
+        out = self.add(self.LAUNCH)
+        self.assertEqual(self.cells(2), {"A7": "6", "B7": "遊戲入口圖", "E7": "看畫面", "F7": "正常顯示", "H7": "PASS", "I7": "全檢表補測"})
+        self.assertEqual(out["notes"], [self.NEW_ROWS.format("7"), self.NOT_CHANGED, alike])
+
+    def test_a_row_the_tester_added_by_hand_counts_as_added(self):
+        """照分頁最後讀到的內容看，不看是誰寫的：名稱寫在次項目也認得。"""
+        self.ready()
+        self.have({self.NAME: "pass", self.MOTION: "pass"})
+        self.book.set("測試案例-甲", A5="4", B5="補測", C5="廠商名稱", E5=f" {self.COMPARE}\n", F5="名稱相同")
+        out = self.listed()
+        self.assertEqual((out["added"], [each["id"] for each in out["items"]]), ([{"id": self.NAME, "label": "廠商名稱", "row": 5}], [self.MOTION]))
+        self.not_added("「廠商名稱」已經加過：「測試案例-甲」第 5 列", self.NAME)
+        self.add(self.MOTION)
+        self.assertEqual((self.cells(1)["A6"], self.cells(1)["B6"]), ("5", "遊戲動畫"))
+
+    def test_the_method_is_written_as_the_plan_says_it_now(self):
+        """確認以後改過的做法，照現在的寫。{遊戲商} 換成名稱，分行留著，空白的行與多餘的空白去掉。"""
+        self.ready()
+        self.reword(self.NAME, method={"source": "supplement", "text": "開大廳  \n\n 看{遊戲商}的名稱"}, expect="跟後台的{遊戲商}相同")
+        self.have({self.NAME: "pass"})
+        self.assertEqual([(each["method"], each["expect"]) for each in self.listed()["items"]], [("開大廳\n看甲的名稱", "跟後台的甲相同")])
+        self.assertIn("    測試內容：開大廳 看甲的名稱\n", self.printed)
+        self.add(self.NAME)
+        self.assertEqual((self.cells(1)["E5"], self.cells(1)["F5"]), ("開大廳\n看甲的名稱", "跟後台的甲相同"))
+        self.paste(1)
+        self.assertEqual(self.listed()["added"], [{"id": self.NAME, "label": "廠商名稱", "row": 5}])
+
+    def test_results_are_written_the_way_the_tab_writes_them(self):
+        """同 results：照分頁裡的寫法；報表類沒有這個功能寫「無此報表」；分頁沒有「無法測試」這種寫法時留空，原因寫出來。"""
+        self.ready()
+        self.book.set("測試案例-甲", G2="Pass")
+        self.reword(self.MOTION, kind="report_field")
+        self.have({self.NAME: "pass", self.MOTION: "no_feature", self.LAUNCH: ("cannot_test", "ruled", None)})
+        out = self.add(self.NAME, self.MOTION, self.LAUNCH)
+        self.assertEqual({cell: value for cell, value in self.cells(1).items() if cell[0] == "H"}, {"H5": "Pass", "H6": "無此報表"})
+        blank, = out["rows"][2]["sites"]
+        self.assertEqual((blank["state"], blank["value"]), ("cannot_test", ""))
+        self.assertRegex(blank["text"], "^無法測試：測試人員裁決；這個分頁沒有「無法測試」這種寫法")
+        self.assertEqual(out["notes"][2], f"留空的結果 1 格，還沒有確定的結果：遊戲入口圖 的 示範站（{blank['text']}）")
+        self.assertIn("  - 第 7 列，項次 6：遊戲入口圖；示範站 留空（無法測試：測試人員裁決；", self.printed)
+
+    def test_the_other_actions_still_read_the_tab(self):
+        """新增的列項次接著編、測試內容與預期結果都有字：之後列移動過，results 重新對每一條 case 時，整個分頁還是讀得出來。"""
+        self.ready(whole_form(date="12/01"))
+        self.have({self.NAME: "pass", "case/1": "pass"})
+        self.add(self.NAME)
+        self.paste(1)
+        self.book.tabs["32"][1].insert(1, [""] * 9)
+        _, cases = self.results()
+        self.assertEqual((self.cells(3), cases["conflicts"], self.out["batches"]), ({"H3": "PASS"}, [], [2, 3]))
+        for n in (2, 3):
+            self.paste(n)
+        out = self.fill("layout")
+        self.assertEqual((out["done"], out["steps"], out["batches"]), (True, [], []))
+        self.assertEqual(self.listed()["added"], [{"id": self.NAME, "label": "廠商名稱", "row": 6}])
+
+    # ---- 不能加的 ----
+
+    def test_only_a_supplement_that_was_tested_can_be_added(self):
+        self.ready()
+        self.have({self.NAME: "pass", self.BY_CASE: "pass", "case/1": "pass", self.QUESTION: ("answered", None, "是")})
+        for name, item, why in (
+            ("not_in_the_list", "電子/測試內容/沒有這一項#1", "^--item：這次的清單沒有「電子/測試內容/沒有這一項#1」；識別碼照不給 --item 時列出的寫$"),
+            ("a_case", "case/1", "^--item：「case 1 [^」]+」是一條 case，本來就在 test case 分頁，不是全檢表補測的項目$"),
+            ("a_question", self.QUESTION, "^--item：「是否有大廳」是事前確認，不是全檢表補測的項目$"),
+            ("judged_by_a_case", self.BY_CASE, "^--item：「廠商入口圖」只由 case 判定，不是補測的項目：test case 分頁已經有判定它的 case$"),
+            ("never_tested", self.AMOUNT, "^--item：「金額顯示」還不能加：每一站都還沒測過：示範站 沒測：還沒有紀錄$"),
+        ):
+            with self.subTest(name):
+                self.assertEqual(len(self.not_added(why, item)), 1)
+        self.assertEqual(len(self.not_added("^--item：「電子/測試內容/廠商名稱#1」寫了 2 次；一項只加一列$", self.NAME, self.NAME)), 1)
+        every = self.not_added("金額顯示", self.NAME, self.AMOUNT, "case/1")  # 有一項不行，可以加的那一項也不加；不行的全部列出來
+        self.assertEqual([problem[:12] for problem in every], ["--item：「金額顯示", "--item：「case"])
+        self.assertEqual(self.add(self.NAME)["batches"], [1])
+
+    def test_an_item_that_left_the_plan_or_has_no_words(self):
+        """確認以後做法與預期可以再改：改成空白的加進去，那一列就沒有測試內容或預期結果，之後整個分頁讀不出來。"""
+        self.ready()
+        self.have({self.NAME: "pass", self.MOTION: "pass", self.LAUNCH: "pass"})
+        self.reword(self.NAME, expect=" \n")
+        self.reword(self.MOTION, method={"source": "supplement", "text": "\u200b"})
+        rewrite(self.s, lambda plan: plan.update(entries=[entry for entry in plan["entries"] if entry["id"] != self.LAUNCH]), "plan.json")
+        out = self.listed()
+        self.assertEqual((out["items"], [(each["id"], each["why"]) for each in out["left_out"][::2]]),
+                         ([], [(item, "計畫沒有寫做法或預期結果：加進去以後，這個分頁會讀不出來") for item in (self.NAME, self.MOTION)]))
+        self.not_added("「廠商名稱」還不能加：計畫沒有寫做法或預期結果", self.NAME)
+        self.not_added("「遊戲動畫」還不能加：計畫沒有寫做法或預期結果", self.MOTION)
+        self.not_added("^--item：計畫裡沒有「遊戲入口圖」這一項$", self.LAUNCH)
+
+    def test_a_provider_without_a_case_tab_and_an_item_of_another_type(self):
+        self.ready(providers=[("甲", "電子"), ("丙", "捕魚")])
+        self.have({self.NAME: "pass"})
+        other = "捕魚/測試內容/廠商名稱#1"
+        said = "丙 這次沒有 test case 分頁：補測的項目沒有地方加，結果只填在全檢表"
+        out = self.fill("supplements", "--provider", "丙")
+        self.assertEqual({key: out[key] for key in ("tab", "read_at", "items", "added", "left_out", "notes", "batches")},
+                         {"tab": None, "read_at": None, "items": [], "added": [], "left_out": [], "notes": [said], "batches": []})
+        self.assertIn("提醒：" + said, self.printed)
+        self.assertEqual(self.stopped("^" + said + "$", "supplements", "--provider", "丙", "--item", other), [said])
+        self.not_added("^--item：「廠商名稱」是捕魚的項目，甲 沒有這一項$", other)
+        self.stopped("這次沒有「乙」，只有 甲、丙", "supplements", "--provider", "乙")
+        self.assertEqual(self.add(self.NAME)["batches"], [1])
+
+    def test_the_rows_below_the_last_case_must_be_blank_and_visible(self):
+        self.ready()
+        self.have({self.NAME: "pass", self.MOTION: "pass"})
+        # 合併的儲存格多蓋住的一列，讀起來跟上一列相同：分頁讀得出來，但是那一列不是空白的。次項目不是要寫的格子，只看要寫的格子就會漏掉
+        self.book.set("測試案例-甲", C5="下注")
+        self.not_added("最後一條 case（第 4 列）下面的 C5 是「下注」，不是空白的列", self.NAME)
+        self.assertEqual(len(self.listed()["items"]), 2)  # 列出不受影響
+        self.book.set("測試案例-甲", C5="", A7="")
+        self.book.hidden = {"32": (6,)}
+        self.not_added("最後一條 case（第 4 列）下面的第 6 列是隱藏的，看不到有沒有內容", self.NAME, self.MOTION)
+        self.assertEqual(sorted(self.add(self.NAME)["rows"][0]), ["id", "label", "no", "row", "sites"])  # 只加一列，用不到隱藏的那一列
+        self.assertEqual(self.cells(1)["A5"], "4")
+
+    def test_blank_rows_added_below_before_pasting_do_not_matter(self):
+        """分頁的列數不夠貼時，測試人員在最下面加空白列：做好的那一批照樣貼得上、核對得過。"""
+        self.ready()
+        self.have({self.NAME: "pass"})
+        self.add(self.NAME)
+        self.book.tabs["32"][1] += [[""] * 9 for _ in range(3)]
+        self.paste(1)
+        self.assertEqual(self.listed()["added"], [{"id": self.NAME, "label": "廠商名稱", "row": 5}])
+
+    def test_a_cell_somebody_fills_meanwhile_is_not_covered(self):
+        """讀了以後、貼上以前有人在那一列寫了字：做批次時看的是剛讀的內容；之後核對會指出來，不算寫好。"""
+        self.ready()
+        self.have({self.NAME: "pass"})
+        self.add(self.NAME)
+        for cell in self.batch(1)["cells"]:
+            put(self.book.tabs["32"][1], cell["row"], cell["col"], cell["value"])
+        self.book.set("測試案例-甲", C5="別人寫的")
+        r = call("sheet_batch.py", "check", "--session", self.s, "--batch", "1", "--after", self.again("測試案例-甲"))
+        self.assertEqual((r.returncode, last_json(r)["problems"]), (1, ["C5：不是這一批要寫的格子，但是變了：現在是「別人寫的」，原本是空白"]))
+
+    def test_a_tab_that_cannot_be_read_as_cases(self):
+        """最後一條 case 在哪裡、哪些加過，都要整個分頁讀得出來才知道：列出與加都停下。"""
+        self.ready()
+        self.have({self.NAME: "pass"})
+        for name, cells, back, why in (
+            ("words_below_the_cases", {"I5": "備註的字"}, {"I5": ""}, "^「測試案例-甲」分頁：第 5 列：項次空白，但「備註」有字"),
+            ("numbers_out_of_order", {"A3": "7"}, {"A3": "2"}, "^「測試案例-甲」分頁：第 3 列：項次是 7，應該是 2"),
+            ("columns_moved", {"E1": "預期結果", "F1": "測試內容"}, {"E1": "測試內容", "F1": "預期結果"}, "測試內容、預期結果 不在原本那一欄"),
+        ):
+            with self.subTest(name):
+                self.book.set("測試案例-甲", **cells)
+                self.not_added(why, self.NAME)
+                self.stopped(why, "supplements", "--provider", "甲")
+                self.book.set("測試案例-甲", **back)
+        self.book.hidden = {"32": (3,)}  # 中間隱藏了一條 case：項次接不起來
+        self.not_added("項次是 3，應該是 2（隱藏的列：第 3 列）", self.NAME)
+        self.book.hidden.clear()
+        self.assertEqual(self.add(self.NAME)["batches"], [1])
+
+    def test_tabs_and_columns_come_first(self):
+        self.ready()
+        self.have({self.NAME: "pass"})
+        self.again("測試案例-甲")
+        self.laid_out(checked_at=None)
+        for items in ((), (self.NAME,)):
+            with self.subTest(items):
+                self.stopped("先執行 fill.py layout", "supplements", "--provider", "甲", *self.items(items))
+        self.laid_out()
+        rewrite(self.s, lambda state: state["tabs"].pop("cases-甲"), "fill", "layout.json")
+        self.stopped("表單還沒有 甲 的 test case 分頁：先執行 fill.py layout", "supplements", "--provider", "甲", "--item", self.NAME)
+        self.laid_out()
+        self.assertEqual(self.fill("supplements", "--provider", "甲", "--item", self.NAME)["batches"], [1])
+
+    def test_the_tab_was_never_read(self):
+        self.ready()
+        raw = os.path.join(self.s, "lists", "raw")
+        for name in os.listdir(raw):
+            if load(raw, name).get("gid") == "32" and load(raw, name)["book_id"] == FORM:
+                os.remove(os.path.join(raw, name))
+        self.stopped("還沒有讀過「測試案例-甲」分頁（gid 32）", "supplements", "--provider", "甲")
+
+    def test_the_tab_must_be_fresh_and_nobody_else_writing(self):
+        """跟 results 用同一組檢查：分頁是 30 分鐘內讀的、上一批核對過、別站沒有在寫。只列出的不看是什麼時候讀的。"""
+        import sheet_batch
+
+        self.ready(whole_form(sites=("示範站", "乙站")))
+        second = Sites.add_site(self, "乙站")
+        self.have({self.NAME: "pass", self.MOTION: "pass"})
+        self.again("測試案例-甲")
+        with mock.patch("sheet_batch.minutes_since", lambda ts: 31):
+            self.stopped("31 分鐘前讀的", "supplements", "--provider", "甲", "--item", self.NAME)
+            # 舊的內容先擋下：哪些加過、哪些不能加，不照舊的內容說
+            self.assertEqual(len(self.stopped("^lists/raw/again-[0-9]+.json 是 31 分鐘前讀的", "supplements", "--provider", "甲", "--item", self.AMOUNT)), 1)
+            self.assertEqual(len(self.fill("supplements", "--provider", "甲")["items"]), 2)
+        sheet_batch.new(second, "結果", "32", "測試案例-甲", self.again("測試案例-甲", second), [{"row": 2, "col": 8, "value": "PASS", "about": "說明"}])
+        self.not_added("乙站 在同一個分頁的第 1 批還沒有核對", self.NAME)
+        self.paste(1, second)
+        self.stopped("是 乙站 寫完以前讀的", "supplements", "--provider", "甲", "--item", self.NAME)  # 第一站還沒有重新讀取
+        self.assertEqual(self.add(self.NAME)["batches"], [1])
+        self.not_added("第 1 批（甲 的補測項目）還沒有核對，不能做下一批", self.MOTION)
+        self.paste(1)
+        self.assertEqual(self.add(self.MOTION)["batches"], [2])
+        self.assertEqual(self.cells(2)["A6"], "5")
+
+    # ---- 好幾站 ----
+
+    def test_every_site_is_written_in_the_same_row_from_the_first_folder(self):
+        self.ready(whole_form(sites=("示範站", "乙站")))
+        second = Sites.add_site(self, "乙站")
+        self.have({self.NAME: "pass", self.MOTION: "pass"})
+        self.have({self.NAME: "fail", self.MOTION: self.UNSETTLED}, session=second)
+        self.again("測試案例-甲", second)
+        for items in ((), (self.NAME,)):  # 只加一次：別站的資料夾連列出都不做
+            with self.subTest(items):
+                problem, = self.stopped("^補測的項目只加一次，每一站的結果一起寫：在第一站的資料夾做，改用 --session ", "supplements", "--provider", "甲", *self.items(items), session=second)
+                self.assertTrue(problem.endswith(" " + self.s.replace(os.sep, "/")), problem)
+        sites = self.listed()["items"][1]["sites"]
+        self.assertEqual(sites, [{"site": "示範站", "state": "pass", "value": "PASS", "text": "通過"}, {"site": "乙站", "state": "pending_human", "value": "", "text": "待人工確認：無法測試，待確認"}])
+        self.assertIn("    示範站：通過；乙站：待人工確認：無法測試，待確認", self.printed)
+        out = self.add(self.NAME, self.MOTION)
+        self.assertEqual(self.cells(1), {"A5": "4", "B5": "廠商名稱", "E5": self.COMPARE, "F5": "正常顯示", "G5": "PASS", "H5": "FAIL", "I5": "全檢表補測",
+                                         "A6": "5", "B6": "遊戲動畫", "E6": "看畫面", "F6": "正常顯示", "G6": "PASS", "I6": "全檢表補測"})
+        self.assertEqual(out["rows"][1]["sites"], sites)
+        self.assertEqual(out["notes"], [self.NEW_ROWS.format("5、6"), self.NOT_CHANGED, "留空的結果 1 格，還沒有確定的結果：遊戲動畫 的 乙站（待人工確認：無法測試，待確認）"])
+        self.paste(1)
+        self.assertEqual(len(self.listed()["added"]), 2)
+
+    def test_a_site_with_a_result_needs_its_column(self):
+        """有結果卻沒有地方寫的站：停下，先補那一站的欄位。還沒有結果的站沒有東西要寫，不用它的欄。"""
+        self.ready()
+        second = Sites.add_site(self, "乙站")
+        self.have({self.NAME: "pass"})
+        self.have({self.NAME: "fail"}, session=second)
+        problem, = self.not_added("^「測試案例-甲」分頁沒有 乙站 的欄位，它的結果沒有地方寫：先在 .* 做完 fill.py layout 與 layout-check，重新讀取這個分頁，再執行一次$", self.NAME)
+        self.assertIn(second, problem)
+        self.have(session=second)
+        out = self.add(self.NAME)
+        self.assertEqual((self.cells(1)["H5"], out["rows"][0]["sites"][1], out["notes"]),
+                         ("PASS", {"site": "乙站", "state": "not_tested", "value": "", "text": "沒測：還沒有紀錄"}, [self.NEW_ROWS.format("5"), self.NOT_CHANGED]))
+
+    def test_the_first_site_needs_its_column_too(self):
+        self.ready(whole_form(sites=("丙站", "丁站")))
+        self.have({self.NAME: "pass"})
+        self.not_added("分頁沒有 示範站 的欄位，它的結果沒有地方寫", self.NAME)
+        self.book.set("測試案例-甲", H1="示範站", G1="示範站")
+        self.not_added("有 2 欄的表頭都是「示範站」", self.NAME)
+
+    def test_a_site_whose_results_cannot_be_used_is_left_blank_and_said(self):
+        """別站的結果現在不能用：那一格留空，原因寫出來，第一站的照樣寫。"""
+        import plan_approve
+
+        def other(**how):
+            self.ready(whole_form(sites=("示範站", "乙站")))
+            second = Sites.add_site(self, "乙站", **how)
+            self.have({self.NAME: "pass"})
+            self.have({self.NAME: "fail"}, session=second)
+            return os.path.basename(second)
+
+        def added():
+            out = self.add(self.NAME)
+            self.assertEqual({cell: value for cell, value in self.cells(1).items() if cell[0] in "GH"}, {"G5": "PASS"})
+            self.assertEqual((len(out["notes"]), out["notes"][2].split("：")[0]), (3, "留空的結果 1 格，還沒有確定的結果"))
+            return out["rows"][0]["sites"][1]
+
+        with self.subTest("no_plan"):
+            other(plan=False)
+            self.assertEqual(added(), {"site": "乙站", "state": None, "value": "", "text": "還沒有計畫"})
+        with self.subTest("approval_does_not_match"):
+            name = other()
+            with mock.patch("plan_approve.approved", lambda session: ["plan_changed"] if os.path.basename(session) == name else []):
+                self.assertEqual(added(), {"site": "乙站", "state": None, "value": "", "text": plan_approve.LABELS["plan_changed"]})
+        with self.subTest("records_cannot_be_read"):
+            self.elsewhere[other()] = ValueError("壞了")
+            self.assertEqual(added(), {"site": "乙站", "state": None, "value": "", "text": "紀錄讀不出來（ValueError：壞了）"})
+        with self.subTest("provider_not_tested_there"):
+            self.elsewhere[other()] = {"providers": {}}
+            self.assertEqual(added(), {"site": "乙站", "state": None, "value": "", "text": "沒有測這間遊戲商"})
+        with self.subTest("item_not_tested_there"):
+            self.elsewhere[other()] = {"providers": {"甲": {"checklist": {}}}}
+            self.assertEqual(added(), {"site": "乙站", "state": None, "value": "", "text": "不在這一站的範圍"})
+
+    def test_a_site_that_only_samples_cases_has_no_cell(self):
+        cases = [CASES[0], ("其他站抽測", "乙站", "", *CASES[1][3:]), CASES[2]]
+        rows = cases_rows(cases, sites=("丙站", "示範站"))
+        self.ready({**whole_form(), "32": ("測試案例-甲", rows)}, case_rows=rows)
+        second = Sites.add_site(self, "乙站", only=["case/2"])
+        self.have({self.NAME: "pass"})
+        self.have({self.NAME: "fail"}, session=second)  # 紀錄裡就算有，這一站不填全檢表，也沒有自己的欄
+        out = self.add(self.NAME)
+        self.assertEqual((out["rows"][0]["sites"][1], out["notes"]), ({"site": "乙站", "state": None, "value": "", "text": "只測指定的 case，沒有測全檢表"}, [self.NEW_ROWS.format("5"), self.NOT_CHANGED]))
+        self.assertEqual({cell: value for cell, value in self.cells(1).items() if cell[0] in "GH"}, {"H5": "PASS"})
+
+    # ---- 分頁的樣子不同 ----
+
+    def test_a_tab_without_a_remark_or_a_name_column(self):
+        """欄位照表頭找。沒有備註欄就不寫；沒有可以寫項目名稱的欄，名稱寫在測試內容的最前面，之後照樣認得出加過。"""
+        bare = [["項次", "測試內容", "預期結果", "示範站"], *([str(n), case[3], case[4], ""] for n, case in enumerate(CASES[:2], 1))]
+        self.ready({**whole_form(), "32": ("測試案例-甲", bare)}, case_rows=bare)
+        self.have({self.NAME: "pass", self.MOTION: "pass"})
+        out = self.add(self.NAME)
+        self.assertEqual(self.cells(1), {"A4": "3", "B4": "廠商名稱：" + self.COMPARE, "C4": "正常顯示", "D4": "PASS"})
+        self.assertEqual(out["notes"][2:], ["「測試案例-甲」沒有備註欄：沒有寫「全檢表補測」", "「測試案例-甲」沒有主測試項目、次項目、子項目欄：項目名稱寫在測試內容的最前面"])
+        self.paste(1)
+        out = self.listed()
+        self.assertEqual((out["added"], [each["id"] for each in out["items"]]), ([{"id": self.NAME, "label": "廠商名稱", "row": 4}], [self.MOTION]))
+
+    def test_the_name_goes_to_the_first_name_column_there_is(self):
+        rows = [["項次", "子項目", "測試內容", "預期結果", "備註", "示範站"], *([str(n), case[2], case[3], case[4], "", ""] for n, case in enumerate(CASES, 1))]
+        self.ready({**whole_form(), "32": ("測試案例-甲", rows)}, case_rows=rows)
+        self.have({self.NAME: "pass"})
+        out = self.add(self.NAME)
+        self.assertEqual((self.cells(1), out["notes"]), ({"A5": "4", "B5": "廠商名稱", "C5": self.COMPARE, "D5": "正常顯示", "E5": "全檢表補測", "F5": "PASS"}, [self.NEW_ROWS.format("5"), self.NOT_CHANGED]))
+
+    def test_a_column_added_after_the_list_was_read_is_found_by_its_head(self):
+        """清單讀了以後才加的備註欄：照分頁現在的表頭找，寫得到。"""
+        rows = cases_rows(CASES, sites=("示範站",))
+        short = [row[:7] for row in rows]
+        self.ready({**whole_form(), "32": ("測試案例-甲", rows)}, case_rows=short)
+        self.have({self.NAME: "pass"})
+        self.add(self.NAME)
+        self.assertEqual((self.cells(1)["G5"], self.cells(1)["H5"]), ("PASS", "全檢表補測"))
+
+    def test_a_title_above_the_last_cases_is_said(self):
+        """最後一條 case 在群組標題下面：新增的列下次會被讀成同一組，要說出來。"""
+        rows = cases_rows(CASES, sites=("丙站", "示範站"))
+        rows.insert(3, ["維護中", *[""] * 8])
+        self.ready({**whole_form(), "32": ("測試案例-甲", rows)}, case_rows=rows)
+        self.have({self.NAME: "pass"})
+        out = self.add(self.NAME)
+        self.assertEqual((self.cells(1)["A6"], out["rows"][0]["row"]), ("4", 6))
+        self.assertEqual(out["notes"][2:], ["「測試案例-甲」最後一條 case 在「維護中」這個標題下面，新增的列下次會被讀成同一組：不是的話，請測試人員在新增的列上面加一列標題"])
+
+
 class WholeWay(unittest.TestCase):
     """命令列、真的確認紀錄、真的結果。"""
 
@@ -1402,6 +1915,53 @@ class WholeWay(unittest.TestCase):
         r = run("fill.py", "status", "--session", s, env=env)
         found = last_json(r)
         self.assertEqual((r.returncode, found["problems"], found["notes"], found["records"]["filled"]), (0, [], [], 0), r.stderr)
+
+    def test_supplements_of_a_real_session(self):
+        """真的計畫、結果與複查：列出補測的項目，加一項進 test case 分頁，核對以後它就是已經加過的。"""
+        import sheet_layout
+
+        s, home = std_session(self, book=[{"name": "電子", "gid": "31"}, {"name": "測試案例-甲", "gid": "32"}])
+        mk_plan(s)
+        env, raw, name = {"CHECKLIST_HOME": home}, os.path.join(s, "lists", "raw"), "電子/測試內容/廠商名稱#1"
+        listed = lambda *items: run("fill.py", "supplements", "--session", s, "--provider", "甲", *(arg for item in items for arg in ("--item", item)), env=env)
+        rows = cases_rows(CASES)  # 項次到預期結果，G 欄是示範站，H 欄是備註
+        put_capture(self, raw, "cases-now", rows, gid="32")
+        os.makedirs(os.path.join(s, "fill"), exist_ok=True)
+        tabs = {"checklist-電子": {"name": "電子", "gid": "31"}, "cases-甲": {"name": "測試案例-甲", "gid": "32"}}
+        write_json(os.path.join(s, "fill", "layout.json"), {**sheet_layout.NEW_STATE, "at": "2026-12-29 10:00:00", "checked_at": "2026-12-29 10:05:00", "tabs": tabs})
+        r = listed(name)
+        self.assertEqual((r.returncode, last_json(r)["problems"]), (2, ["not_approved"]), r.stderr)  # 計畫還沒確認：不能加
+        approve(self, s, home)
+        fill_all(self, s)
+        r = listed()
+        found = last_json(r)
+        self.assertEqual((r.returncode, [each["label"] for each in found["items"]], [each["label"] for each in found["left_out"]], found["added"]),
+                         (0, ["廠商名稱", "遊戲入口圖", "遊戲動畫"], ["金額顯示"], []), r.stderr)
+        self.assertEqual(found["items"][0]["sites"], [{"site": "示範站", "state": "unaudited", "value": "", "text": "待複查"}])  # 測過了，還沒複查：列得出來
+        self.assertEqual(found["left_out"][0]["why"], "每一站都還沒測過：示範站 沒測：要在別的站測，另外開一次")
+        review_all(self, s)
+        found = last_json(listed())
+        self.assertEqual(found["items"][0], {"id": name, "label": "廠商名稱", "method": "比對前台顯示的甲名稱與後台的遊戲商名稱", "expect": "正常顯示",
+                                             "sites": [{"site": "示範站", "state": "pass", "value": "PASS", "text": "通過"}]})
+        self.assertEqual(os.listdir(os.path.join(s, "fill")), ["layout.json"])  # 列出不寫任何東西
+        r = listed(name)
+        made = last_json(r)
+        self.assertEqual((r.returncode, made["batches"], [(each["row"], each["no"]) for each in made["rows"]]), (0, [1], [(5, 4)]), r.stderr)
+        new = ["4", "廠商名稱", "", "", "比對前台顯示的甲名稱與後台的遊戲商名稱", "正常顯示", "PASS", "全檢表補測"]
+        batch = load(s, "fill", "batch-1.json")
+        self.assertEqual(([(cell["row"], cell["col"], cell["value"]) for cell in batch["cells"]], batch["recomputed"]), ([(5, col, text) for col, text in enumerate(new, 1) if text], []))
+        self.assertEqual([block["range"] for block in batch["runs"]], ["A5:B5", "E5:H5"])
+        put_capture(self, raw, "cases-after", [*rows, new], gid="32")
+        r = run("sheet_batch.py", "check", "--session", s, "--batch", "1", "--after", "cases-after", env=env)
+        self.assertEqual((r.returncode, last_json(r)["differences"]), (0, []), r.stdout + r.stderr)
+        found = last_json(listed())
+        self.assertEqual((found["added"], [each["label"] for each in found["items"]]), ([{"id": name, "label": "廠商名稱", "row": 5}], ["遊戲入口圖", "遊戲動畫"]))
+        r = listed(name)
+        self.assertEqual(r.returncode, 2)
+        self.assertRegex(last_json(r)["problems"][0], "^--item：「廠商名稱」已經加過：「測試案例-甲」第 5 列")
+        r = run("fill.py", "results", "--session", s, "--provider", "甲", env=env)  # 多了一列以後，原本的 case 照樣填得進去
+        cases = last_json(r)["tabs"][1]
+        self.assertEqual((r.returncode, cases["tab"], cases["to_write"], cases["conflicts"]), (0, "測試案例-甲", 2, []), r.stderr)
 
     def test_accept_needs_the_words_of_the_tester(self):
         s, home = std_session(self)
