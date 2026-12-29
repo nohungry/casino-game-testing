@@ -141,6 +141,20 @@ class Commands(unittest.TestCase):
         self.assertEqual(sorted({"approve", "ruling", "skip", "unskip", "void-line", "decide"} - shown), [])  # 主對話會用到的六種，每一種都有照抄的範例
 
 
+class Front(unittest.TestCase):
+    """遊戲分頁不在最前面時會被瀏覽器放慢：規範要寫自己切回來，下注的片段要先切才按。"""
+
+    def test_the_rule_is_in_the_testers_document(self):
+        rules = doc(SITE).split("## 守則")[1].split("\n## ")[0]
+        self.assertIn("遊戲分頁不在最前面時，自己切回來", rules)
+        self.assertIn("遊戲分頁不在視窗最前面時，AI 自己切回來", doc("CLAUDE.md"))
+
+    def test_the_bet_comes_to_the_front_before_anything_is_looked_at_or_pressed(self):
+        code = re.search(r"```js\n(.*?)```", doc(BET).split("## 按一次並截圖")[1], re.S)[1]
+        steps = [code.index(step) for step in ("沒有按'", "await page.bringToFront();", "await look(KEEP", "page.mouse.down()")]
+        self.assertEqual(steps, sorted(steps))
+
+
 class Words(unittest.TestCase):
     # 瀏覽器工具的名稱與參數、JSON 的字：不是清單測試的程式定的
     ELSEWHERE = {"filename", "jpeg", "css", "scale", "clip", "url", "find", "file_upload", "null", "true", "false"}

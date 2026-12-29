@@ -42,7 +42,7 @@
 
 ## 進入遊戲
 
-1. 點以前先讀大廳上站點錢包的金額。從大廳點那款遊戲。載入完成後看畫面，記下進入時的遊戲內餘額。
+1. 點以前先讀大廳上站點錢包的金額。從大廳點那款遊戲。載入完成後看畫面，記下進入時的遊戲內餘額。載入很久時，先把遊戲分頁切到最前面再看（`site.md`「守則」）。
    - 遊戲內餘額跟站點錢包的金額不同：記下兩邊各是多少、差多少，記成問題。不要自己判定是正常的。
    - 金額相同、只有小數位數不同（例如 1,000.000 與 1,000.00）不算不同。
 2. 確認頁面是這款遊戲：
@@ -149,7 +149,7 @@ async (page) => { await page.reload(); return page.url(); }
 
 ## 按一次並截圖
 
-下注都用這一段。把 `PAGE`、`POINTS`、`DIR`、`NAME` 改成這一注的，用 `browser_run_code_unsafe` 的 `code` 執行一次。它會：核對頁面是這款遊戲、先看一次畫面、移到座標按一次、在約 0.5 秒、3 秒、7 秒各看一次。只留兩張：按之前（`<檔名開頭>-0.jpg`）與最後一次（`<檔名開頭>-1.jpg`）；中間的是暫存檔 `look-1.jpg`、`look-2.jpg`，下一次會蓋掉。
+下注都用這一段。把 `PAGE`、`POINTS`、`DIR`、`NAME` 改成這一注的，用 `browser_run_code_unsafe` 的 `code` 執行一次。它會：核對頁面是這款遊戲、把遊戲分頁切到最前面、先看一次畫面、移到座標按一次、在約 0.5 秒、3 秒、7 秒各看一次。只留兩張：按之前（`<檔名開頭>-0.jpg`）與最後一次（`<檔名開頭>-1.jpg`）；中間的是暫存檔 `look-1.jpg`、`look-2.jpg`，下一次會蓋掉。
 
 ```js
 async (page) => {
@@ -172,6 +172,7 @@ async (page) => {
     await page.screenshot({ path: DIR + '/' + name + '.jpg', type: 'jpeg', quality: 60, scale: 'css' });
     out.files.push('evidence/' + name + '.jpg');
   };
+  await page.bringToFront();            // 不在最前面的分頁，瀏覽器會把遊戲放慢
   await look(KEEP ? NAME + '-0' : 'look-0');
   context.checklistPressed.add(NAME);
   try {
