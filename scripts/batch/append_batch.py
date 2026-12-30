@@ -46,7 +46,9 @@
      修正輸入後重新 append，不要重跑 make_batch。
      已知盲區：spin_time 與 betid 都是空的批次若被重複 append，偵測不到，會多出重試列並吃掉重試額度。
 適用範圍：電子、一款一輪、有餘額可驗；真人、捕魚、other 以遊戲內／平台紀錄為閘門，不適用（餘額與 delta 規則不同）：
-  run-meta 的 flow_kind 不是 spin，或批次內任一列的 flow_kind 不是 spin（含 spin 批次混入一列 live），一律整批拒收（退出 2、不建 run-meta、不動結果檔）。runner 有回傳而命令列沒給的 gid、game_type 原樣保留；命令列給了則以命令列為準。
+  run-meta 的 flow_kind 不是 spin，或批次內任一列的 flow_kind 不是 spin（含 spin 批次混入一列 live），一律整批拒收（退出 2、不建 run-meta、不動結果檔）。
+  抽測投注額（run-meta 的 stake_mode 是 sample）時一款遊戲下好幾注、一注記一列，也不適用，同樣整批拒收；有寫 stake_mode 就只收 lowest。
+  runner 有回傳而命令列沒給的 gid、game_type 原樣保留；命令列給了則以命令列為準。
   9. 寫檔用暫存檔＋rename（校正會改寫既有最後一列，半途失敗不得留下半份檔）。
 退出碼：0 成功；2 輸入或前置條件錯誤（沒寫任何東西）。
 """
@@ -201,6 +203,9 @@ def check_meta(report_dir, existing_rows, flow_kind_arg=None):
     if meta["flow_kind"] != "spin":
         raise BatchError(f"run-meta.json 的 flow_kind={meta['flow_kind']!r}：本工具只處理 spin（電子、一款一輪、有餘額可驗）；"
                          f"真人／捕魚／other 以注單紀錄為閘門，不適用本工具的 round=1／est_win／晚入帳校正規則；整批不寫入。")
+    if meta.get("stake_mode", "lowest") != "lowest":
+        raise BatchError(f"run-meta.json 的 stake_mode={meta['stake_mode']!r}，本工具只收 lowest（一款遊戲下一注、記一列）；"
+                         "抽測投注額時由 game-batch-runner 逐注下、一注記一列；整批不寫入。")
     if flow_kind_arg is not None and flow_kind_arg != meta["flow_kind"]:
         raise BatchError(f"--flow-kind={flow_kind_arg} 與 run-meta.json 的 flow_kind={meta['flow_kind']!r} 不同；不覆蓋、不寫入。")
     return False

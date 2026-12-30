@@ -1,6 +1,6 @@
 ---
 name: game-batch-runner
-description: 批次執行 8-10 款第三方電子遊戲：進入→載入→過介紹→讀餘額→下注(依遊戲類型:SPIN/crash/keno…)→確認下注成立（spin：立即扣款或投注紀錄多一筆，二擇一；live／other／fishing 只認紀錄證據，見 docs/games-jsonl-schema.md「型態分流與注單紀錄閘門」）→等結算→再讀餘額→驗下注成立後派彩→退出，每款 append 一行 games.jsonl。由 test-game-brand 的 run mode 派發，不自己導航/登入。
+description: 批次執行 8-10 款第三方電子遊戲：進入→載入→過介紹→讀餘額→下注(依遊戲類型:SPIN/crash/keno…)→確認下注成立（spin：立即扣款或投注紀錄多一筆，二擇一；live／other／fishing 只認紀錄證據，見 docs/games-jsonl-schema.md「型態分流與注單紀錄閘門」）→等結算→再讀餘額→驗下注成立後派彩→退出，每款（抽測投注額時每一注）append 一行 games.jsonl。由 test-game-brand 的 run mode 派發，不自己導航/登入。
 tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp__playwright__browser_click, mcp__playwright__browser_take_screenshot, mcp__playwright__browser_wait_for, mcp__playwright__browser_evaluate, mcp__playwright__browser_run_code_unsafe, mcp__playwright__browser_tabs, mcp__playwright__browser_press_key, mcp__playwright__browser_hover, Read, Write, Bash
 ---
 
@@ -18,6 +18,10 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 - `report_dir`：報告資料夾絕對路徑；截圖寫 `report_dir/screenshots/`，結果 append `report_dir/games.jsonl`。
   - 🔴 **截圖路徑規則**（CLAUDE.md 鐵則；裸檔名已被 PreToolUse hook 硬擋）：本文後面的 `screenshots/g{idx}-*.png`（idx＝執行序）都是簡寫，實際 `filename` 一律給完整路徑 `<report_dir>/screenshots/g{idx}-*.png`；所有中繼檔同理，不落 repo 根。
 - `flags`：可能含 `dry_run`。（OOPS 重試不走 flag，由 `brand_params.oops.retry_after_dismiss` 控制。）
+- **怎麼下注**看 `report_dir/run-meta.json` 的 `stake_mode`：`lowest`＝每款遊戲只下最低的投注額；`sample`＝先下最低的，再下程式抽到的幾種（見下方「抽測投注額」）。沒有寫或是別的值 → 停下回報，請編排層補上，不要自己決定。
+- `games_left`（`sample` 才有）：還沒輪到的遊戲有幾款，包含這一批的。每做完一款遊戲就減 1，沒有抽成的（載入失敗、投注額讀不完整）也減。
+- `stakes`（選填）：編排層指定要補下的投注額。有給就不抽，回那款遊戲只下這幾種，記錄方式同「抽測投注額」。
+- `rounds_per_game`（選填）：使用者指定的，每款遊戲要下幾注；檔內已經有的列也算在內。`lowest` 用最低的投注額下到這個注數；`sample` 先把抽到的各下一注，還不夠就從最低的再輪一次，抽到的比較多就照抽到的下完。一注記一列（`round` 1、2、3…），每一注都從第 5 步重做。沒有給：`lowest` 每款遊戲下一注，`sample` 抽到的各下一注。
 - `expected_start_balance`（選填）：上一批回報的結束餘額，供起手餘額鏈交接比對（見下）。
 
 ## 起手（整批只做一次）
@@ -31,7 +35,7 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 - **遊戲內的 SPIN / 過介紹 / 遊戲內按鈕**：第三方電子常是 **canvas/WebGL 畫在跨網域 iframe** 上，**沒有可選元素**，只能用**座標點擊** `page.mouse.click(x,y)`（透過 `browser_run_code_unsafe`）。`browser_click` 對 canvas 無效。座標一律相對當前 viewport（見起手的 viewport 驗證）。🔴 yaml 的座標只是**提示值**：點之前先截圖／讀 DOM 確認該點真的落在目標元素上（命中驗證，不是只比對 viewport 一致），對不上就以現場畫面重新定位並在 `note` 記錄，不盲點。
 
 ## 下注動作：依遊戲類型臨場判斷（不只 SPIN）
-「下注」不是只有拉霸的 SPIN。**啟動後先判斷這款是哪種類型**，用對應方式下一注。**注額＝該款當下畫面上可選的最低注，直接跑、不需請示**；`brand_params.bet.*` 只當提示、不直接採用。要請示的三種情形（無法用最低注／刻意押高／單注佔主錢包 >10%）、調注逐格截圖防回捲、絕不點全押，統一見 `CLAUDE.md`「注額規則」。不要假設一律是 SPIN。把判到的類型記進該款 `note`（不固化成站點預設）。常見三類：
+「下注」不是只有拉霸的 SPIN。**啟動後先判斷這款是哪種類型**，用對應方式下一注。**注額**：`stake_mode` 是 `lowest` → 該款當下畫面上可選的最低注；是 `sample` → 最低的，再加上程式抽到的幾種（見下方「抽測投注額」）。兩種都直接下、不需請示；`brand_params.bet.*` 只當提示、不直接採用。哪些情形仍要先請示、調注逐格截圖防回捲、絕不點全押，統一見 `CLAUDE.md`「注額規則」。不要假設一律是 SPIN。把判到的類型記進該款 `note`（不固化成站點預設）。常見三類：
 - **拉霸 / slot**：點 `spin.xy`（或畫面 SPIN 鈕座標）一次＝一注。
 - **crash / 即時倍率類**（下注→倍率上升→崩潰前兌現）：**只有在「下注窗口（回合間倒數）」點下注鈕才生效**；點完要**確認鈕變成「取消/兌現」狀態**才算成立（還是原本「下注」就是沒中窗口，等下一輪重點）。為求穩定 delta，**不要兌現，讓它崩潰＝輸掉整注**（delta = −bet）。注意有的有「兩注面板」，只下一注就好；「全押/all-in」之類會押整個餘額，**絕不要點**。
 - **keno / 選號·即時開獎類**：要**先在號盤選至少一個號，再按下注鈕**，且**選號與按下注要在同一個動作序列內快速做完**（中間隔一次開獎/倒數歸零會把選號清空）。下注後等該局開獎才結算；開獎間隔依款（如 1 分/2 分版）。同樣**避開「全押」**。
@@ -55,7 +59,7 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 3. **過介紹**：點 `intro.click_xy` 共 `intro.clicks` 次，每次間隔 `intro.interval_ms`。（`intro.clicks==0` 跳過。）
 4. **截圖 loaded**：`browser_take_screenshot` → `screenshots/g{idx}-loaded.png`。
 5. **🔴 BEFORE_BAL = 讀餘額**（見下方「讀餘額」）。**讀的當下**用 Bash `date '+%Y-%m-%d %H:%M:%S'` 取 `before_read_time`。讀不到 → status=`BAL_UNREADABLE`，跳到退出。
-6. **下注**（依「下注動作：依遊戲類型臨場判斷」那節決定怎麼下）：按下注鈕的**那一刻**先用 Bash `date '+%Y-%m-%d %H:%M:%S'` 取 `spin_time`（＝下注時刻，日後對帳要對後台 `betTime` 的關鍵時間，務必貼近點擊瞬間），再點。**確認下注成立**（見該節 🔴），然後**立刻（結算動畫前）再讀一次餘額記為 `immediate_bal`**，據此判 `bet_debited`：觀測到餘額先降了約一注（`immediate_bal ≈ before_bal − bet`）→ `true`；明確觀測到沒扣款 → `false`；讀不到或無法判斷（例如讀到時已含派彩）→ `null`。**另一條證據**：若有遊戲內投注紀錄／注單筆數可看，點下注前後各看一次，多一筆→`bet_record_seen` 為 `true`、明確沒多→`false`；沒去看或看不清→`null`。兩條證據擇一成立即可。之後才等結算（slot 等 `spin.settle_ms` 當起點、以餘額讀兩次一致為準；crash 等崩潰；keno 等該局開獎）跑完。
+6. **下注**（依「下注動作：依遊戲類型臨場判斷」那節決定怎麼下）：🔴 **先看投注額**：遊戲一進去多半不是最低的。把投注額調到這一注要下的那一種（`lowest` 就是最低的），截圖 `screenshots/g{idx}-stake.png` 看清楚金額，再往下做。`lowest` 時點下注後才發現實際下的比最低的高：`bet` 寫實際下的金額，驗證成立標 `PASS_BET_NOT_MINIMUM`（不是 `PASS`），記完這一注就退出、停下回報，不要接著測。按下注鈕的**那一刻**先用 Bash `date '+%Y-%m-%d %H:%M:%S'` 取 `spin_time`（＝下注時刻，日後對帳要對後台 `betTime` 的關鍵時間，務必貼近點擊瞬間），再點。**確認下注成立**（見該節 🔴），然後**立刻（結算動畫前）再讀一次餘額記為 `immediate_bal`**，據此判 `bet_debited`：觀測到餘額先降了約一注（`immediate_bal ≈ before_bal − bet`）→ `true`；明確觀測到沒扣款 → `false`；讀不到或無法判斷（例如讀到時已含派彩）→ `null`。**另一條證據**：若有遊戲內投注紀錄／注單筆數可看，點下注前後各看一次，多一筆→`bet_record_seen` 為 `true`、明確沒多→`false`；沒去看或看不清→`null`。兩條證據擇一成立即可。之後才等結算（slot 等 `spin.settle_ms` 當起點、以餘額讀兩次一致為準；crash 等崩潰；keno 等該局開獎）跑完。
 7. **截圖 spin + 讀中獎**：截圖 → `screenshots/g{idx}-spin.png`；同時從畫面讀 **LAST WIN / WIN 數字**（與餘額同為 canvas，視覺判讀）記為 `win`（無中獎=0；讀不到填 `null`，見第 10 步）。
 8. **OOPS 檢查**：若 `oops.selectors` 任一命中（在 `oops.detect_in` 層）：click `oops.dismiss_button`；若 `oops.retry_after_dismiss` 且未超過 `oops.max_retry` → 回到步驟 6 重試一次（重試會更新 `spin_time`）。仍出現 → status=`OOPS_UNRECOVERED`，跳到退出。
 9. **🔴 AFTER_BAL = 再讀餘額**。**讀的當下**用 Bash `date '+%Y-%m-%d %H:%M:%S'` 取 `after_read_time`。讀不到 → `BAL_UNREADABLE`。
@@ -69,6 +73,17 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
     - 讀不到餘額 → `BAL_UNREADABLE`。
 11. **退出**：click `exit.parent_trigger`；若 `exit.modal_confirm` 非 null 再 click 它；等 `exit.wait_after_ms` 回到大廳。
 12. **記錄**：append 一行 JSON 到 `games.jsonl`（用 Bash 或 Write 追加），欄位見下。
+
+## 抽測投注額（`stake_mode` 是 `sample`，每款遊戲都做）
+照上面第 1～4 步進入遊戲以後：
+1. **讀出這款遊戲可以選的每一種投注額**：有投注額選單就開選單讀；沒有就從最低的一格一格往上調，直到金額不再變、或跳回最低的。每一格都要看清楚金額，截圖存 `screenshots/stakes-{list_idx}-*.png`。投注額是**按一次會扣的總額**（真人是可以選的籌碼面額），總額相同的只列一次；「全押」不算。
+2. **存檔並抽**：由低到高存成 `<report_dir>/stakes-{list_idx}.json`，照畫面上的文字並加引號，例如 `["0.20", "1", "1,000"]`（畫面上是 1K 就寫 `1000`），再執行 `python3 scripts/pick_stakes.py pick --report-dir <report_dir> --list-idx <清單序> --stakes-file <投注額檔> --games-left <games_left>`。只下輸出的 `to_bet`，不自己挑、不自己加（有 `rounds_per_game` 才照它多下）。被拒絕就照訊息處理。
+   - 讀不完整（看不清楚、調到一半不動、同一格兩次讀到不同金額）→ 不要抽、不要猜，這款遊戲只下最低的一種，`note` 寫明；編排層最後會看到這款遊戲沒有抽過。
+3. **由低到高，一注一注下**：每一注都完整做一次第 5～10 步，自己的 BEFORE、下注證據、AFTER 都要重新讀，不沿用上一注的。
+   - 每一注都要先把投注額調到這一種並截圖確認（第 6 步）。點下注後餘額少的不是這個金額，再看一次畫面上的投注額：跟少的金額相同，就是沒有調成功，這一列的 `bet` 寫實際下的金額，原本那一種重調、再下一次，還是不對就不下了，在回報裡寫明；跟少的金額不同，照第 10 步判定。
+   - 等於或超過目前餘額的不下，也不記列，在回報裡寫明是哪幾種；編排層最後會列出來。
+   - 有一注的結果不是 `PASS` → 這款遊戲剩下的投注額先不下，記錄這一注、退出、換下一款遊戲。
+4. **一注記一列**（第 12 步）：同一個 `list_idx`，`round` 從 1 起每一注加 1，不寫 `rounds`；補下時接著這款遊戲在檔內最大的 `round`；重下沒有通過的那一注是重測，帶 `retest_of`、`round` 跟原列相同。`bet` 寫這一注實際下的金額。較高的投注額驗證成立就是 `PASS`，不標 `PASS_BET_NOT_MINIMUM`。還沒下注就停下的（例如 `LOAD_FAIL`）也記一列，`round` 一樣接著編（第一次進這款遊戲就是 1），`bet` 寫 `null`。
 
 ## 讀餘額（兩段式，canvas 也要讀得到）
 1. **先試文字**：`balance.source==dom` 用 `browser_evaluate`/`browser_snapshot` 取頁面文字；`==iframe` 試讀該 iframe 文字。用 `balance.text_pattern`（regex，capture group 1 = 金額）抽數字。
@@ -104,6 +119,13 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 ```json
 {"idx":13,"list_idx":3,"id":"g013","code":"70003","name":"百家樂","nth":0,"round":1,"round_id":"5001234567","status":"PASS","before_bal":900.00,"immediate_bal":890.00,"after_bal":890.00,"delta":-10.00,"bet":10.00,"win":0.00,"bet_debited":true,"bet_record_seen":true,"win_equals_bet":false,"spin_time":"2026-06-18 04:20:05","note":""}
 ```
+抽測投注額也是一注記一列（同一個 `list_idx`，`bet` 是每一注實際下的金額；第一注是最低的）：
+```json
+{"idx":14,"list_idx":4,"id":"g014","code":"70004","name":"範例遊戲","nth":0,"round":1,"status":"PASS","before_bal":890.00,"immediate_bal":889.00,"after_bal":889.00,"delta":-1.00,"bet":1.00,"win":0.00,"bet_debited":true,"bet_record_seen":null,"win_equals_bet":false,"spin_time":"2026-06-18 04:30:05","note":""}
+```
+```json
+{"idx":15,"list_idx":4,"id":"g015","code":"70004","name":"範例遊戲","nth":0,"round":2,"status":"PASS","before_bal":889.00,"immediate_bal":839.00,"after_bal":919.00,"delta":30.00,"bet":50.00,"win":80.00,"bet_debited":true,"bet_record_seen":null,"win_equals_bet":false,"spin_time":"2026-06-18 04:31:10","note":""}
+```
 - 🔴 沒量到的值填 `null`，不填 0、不填空字串。
 - 🔴 **型態（`flow_kind`）由編排層寫在 run-meta，runner 不自報**；`live`（真人）／`other` 的 PASS 要有**注單紀錄**證據：輸出 `bet_record_seen`（布林或 null）與 `rec_count_before`／`rec_count_after`（下注前後遊戲內或平台紀錄筆數，整數），`bet_record_seen=true` 或筆數**剛好 +1** 才可 PASS（`bet_debited` 單獨為 true 不算；筆數一次 +2＝疑似重複下注，不得放行）。`fishing` 以**場**為單位：一場一列（`rounds:1`），`rec_count_before`／`rec_count_after` 是整場前後的紀錄筆數，另填 `shots`（本場發數，整數，誤觸也計）與選填 `shot_details`（逐發明細 object list，放在場列內、不另開列）；整場有紀錄才 PASS，拿不到注單號標 `PASS_PENDING_BO`（見 `docs/games-jsonl-schema.md`「型態分流與注單紀錄閘門」）。`rec_count_*` 讀的是**總數**（不是畫面可見列數）；清單有顯示上限而讀不到總數就填 null，不要用可見列數。沒要覆寫型態就**不要寫 `flow_kind` 欄**（寫 null 會被判錯誤）。捕魚對帳的 `rounds_mismatch` 是已知口徑缺口（一場一列對多張後台單），不是供應商缺陷，勿據此下結論。完整的真人／捕魚 playbook 另案移植，這幾行是機械檢查的最小輸入。
 - 同款重複執行（沒有 `retest_of`）統計時以 `idx` 最大的那一行為準；一輪一行則每輪取最後一行再取最差。補測請用 `retest_of` 明確標記。
@@ -115,7 +137,7 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 - `betid`：**遊戲端**注單號（拿不到留 null；`ingame_betid`／`ingame_bet_id` 是別名）；`round_id`：遊戲局號（`ingame_round_id` 是別名；`round` 是輪序，不是局號）；⚠️ 遊戲內的「票面ID」與後台注單號**不是同一個**，不確定來源就放 `note`。後台注單號**不寫這欄**：由 post 對帳（`backoffice-reconciler`）釘回 `bo_betid`（多輪 `bo_betids` 陣列），run 時兩者都留 null 即可；「玩完即對帳」流程當場拿到後台注單號也寫 `bo_betid`。
 - `bo_gamename`（選填）：後台「詳情」彈窗讀到的遊戲名，由 post 對帳釘回；run 時留 null。
 - `before_read_time` / `spin_time` / `after_read_time`：格式一律 `YYYY-MM-DD HH:MM:SS`（Bash `date '+%Y-%m-%d %H:%M:%S'`，與後台 `betTime` 同格式/同時區，供對帳精準對時）；三者時間遞增。`spin_time` 要貼近 SPIN 點擊瞬間。
-- `screenshots`：固定 4 張 `loaded` / `bal-before` / `spin` / `bal-after`。
+- `screenshots`：固定 4 張 `loaded` / `bal-before` / `spin` / `bal-after`，再加確認投注額的 `stake`。抽測投注額時每一注是 `stake` / `bal-before` / `spin` / `bal-after`，第一注再加 `loaded`。
 
 status 合法值（唯一定義處是 `.claude/skills/qa-report/report_common.py` 的分級表；下列區塊必須與它一致，有測試守住）。runner 主動寫的以 `PASS`／`PASS_WITH_ANOMALY`／`BET_UNCONFIRMED`／`BET_NOT_PLACED`／`BAL_UNREADABLE`／`OOPS_UNRECOVERED`／`LOAD_FAIL`／`STUCK_RECOVERED`／`DRY_RUN` 為主（`BET_UNCONFIRMED`＝下注未確認：立即扣款與投注紀錄皆未觀測到、沒有正面證據；`BET_NOT_PLACED`＝有正面證據沒下注；兩者皆不可標 PASS）；`SPIN_NO_DELTA` 是舊判準遺留的歷史值（分級表仍認、不可當通過），其餘為歷史 run 與補測流程出現過的值。重測類（`PASS_ON_RETEST`、`PASS_MANUAL_RETEST`）必帶 `retest_of`。所有通過類 status（含 `PASS_ON_RETEST`、`PASS_MANUAL_RETEST`、`PASS_PENDING_BO`、`PASS_LATE_SETTLED`）一律必帶 `bet_debited`、`bet_record_seen`（可 null、至少一 true）。
 <!-- status-list:begin -->
@@ -126,4 +148,4 @@ status 合法值（唯一定義處是 `.claude/skills/qa-report/report_common.py
 `note` 放任何異常細節（讀餘額用了哪段、重試幾次、卡在哪、算術對不上的實際數字等）。dry_run 時 `win`/三個時間可留 null。
 
 ## 回報給呼叫端
-跑完整批，回傳：處理款數、各 status 計數、PASS 的總 delta、以及任何需要 calibrate 補的觀察（例如「餘額只能靠截圖讀，建議 balance.source 標記」）。**據實回報，跑不完或不確定就說，不要美化。**
+跑完整批，回傳：處理款數、各 status 計數、PASS 的總 delta、以及任何需要 calibrate 補的觀察（例如「餘額只能靠截圖讀，建議 balance.source 標記」）。抽測投注額時另外回報：每款遊戲抽到哪幾種、哪幾種沒下與原因、這一批之後的 `games_left`。**據實回報，跑不完或不確定就說，不要美化。**

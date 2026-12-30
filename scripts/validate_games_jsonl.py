@@ -11,6 +11,7 @@ run-meta 壞掉＝致命（rc 2），不降級、不提供強制選項；沒有�
 rc：0 無錯、1 有錯、2 致命（讀不到 games.jsonl／run-meta 缺或壞或版本不是 2／目錄不存在）。
 
 提醒類檢查（arith_settle／immediate_debit）只產生 warning：不改 rc、不擋全綠，報告以黃色提醒框列出 idx。
+投注額測到哪裡（輸出的 stakes，內容見 stake_result）不改 rc：還有沒下的、只下最低的時候下過較高的、或看不出是哪一種，不算全綠。
 防假通過：每條檢查都輸出 evaluated／skipped／violations 三個數；evaluated==0 標「未評估」而不是通過；
 壞行／疑似截斷／無任何有效列都是明確錯誤；範例清單被截斷時標 examples_truncated 並給總數。
 """
@@ -23,9 +24,11 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".claude", "skills", "qa-report"))
 from report_common import (CLEAN_PASS, CONDITIONAL_PASS, FAIL, RETEST_STATUSES, UNKNOWN,  # noqa: E402
-                           classify_status, esc, game_groups_ex, is_int, is_retest_status, retest_links, win_is_estimated)
+                           classify_status, esc, game_groups, game_groups_ex, is_int, is_retest_status, money, retest_links,
+                           win_is_estimated)
 
 SCHEMA_VERSION = 2
+SAMPLING_SINCE = "2026-12-29"  # 這天開始才有抽測投注額；更早測的 run-meta.json 不會有 stake_mode
 MAX_EXAMPLES = 10           # 每條檢查最多保留幾筆範例（總數另計，截斷會標示）
 
 # 量測欄（只有這些欄做 0／空字串／型別檢查；選擇理由見 docs/games-jsonl-schema.md「null 規則」）
@@ -270,7 +273,8 @@ def run_checks(items, bad, truncated_tail, nonblank, meta=None):
         elif has_rs and passing and g["rounds"] < 1:
             c.viol(lines[i], idx_of(i), f"通過類列的 rounds 必須 >=1（實際 {g['rounds']}）；0 輪不可能是通過")
 
-    # shape_mix：同款（report_common.game_groups）混用 rounds 列與 round 列；同款同輪重複且後者沒有 retest_of
+    # shape_mix：同款（report_common.game_groups）混用 rounds 列與 round 列；同款同輪重複且後者沒有 retest_of。
+    # 大廳把同一款遊戲列兩次時，清單序不同的各自從第 1 輪起算；沒有清單序就當成重複
     c = C["shape_mix"]
     groups, ambiguous = game_groups_ex(rows)
     for pos in ambiguous:
@@ -286,11 +290,12 @@ def run_checks(items, bad, truncated_tail, nonblank, meta=None):
             c.viol(lines[ps[0]], idx_of(ps[0]), f"同款 {label!r} 同時有 rounds 列與 round 列（列形混用）")
         seen = {}
         for p in ps:
-            r = rows[p].get("round")
+            r, place = rows[p].get("round"), rows[p].get("list_idx")
             if is_int(r):
-                if r in seen and rows[p].get("retest_of") is None:
+                place, places = place if is_int(place) else None, seen.setdefault(r, set())
+                if (place in places or places and None in {place, *places}) and rows[p].get("retest_of") is None:
                     c.viol(lines[p], idx_of(p), f"同款 {label!r} 的 round={r} 重複出現（重測須用 retest_of 明確標記）")
-                seen.setdefault(r, p)
+                places.add(place)
 
     # idx_order（依檔案順序）
     c = C["idx_order"]
@@ -636,13 +641,45 @@ def load_required_meta(report_dir):
     return meta, warns
 
 
+def not_only_lowest(rows, meta):
+    """只下最低的時候，下過不只一種投注額、或標了不是最低的遊戲，一款一句。
+    捕魚一列是整場合計，其他型態（體育、彩票）每種玩法的最低注不同，都不比。"""
+    found = []
+    for group in game_groups(rows):
+        bets = [g for g in (rows[p] for p in group) if g.get("flow_kind", meta.get("flow_kind")) in ("spin", "live")
+                and (is_int(g.get("round")) or g.get("rounds") == 1) and _isnum(g.get("bet")) and g["bet"] > 0 and g.get("status") != "BET_NOT_PLACED"]
+        stakes = sorted({round(g["bet"], 4) for g in bets})
+        if len(stakes) > 1 or any(g.get("status") == "PASS_BET_NOT_MINIMUM" for g in bets):
+            found.append(f"清單第 {bets[0].get('list_idx')} 款遊戲「{bets[0].get('name')}」 {'、'.join(map(money, stakes))}")
+    return found
+
+
+def stake_result(report_dir, meta, rows=()):
+    """投注額測到哪裡：{"ok", "lines"}，ok 是 False 就不算全綠。
+    沒寫 stake_mode、也沒寫站點或是還沒有抽測的時候測的（那時都只下最低的），就是 None（不顯示）。"""
+    mode = meta.get("stake_mode")
+    if mode == "sample":
+        import pick_stakes  # 要 Python 3.12 以上，所以只在抽測的 run 載入
+        return pick_stakes.report(report_dir)
+    if mode == "lowest":
+        if higher := not_only_lowest(rows, meta):
+            return {"ok": False, "lines": ["應該只下最低的投注額，但有遊戲下過較高的",
+                                           "下過的投注額（寫錯的，改正那一列的 bet 再重新產生報告）：" + "；".join(higher)]}
+        return {"ok": True, "lines": ["每款遊戲只下最低的投注額，較高的沒有測"]}
+    last = max((str(g.get("spin_time") or "") for g in rows), default="")
+    if mode is None and (not meta.get("lobby_url") or "" < last < SAMPLING_SINCE):
+        return None
+    return {"ok": False, "lines": ["看不出投注額是抽測還是只下最低的：run-meta.json 的 stake_mode 沒有寫或寫錯。"
+                                   "照實際的做法寫成 sample（抽測）或 lowest（只下最低），再重新產生報告"]}
+
+
 def validate(report_dir):
     """主入口。回傳 dict（見模組 docstring）；致命錯誤不拋，回 rc=2 的結果。
     結果的 "profile" 欄僅為報告 JSON 相容而保留：只會是 "new"（有合格 run-meta，進入檢查）或 None（致命）；已沒有 legacy。"""
     report_dir = report_dir.rstrip("/") or "/"
     res = {"report_dir": report_dir, "profile": None, "profile_source": None,
            "rc": 0, "fatal": None, "rows": 0, "bad_lines": 0, "error_count": 0,
-           "warning_count": 0, "checks": {}, "profile_warnings": []}
+           "warning_count": 0, "checks": {}, "profile_warnings": [], "stakes": None}
     try:
         if not os.path.isdir(report_dir):
             raise Fatal(f"report_dir 不存在：{report_dir}")
@@ -663,6 +700,7 @@ def validate(report_dir):
         res["warning_count"] += j["warnings"]
     if res["error_count"]:
         res["rc"] = 1
+    res["stakes"] = stake_result(report_dir, meta, [g for _, g in items])
     return res
 
 
@@ -673,12 +711,12 @@ def safe_validate(report_dir):
     except Exception as e:  # noqa: BLE001
         return {"report_dir": report_dir, "profile": None, "rc": 2, "fatal": f"驗證器例外：{type(e).__name__}: {e}",
                 "rows": 0, "bad_lines": 0, "error_count": 0, "warning_count": 0,
-                "checks": {}, "profile_warnings": [], "profile_source": None}
+                "checks": {}, "profile_warnings": [], "profile_source": None, "stakes": None}
 
 
 def blocks_green(v):
-    """有錯、或致命 → 不得算全綠。"""
-    return v["rc"] in (1, 2)
+    """有錯、致命、或投注額還沒下完 → 不得算全綠。"""
+    return v["rc"] in (1, 2) or bool(v["stakes"] and not v["stakes"]["ok"])
 
 
 def _flat_problems(v):
@@ -700,6 +738,7 @@ def render_text(v):
         L.append(f"[注意] {w}")
     L.append(f"列數 {v['rows']}　壞行 {v['bad_lines']}　"
              + f"錯誤 {v['error_count']}　警告 {v['warning_count']}")
+    L += stake_lines(v)
     for cid, j in v["checks"].items():
         tag = {"ok": "OK", "violation": "錯誤", "warning": "警告", "not_evaluated": "未評估（0 筆可驗，不算通過）",
                "not_applicable": "不適用（本 run 無真人／捕魚／other 列；不等於未評估）"}[j["status"]]
@@ -762,9 +801,29 @@ def yellow_md(v):
     return L
 
 
+def stake_lines(v):
+    """投注額測到哪裡，一類一句；擋全綠時第一句會寫明。沒有這項資料就是空的。"""
+    if not v["stakes"]:
+        return []
+    first, *rest = v["stakes"]["lines"]
+    return [first + ("" if v["stakes"]["ok"] else "（不算全綠）"), *rest]
+
+
+def stakes_html(v):
+    """擋全綠＝紅；只是有沒下的要讓人知道（餘額不夠等）＝黃；其餘灰。"""
+    lines = stake_lines(v)
+    style = _RED if lines and not v["stakes"]["ok"] else _YELLOW if len(lines) > 1 else _GREY
+    return f'<div style="{style}">{"<br>".join(map(esc, lines))}</div>' if lines else ""
+
+
+def stakes_md(v):
+    lines = stake_lines(v)
+    return [f"- [{'提醒' if v['stakes']['ok'] else '警示'}] {lines[0]}", *(f"  - {line}" for line in lines[1:])] if lines else []
+
+
 def banner_html(v, max_items=8):
-    """報告頂端區塊。有錯／致命＝紅；全過且無警告＝空字串。另附黃色提醒框（算術／即時扣款；永不擋全綠）。"""
-    return _banner_core(v, max_items) + yellow_html(v)
+    """報告頂端區塊。有錯／致命＝紅；全過且無警告＝空字串。另附投注額測到哪裡，與黃色提醒框（算術／即時扣款；永不擋全綠）。"""
+    return _banner_core(v, max_items) + stakes_html(v) + yellow_html(v)
 
 
 def _banner_core(v, max_items):
@@ -830,7 +889,7 @@ def not_evaluated(v):
 
 def banner_md(v, max_items=8):
     """banner_html 的 markdown 版（run-summary.md 用）。"""
-    return _banner_md_core(v, max_items) + yellow_md(v)
+    return _banner_md_core(v, max_items) + stakes_md(v) + yellow_md(v)
 
 
 def _banner_md_core(v, max_items):

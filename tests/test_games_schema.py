@@ -207,6 +207,18 @@ class ValidatorChecks(Base):
         res = self.v([pr(1, 1), pr(2, 2, status="SPIN_NO_DELTA", delta=0.0), pr(3, 2, status="PASS_ON_RETEST", retest_of=2)])
         self.assertClean(res)                                                        # 必綠：明確 retest_of
 
+    def test_same_game_listed_twice(self):
+        """大廳把同一款遊戲列了兩次（code 相同、清單序不同）：各自從第 1 輪起算，不是重複。"""
+        def pr(idx, place, rnd):
+            r = nrow(idx, list_idx=place, code="K5", round=rnd)
+            del r["rounds"]
+            return r
+        self.assertClean(self.v([pr(1, 5, 1), pr(2, 5, 2), pr(3, 9, 1), pr(4, 9, 2)]))
+        self.assertRed(self.v([pr(1, 5, 1), pr(2, 9, 1), pr(3, 9, 1)]), "shape_mix")     # 同一個清單序才是重複
+        self.assertRed(self.v([pr(1, 5, 1), pr(2, None, 1)]), "shape_mix")               # 不知道是哪一個，當成重複
+        self.assertRed(self.v([pr(1, None, 1), pr(2, 5, 1)]), "shape_mix")
+        self.assertRed(self.v([pr(1, [5], 1), pr(2, "5", 1)]), "shape_mix")              # 清單序不是整數，等於不知道
+
     def test_idx_order(self):
         self.assertRed(self.v([nrow(1), nrow(2), nrow(2, code="x", list_idx=9)]), "idx_order")   # 重複
         self.assertRed(self.v([nrow(1), nrow(3), nrow(2, spin_time="2026-01-01 05:00:00")]), "idx_order")  # 倒退

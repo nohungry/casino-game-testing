@@ -24,7 +24,7 @@ README 刻意不存站點/帳號（站點無預設），所以這些要**另外�
 ## 1. 裝 Claude Code 與前置
 - [ ] 已安裝 **Claude Code**（怎麼裝的：`__________`，版本：`__________`）
 - [ ] 已安裝 **Node.js**：`node -v` → `______`，`npx -v` → `______`
-- [ ] `git clone` 專案 → `cp .mcp.json.example .mcp.json`
+- [ ] `git clone` 專案 → `python3 scripts/check_setup.py --fix`（列出還缺什麼、怎麼補；`.mcp.json` 從範本建立）
 
 📝 結果（Node 是用什麼裝的？brew / nvm / 官網安裝包？有沒有 PATH 問題？）：
 ```
@@ -34,7 +34,7 @@ README 刻意不存站點/帳號（站點無預設），所以這些要**另外�
 ---
 
 ## 2. 裝 Chromium
-- [ ] 跑 `npx playwright install chromium`
+- [ ] 跑 `npx -y @playwright/mcp@latest install-browser chromium`
 - [ ] **觀察點**：這步在 Mac 是**必要**的嗎？還是不裝、直接啟動 Claude Code 時 @playwright/mcp 也會自己下載？
 
 📝 結果（有沒有下載？下載到哪？花多久？或其實不需要這步？）：
@@ -48,7 +48,7 @@ README 刻意不存站點/帳號（站點無預設），所以這些要**另外�
 
 ## 3. 啟動 Claude Code → MCP / 權限
 - [ ] 在專案資料夾啟動 Claude Code
-- [ ] **觀察點 A**：playwright / chrome-devtools 這兩個 MCP server **有自動啟用**嗎？還是要手動同意？（`.claude/settings.local.json` 是個人檔、不在 repo，所以新人可能沒有任何預設權限）
+- [ ] **觀察點 A**：`.mcp.json` 裡的 MCP server（playwright、chrome-devtools 等）**有自動啟用**嗎？還是要手動同意？（`.claude/settings.local.json` 是個人檔、不在 repo，所以新人可能沒有任何預設權限）
 - [ ] **觀察點 B**：用瀏覽器工具時，是否**每個工具都跳權限確認**？大概要點幾次同意才順？
 
 📝 結果（MCP 啟用流程實際長怎樣？權限要批准哪些？這段 README 沒寫，你的實況會補進去）：
@@ -85,18 +85,18 @@ README 刻意不存站點/帳號（站點無預設），所以這些要**另外�
 
 ---
 
-## 6. 跑一輪 calibrate → run
-- [ ] `/test-game-brand calibrate <brand>`（停在一款 sample 遊戲）
+## 6. 跑一輪（第一次會先自動校準）
+- [ ] `/test-game-brand run <brand> --range 1-3`（停在遊戲列表頁）→ 還沒有校準檔，AI 會先自己校準
 - [ ] 校出的 **SPIN 座標點下去準不準**？有沒有因 Retina 點歪？
 - [ ] 餘額**視覺判讀**正常嗎？繁中有沒有變方塊 □？
-- [ ] `/test-game-brand run <brand> --range 1-3`（停在遊戲列表頁）→ 3 款能不能跑、餘額 delta 驗得出來？
+- [ ] 校準完有沒有接著跑？3 款遊戲能不能跑、餘額 delta 驗得出來？
 
 📝 結果（座標準度、餘額讀取、跑批是否順）：
 ```
 
 ```
 
-> ⚠️ 提醒：座標是**綁這台 Mac 的螢幕/解析度**的，**不能**直接抄別人（尤其 Windows）的 `brands/<brand>.yaml`，每台要自己 calibrate。
+> ⚠️ 提醒：座標是**綁這台 Mac 的螢幕/解析度**的，**不能**直接抄別人（尤其 Windows）的 `brands/<brand>.yaml`，每台第一次測時會自己校準。
 
 ---
 

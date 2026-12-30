@@ -2,6 +2,8 @@
 
 **適用範圍：電子遊戲（`flow_kind=spin`）、一款一輪、有餘額可驗。真人、捕魚、other 等以遊戲內／平台紀錄為閘門的型態不適用**（`make_batch`／`append_batch` 遇 run 或列的 `flow_kind` 不是 `spin`、或 v2 缺 `flow_kind`，一律退出 2、不寫任何檔；`append_batch` 沒有 run-meta 時須帶 `--flow-kind spin` 才會自動建立）（餘額與 delta 規則不同，本檔的工具與降級規則不為它們設計）。
 
+**只用在每款遊戲下一注的時候**（run-meta 的 `stake_mode` 是 `lowest`，或沒有寫）。測試環境抽測投注額（`sample`）時，一款遊戲下好幾注、一注記一列，由 `game-batch-runner` 逐注下，不寫批次腳本；`make_batch`／`append_batch` 遇到一樣退出 2、不寫任何檔。
+
 某家供應商的遊戲是否能用通用做法跑，常常要臨時寫一支瀏覽器端批次腳本（`browser_run_code_unsafe` 執行的 .js），一次跑一批款。本檔定義**所有這類腳本**必須遵守的介面與流程骨架；站台／供應商細節（選擇器、座標、開啟方式、退出方式、讀值方式）不屬於這裡，每次現場判斷。
 
 腳本寫好後、開跑前先跑 `python3 scripts/known_defects_check.py <腳本>`（見 `docs/known-defects-check.md`），非 0 不得開跑。

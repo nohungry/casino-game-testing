@@ -45,8 +45,8 @@ scripts/secret-scan.local-patterns
 playwright-mcp.unattended.json
 
 # 站點設定（含帳號/網址）—— 本機專用，絕不入版控。
-# 注意：架構文件寫的是「main 無 .env」，實務上本機會有一份供 AI 參考（值一律當「上次觀測」，
-# 用前必須當場驗證）。這行只保證它不會被誤 commit；secret-scan hook 是第二道防線，不是唯一防線。
+# `.env` 由 `scripts/checklist/config.py` 讀取；AI 不直接開這個檔，只看程式印出的結果。
+# 這行只保證它不會被誤 commit；secret-scan hook 是第二道防線，不是唯一防線。
 .env
 .env.*
 !.env.example

@@ -23,6 +23,7 @@
 新腳本的 LOAD_FAIL 列只回身分、狀態、說明（見 docs/batch-script-skeleton.md）。
 適用範圍：電子、一款一輪、有餘額可驗；真人、捕魚等以遊戲內／平台紀錄為閘門的型態不適用——run-meta 的 flow_kind 是 live／fishing／other、
   或 schema_version=2 卻缺 flow_kind、或任何目錄（全新或已有結果列）沒有合格 run-meta（缺檔／壞檔／缺版本／版本不是 2＝舊資料，請開新目錄）、或結果檔有列的 flow_kind 不是 spin → 退出 2（不寫帳本、不寫 --out）。
+  抽測投注額（run-meta 的 stake_mode 是 sample）時一款遊戲下好幾注、一注記一列，也不適用，同樣退出 2；有寫 stake_mode 就只收 lowest。
 🔴 不要手動刪除、還原或編輯 make_batch.state.json；需要重來就開新的 run 目錄。
 
 身分錨定在 run 目錄（--report-dir，預設＝--results 所在目錄；--results 必須在其內）：
@@ -116,6 +117,9 @@ def flow_kind_problem(report_dir, results, first_batch=False):
     if m0.get("flow_kind") != "spin":
         return (f"{where}的 run-meta.json flow_kind={m0.get('flow_kind')!r}，本工具只出 spin 批（缺欄也不放行）；"
                 "真人／捕魚／other 不適用（一輪一列、整款完成判定與重跑規則都不同）" + (hint if (fresh and "flow_kind" not in m0) else "；init 不會改既有的 flow_kind，請開新的 run 目錄"))
+    if m0.get("stake_mode", "lowest") != "lowest":
+        return (f"{where}的 run-meta.json stake_mode={m0['stake_mode']!r}，本工具只收 lowest（一款遊戲下一注、記一列）；"
+                "抽測投注額時由 game-batch-runner 逐注下、一注記一列")
     bad = sorted({repr(r.get("flow_kind")) for rs in results.values() for r in rs
                   if "flow_kind" in r and r.get("flow_kind") != "spin"})
     if bad:
