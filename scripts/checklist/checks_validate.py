@@ -35,6 +35,14 @@ CHECKS, CHANGES, AUDITS = "checks.jsonl", "plan-changes.jsonl", "audit.jsonl"
 # 逐行紀錄檔，寫過的行不改不刪；後面幾個由 settings.py、bugs.py 寫
 LOGS = (CHECKS, CHANGES, AUDITS, "settings-journal.jsonl", "findings.jsonl", "bugs.jsonl")
 OUTPUT = "checks-validated.json"
+REVIEW_OFF = "review-off.json"  # 有這個檔：測試人員說這次不用再複查（audit.py off 寫的）
+
+
+def reviewed_rows(session):
+    """測試人員說不用再複查時，已經複查過的那幾筆（內容的雜湊）；照常要複查時是 None。"""
+    if not os.path.exists(os.path.join(session, REVIEW_OFF)):
+        return None
+    return {audit["row_sha256"] for audit in common.read_jsonl(os.path.join(session, AUDITS))[0]}
 
 
 def precheck_questions(snapshot):
@@ -51,6 +59,7 @@ class Validator:
         self.questions = precheck_questions(self.snapshot)
         self.changes = common.read_jsonl(os.path.join(session, CHANGES))[0]
         self.targets = {provider["name"]: ProviderTargets(self, provider) for provider in plan["providers"]}
+        self.reviewed = reviewed_rows(session)
         self.hash_of = functools.cache(self._hash_of)  # 同一張截圖常常是好幾筆的證據，只算一次
 
     def _hash_of(self, name):
@@ -92,6 +101,7 @@ class Validator:
         if newest is not None and common.epoch_of(row["ts"]) - newest > kinds.LATE_WRITE_MINUTES * 60:
             flags.append("late_write")
         content = {key: value for key, value in row.items() if key not in ("seq", "ts")}
+        row_sha256 = common.sha256_text(common.canon_sorted(content))
         return {
             "seq": row["seq"],
             "ts": row["ts"],
@@ -105,8 +115,9 @@ class Validator:
             "evidence": [file["path"] for file in row["evidence"]],
             "problems": problems,
             "flags": flags,
-            "row_sha256": common.sha256_text(common.canon_sorted(content)),
-            "needs_audit": bool(row["evidence"]) and not problems,  # 算數而且有附截圖的都要複查；沒有附的，複查看不到東西
+            "row_sha256": row_sha256,
+            # 算數而且有附截圖的都要複查；沒有附的，複查看不到東西。測試人員說不用再複查以後，只看已經複查過的那幾筆同不同意
+            "needs_audit": bool(row["evidence"]) and not problems and (self.reviewed is None or row_sha256 in self.reviewed),
             "same_images": [],
             "corrects": [],
             "corrected_by": None,

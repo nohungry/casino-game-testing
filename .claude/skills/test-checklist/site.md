@@ -4,7 +4,7 @@
 
 這一份寫一站從頭到尾的流程。另外兩份也要先讀完：[`bet.md`](bet.md) 是下注並驗證，[`backoffice.md`](backoffice.md) 是讀後台、改設定並改回。看到未通過或清單沒有的問題時，再讀 [`bugs.md`](bugs.md) 的「圖片」與「紅框」。
 
-下面寫的 `browser_…` 都是派發時給的那個瀏覽器的工具：`playwright-2` 就是 `mcp__playwright-2__browser_…`。只用那一個；手機版畫面的項目才用 `mcp__playwright-mobile__browser_…`。
+下面寫的 `browser_…` 都是派發時給的那個瀏覽器的工具：`playwright-2` 就是 `mcp__playwright-2__browser_…`。只用那一個；手機版畫面的項目才用 `mcp__playwright-mobile__browser_…`。派發時給了兩個瀏覽器的（手機版抽測）：前台的每一項都在 `playwright-mobile` 做，後台用另外那一個。
 
 指令都用 Bash 工具執行。每支程式的最後一行是一個 JSON，`ok` 是 `false` 時照它說的改，不要換個寫法繞過。路徑、名稱、識別碼都放在單引號裡。
 
@@ -297,7 +297,7 @@
 
 每一欄怎麼寫：
 
-- `item_id`、`kind`：照 `plan.json` 那一項的 `id` 與 `kind` 抄。`provider`：遊戲商名稱。`platform`：一律 `PC`，手機版畫面的項目也一樣。
+- `item_id`、`kind`：照 `plan.json` 那一項的 `id` 與 `kind` 抄。`provider`：遊戲商名稱。`platform`：抄 `plan.json` 的 `platform`。電腦版那一次一律 `PC`，手機版畫面的項目也一樣。
 - `target`：照那一項的 `scope`。`game` 的填遊戲名稱，`entrance` 的填入口編號，`provider` 的兩個都是 `null`。名稱照 `plan.json` 的寫法。
 - `verdict`：`pass` 通過、`fail` 未通過、`no_feature` 沒有這個功能、`cannot_test` 無法測試。事前確認寫 `answered`。
 - `evidence`：平常不用寫。只有兩種要附，寫成 `evidence/<檔名>`，要是這次測試拍的；暫存檔 `look.jpg`、`look-1.jpg` 不能附：
@@ -348,6 +348,9 @@
 - **載入 60 秒沒反應**：開新分頁到大廳網址重來，關掉卡住的分頁。算一次打不開，不在原頁找原因。卡住以前已經按了下注：先照 `bet.md` 查清楚那一注有沒有成立，記進 `notes.md`，再繼續。
 - **出現錯誤訊息**（例如 401、500、連線異常）：不要連續點。先截圖，照 `bet.md`「判定」的「出現錯誤訊息」做。
 - **遊戲打開是一片空白**：同一筆附兩張截圖：點進去之前的大廳（看得到是哪款遊戲），與空白的畫面。只有一張空白圖，複查看不出是哪個畫面。
+- **現金版按 F5 以後回不到站點**：正常，不寫未通過，也不登記 Bug。現金版的遊戲是另外開新分頁的，重新整理以後會停在錯誤提示或沒有反應的畫面，要自己關掉分頁。
+  - Case 寫「按 F5 重新整理後可回站點首頁」的，現金版關掉分頁、從大廳再進遊戲，餘額正確就是通過。餘額不對還是問題。
+  - 遊戲開在站點頁面裡的站不適用：按 F5 以後還是要能回到站點。
 - **沒有這個功能**：結果寫無此功能（`verdict` 是 `no_feature`）。不能留著不寫，也不能寫成未通過：未通過是有這個功能、但是結果不對。
   - 計畫 `search_places` 列的每個地方都看過，才能寫。還沒找完就先找完。
   - `observed.searched` 逐一寫 `place`（哪裡），照計畫的寫法。不用附截圖。

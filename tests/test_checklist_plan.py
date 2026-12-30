@@ -46,10 +46,19 @@ class Plan(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(self.codes(kw), (0, []))
 
+    def test_the_mobile_version_has_a_plan_of_its_own(self):
+        """測手機版的資料夾，計畫的平台寫 MOBILE；寫 PC 就不是這一次的計畫。"""
+        s, _ = std_session(self)
+        rewrite(s, lambda info: info.update(platform="MOBILE"), "session.json")
+        self.assertEqual(self.codes_in(s, platform="MOBILE"), (0, []))
+        self.assertEqual(self.codes_in(s), (1, ["platform_mismatch"]))
+        rewrite(s, lambda info: info.pop("platform"), "session.json")  # 舊的資料夾沒有寫平台：是電腦版
+        self.assertEqual(self.codes_in(s), (0, []))
+
     game1 = lambda role: (lambda ps: [{**ps[0], "games": ps[0]["games"][:-1] + [{"name": role, "role": "second_member"}]}])
     RED = [
         ("snapshot_mismatch", dict(snapshot_sha256="0" * 64)),
-        ("platform_not_pc", dict(platform="MOBILE")),
+        ("platform_mismatch", dict(platform="MOBILE")),
         ("provider_mismatch", dict(providers=lambda ps: [{**ps[0], "name": "乙"}])),
         ("provider_mismatch", dict(providers=lambda ps: [{**ps[0], "type": "真人"}])),
         ("item_missing", dict(entries=lambda es: es[1:])),

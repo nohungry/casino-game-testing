@@ -216,6 +216,14 @@ def read_session(session, *parts):
     return read_json(os.path.join(session, *parts))
 
 
+PLATFORMS = {"PC": "電腦版", "MOBILE": "手機版"}  # 全檢表結果欄的「測試平台」；後面是給人看的說法
+
+
+def platform_of(session):
+    """這次測的是哪一個平台（PLATFORMS 的鍵）；舊的資料夾沒有寫，是電腦版。"""
+    return read_session(session, "session.json").get("platform", "PC")
+
+
 LOCK = ".lock"
 LOCK_SECONDS = 30
 

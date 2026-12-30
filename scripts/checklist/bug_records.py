@@ -173,6 +173,7 @@ class Run:
             "seen": seen,
             "counted": counted,
             "games": list(dict.fromkeys(entry["game"] for entry in counted if entry["game"])),
+            "every_game": self.names(provider)[1:],
             "sites": self.in_order({entry["site"] for entry in counted}),
             "shots": [*shots, *(shot for shot in (added["shots"] if added else []) if shot not in shots)],
             "other_sites": {site.label: self.about_other_site(site, provider, item_id, seen) for site in self.sites} if is_item else {},

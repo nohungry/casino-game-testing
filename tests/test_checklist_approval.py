@@ -54,6 +54,14 @@ class Screen(unittest.TestCase):
                   "提到", "結果欄", "主要會員也測", "程式", *plan_validate.TO_CHECK.values()):
             self.assertNotIn(n, out)
 
+    def test_the_mobile_version_says_what_is_filled(self):
+        s, home = std_session(self)
+        rewrite(s, lambda info: info.update(platform="MOBILE"), "session.json")
+        mk_plan(s, platform="MOBILE")
+        out = run("plan_render.py", "--session", s, env={"CHECKLIST_HOME": home}).stdout.replace("\r\n", "\n")
+        self.has(out, "後台 dev-demo-admin.example.com　平台：手機版\n", "結果會填進表單「表單」，全檢表只填 MOBILE 欄，測試案例分頁不填\n")
+        self.assertNotIn("PC 欄", out)
+
     def test_the_main_entrance_is_shown_with_its_state(self):
         """選到關閉的入口當主要入口，整次都測錯地方。"""
         entrance = lambda name, state, main: {"id": name, "state": state, "main": main}
@@ -764,7 +772,7 @@ class Approval(unittest.TestCase):
             ("empty_quote", self.H, "", "原話", {}, None),
             ("quote_of_an_invisible_character", self.H, "\u200b", "原話", {}, None),
             ("quote_without_a_word", self.H, "…", "原話", {}, None),
-            ("invalid_plan", self.H, "可以", "平台只能是 PC", {"platform": "MOBILE"}, None),
+            ("invalid_plan", self.H, "可以", "平台（platform）", {"platform": "MOBILE"}, None),
             ("damaged_list_file", self.H, "可以", "lists-seen.json", {}, damage),
         ):
             with self.subTest(name):

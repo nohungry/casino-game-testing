@@ -243,7 +243,7 @@ AI 會照順序問：
 - 測試期間，不要用同一個測試帳號另外開遊戲：同一個帳號開第二個分頁，會把測試中的那一個踢掉。
 - 測試期間，要看後台請用你自己的瀏覽器開。測試視窗切到別的分頁時，遊戲會變慢；AI 會自己切回遊戲分頁。
 - 表單上已經有內容的格子不會蓋掉，AI 會告訴你是哪幾格。
-- MOBILE 欄留空；Case 指定看手機版的項目，用手機大小的瀏覽器看。
+- 手機版要測的話，說一聲：電腦版都測完以後，每一站再抽 5 款遊戲在手機大小的瀏覽器測，每一項都測，結果填 MOBILE 欄（Case 分頁一站只有一欄，是電腦版的，不填）。沒有說的話 MOBILE 欄留空，只有 Case 指定看手機版的項目會用手機大小的瀏覽器看。
 - 只想確認遊戲能不能下注、不照清單測，用 `/test-game-brand run <brand>`。
 
 流程與給 AI 的規範在 [`.claude/skills/test-checklist/`](.claude/skills/test-checklist/SKILL.md) 與 `.claude/agents/` 的三個代理檔（`checklist-site-tester`、`checklist-game-runner`、`checklist-auditor`）。AI 多開放可以做的事，見 [`CLAUDE.md`](CLAUDE.md)「按清單測試的額外授權」。欄位見 [`docs/checklist-run.md`](docs/checklist-run.md)，設計與理由見 [`docs/checklist-run-design.md`](docs/checklist-run-design.md)。

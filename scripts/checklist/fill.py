@@ -22,12 +22,13 @@ layout：每次都照表單現在的樣子重新算，做過的不再列。輸�
   - batches：清掉公版帶過來的內容、換遊戲商名稱、寫表頭，都由程式做成批次。
   - 跟應該的樣子不同的地方（退出碼 1）：例如貼錯欄、原有的內容變了。在試算表復原，重新讀取；測試人員說明過的，加 --accept，原話由標準輸入送。
 補哪些、清哪些、哪一欄才是這一站的，規則見 sheet_layout.py。紀錄在 fill/layout.json；分頁原本的樣子存在 fill/layout-before-<分頁>.json。
-全檢表裡這一站這間遊戲商的 PC 欄，測試時間跟這次開始的日期不同、下面還沒有結果：照用那一欄，在 notes 提醒（results、status 也會提醒）。
+全檢表裡這一站這間遊戲商的欄，測試時間跟這次開始的日期不同、下面還沒有結果：照用那一欄，在 notes 提醒（results、status 也會提醒）。
 
 results：用剛讀的內容重新找每一項在哪一列（列移動過也找得到）。文字改過、找不到的那一項不填，列在 conflicts，其他的照樣填。
-  - 全檢表只寫這一站這間遊戲商的 PC 欄：通過、未通過、無此功能、無法測試；事前確認寫答案。
+  - 全檢表只寫這一站這間遊戲商、這次測的平台（PC 或 MOBILE）那一欄：通過、未通過、無此功能、無法測試；事前確認寫答案。
     統計的公式不寫；寫完以後跟算出來的個數不同，sheet_batch.py check 只提醒，不停下。
   - test case 寫這一站的欄：PASS、FAIL、無此功能；報表類的項目沒有這個功能，而且分頁裡出現過「無此報表」時寫它。分頁裡沒有「無法測試」這種寫法時，無法測試的留空。
+  - 測手機版時不寫 test case：那裡一站只有一欄，是電腦版的結果。supplements 也不能用。
   - 只抽測「其他站」那幾項 case 的站，寫在那一列的每一個站點欄，不填全檢表。
   - 還沒有確定結果的留空，列出原因。以前自己寫的、現在變了的換成新的；別人寫的不動，列出來。隱藏的列不填，列出來。
 
@@ -311,12 +312,12 @@ class Fill:
 
 
 def checklist_fill(form, provider, found):
-    """全檢表：只有這一站這間遊戲商的 PC 欄。"""
+    """全檢表：只有這一站這間遊戲商、這次測的平台那一欄。"""
     listed, fill = form.snapshot["checklists"][provider["type"]], Fill(form, provider, f"checklist-{provider['type']}")
-    fill.grid = grid = Checklist(fill.capture, provider["type"], fill.title, fill.mine)
-    col = grid.own(form.site.label, provider["name"], PC, form.day)
+    fill.grid = grid = Checklist(fill.capture, provider["type"], fill.title, fill.mine, form.platform)
+    col = grid.own(form.site.label, provider["name"], form.platform, form.day)
     if col is None:
-        raise Refused(f"「{fill.title}」分頁沒有 {form.site.label} {provider['name']} {PC} 的欄位了；重新讀取分頁，先執行 fill.py layout")
+        raise Refused(f"「{fill.title}」分頁沒有 {form.site.label} {provider['name']} {form.platform} 的欄位了；重新讀取分頁，先執行 fill.py layout")
     now = {item["hash"]: item["row"] for item in grid.parsed["prechecks"] + grid.parsed["items"]}
     as_shown = sheet_batch.as_shown  # 清單存檔裡的文字換成比對用的樣子（很長的數字是記號），才跟分頁上讀到的一樣
     rows = rows_now(listed["prechecks"] + listed["items"], listed, fill.capture, lambda item, row: (grid.get(row, 1), grid.get(row, 2)) == (as_shown(item["name"]), as_shown(item["desc"])),
@@ -392,7 +393,7 @@ def cases_fill(form, provider, found):
 
 def tabs_to_fill(form, provider):
     """一間遊戲商要填的分頁，各用哪一個函式。"""
-    has_cases = form.snapshot["cases"] and provider["name"] in form.snapshot["cases"]["sources"]
+    has_cases = form.platform == PC and form.snapshot["cases"] and provider["name"] in form.snapshot["cases"]["sources"]
     return [*([] if form.sampled else [checklist_fill]), *([cases_fill] if has_cases else [])]
 
 
@@ -664,6 +665,8 @@ def do_supplements(a):
     if not common.same_path(sites[0].session, a.session):
         raise Refused(f"補測的項目只加一次，每一站的結果一起寫：在第一站的資料夾做，改用 --session {sites[0].session}")
     form = laid_out(a.session)
+    if form.platform != PC:
+        raise Refused("這次測的是手機版：test case 分頁的結果欄是電腦版的，補測的項目在電腦版那一次測試加")
     provider = provider_named(form, a.provider)
     found = Supplements(form, provider, sites, writing=bool(a.item))
     if not a.item:
