@@ -349,6 +349,11 @@ def finalize(row, warnings, downgraded, other_downgrades):
         if pr:
             warnings.append(f"{where}：LOAD_FAIL 列上有下注跡象或無法判斷：{pr[2]}，可能已下注；"
                             f"make_batch 不會自動重跑它；要重跑由使用者以 --rerun 指定，且重跑前先查遊戲內投注紀錄／後台")
+    shots = row.get("screenshots")
+    if not (isinstance(shots, list) and shots and all(isinstance(x, str) and x.strip() for x in shots)):
+        # 不拒收（款已下注，丟掉整批會讓下注失去紀錄）；但驗證器 screenshot_evidence 會擋全綠，所以當場大聲講
+        warnings.append(f"{where}：runner 沒有回傳 screenshots（缺欄位、非陣列、空陣列，或含非字串／空字串元素）；每列至少要列 1 張實際存下的截圖，"
+                        f"否則驗證器的截圖證據檢查會擋全綠（已照常寫入，請補截圖檔名）")
     win = row["win"]
     if win is not None and row["bet"] is not None:
         row["win_equals_bet"] = abs(win - row["bet"]) <= EQ_TOL

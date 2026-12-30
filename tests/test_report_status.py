@@ -18,6 +18,8 @@ GEN_QA = os.path.join(QA, "gen_qa_report.py")
 GEN_DETAIL = os.path.join(QA, "gen_detail_only.py")
 GEN_ART = os.path.join(ROOT, ".claude", "skills", "test-game-brand", "gen_run_artifacts.py")
 sys.path.insert(0, QA)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _shots import give_shots  # noqa: E402
 import report_common as rc  # noqa: E402
 
 
@@ -55,7 +57,7 @@ class Run:
         if lst:
             _write(os.path.join(self.rd, "full-game-list.json"), json.dumps([{"idx": i, "name": f"Game{i}"} for i in lst]))
         with open(os.path.join(self.rd, "games.jsonl"), "w", encoding="utf-8") as f:
-            for r in rows:
+            for r in give_shots(self.rd, list(rows)):
                 f.write(json.dumps(r, ensure_ascii=False) + "\n")
             for ln in raw_lines:
                 f.write(ln + "\n")

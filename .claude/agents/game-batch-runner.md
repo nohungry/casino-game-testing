@@ -73,7 +73,7 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 ## 讀餘額（兩段式，canvas 也要讀得到）
 1. **先試文字**：`balance.source==dom` 用 `browser_evaluate`/`browser_snapshot` 取頁面文字；`==iframe` 試讀該 iframe 文字。用 `balance.text_pattern`（regex，capture group 1 = 金額）抽數字。
 2. **讀不到就截圖用眼睛讀**：很多品牌的遊戲餘額畫在 Canvas/WebGL 上，文字層讀不到。改 `browser_take_screenshot` 餘額所在區域，**你直接從圖片視覺判讀數字**，並驗證它符合 `text_pattern` 的格式（如 `B 950.00`）。
-   - **截圖一律存檔當證據**：讀 BEFORE 存 `screenshots/g{idx}-bal-before.png`、讀 AFTER 存 `screenshots/g{idx}-bal-after.png`（即使用文字讀到，也截一張存證）。這樣每款固定有 4 張圖：`loaded` / `bal-before` / `spin` / `bal-after`，四張都要列進該款的 `screenshots` 欄位。
+   - **截圖一律存檔當證據**：讀 BEFORE 存 `screenshots/g{idx}-bal-before.png`、讀 AFTER 存 `screenshots/g{idx}-bal-after.png`（即使用文字讀到，也截一張存證）。這樣每款通常有 `loaded` / `bal-before` / `spin` / `bal-after` 等圖，這些實際存下的截圖都要列進該列的 `screenshots` 欄位（張數以實際為準）。
 3. **不穩定就重讀**：動畫未停時數字會跳；最多重讀 `balance.retry_reads` 次，取穩定值（讀兩次一致才採用）。
 4. 兩段都拿不到合法數字 → 回 null（呼叫端標 `BAL_UNREADABLE`）。
 
@@ -95,14 +95,14 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 
 原列失敗（`LOAD_FAIL`，沒進到量測步驟的值填 null）與其重測＝另補一行（新 `idx`、同 `list_idx`、重測類 status、`retest_of`＝原列 idx），不用巢狀物件：
 ```json
-{"idx":11,"list_idx":2,"id":"g011","code":"70002","name":"星際冒險","nth":0,"rounds":null,"status":"LOAD_FAIL","before_bal":null,"after_bal":null,"delta":null,"bet":null,"win":null,"spin_time":null,"note":"載入逾時"}
+{"idx":11,"list_idx":2,"id":"g011","code":"70002","name":"星際冒險","nth":0,"rounds":null,"status":"LOAD_FAIL","before_bal":null,"after_bal":null,"delta":null,"bet":null,"win":null,"spin_time":null,"screenshots":["g011-fail.png"],"note":"載入逾時"}
 ```
 ```json
-{"idx":12,"list_idx":2,"id":"g012","code":"70002","name":"星際冒險","nth":0,"rounds":1,"status":"PASS_ON_RETEST","retest_of":11,"before_bal":950.00,"immediate_bal":900.00,"after_bal":900.00,"delta":-50.00,"bet":50.00,"win":0.00,"bet_debited":true,"bet_record_seen":null,"win_equals_bet":false,"spin_time":"2026-06-18 04:10:05","note":"重試後成功"}
+{"idx":12,"list_idx":2,"id":"g012","code":"70002","name":"星際冒險","nth":0,"rounds":1,"status":"PASS_ON_RETEST","retest_of":11,"before_bal":950.00,"immediate_bal":900.00,"after_bal":900.00,"delta":-50.00,"bet":50.00,"win":0.00,"bet_debited":true,"bet_record_seen":null,"win_equals_bet":false,"spin_time":"2026-06-18 04:10:05","screenshots":["g012-bal-before.png","g012-bal-after.png"],"note":"重試後成功"}
 ```
 一輪一行（真人等逐輪記錄；同款多列、每列填 `round` 輪序，不填 `rounds`；局號用 `round_id`）：
 ```json
-{"idx":13,"list_idx":3,"id":"g013","code":"70003","name":"百家樂","nth":0,"round":1,"round_id":"5001234567","status":"PASS","before_bal":900.00,"immediate_bal":890.00,"after_bal":890.00,"delta":-10.00,"bet":10.00,"win":0.00,"bet_debited":true,"bet_record_seen":true,"win_equals_bet":false,"spin_time":"2026-06-18 04:20:05","note":""}
+{"idx":13,"list_idx":3,"id":"g013","code":"70003","name":"百家樂","nth":0,"round":1,"round_id":"5001234567","status":"PASS","before_bal":900.00,"immediate_bal":890.00,"after_bal":890.00,"delta":-10.00,"bet":10.00,"win":0.00,"bet_debited":true,"bet_record_seen":true,"win_equals_bet":false,"spin_time":"2026-06-18 04:20:05","screenshots":["g013-record-list.png"],"note":""}
 ```
 - 🔴 沒量到的值填 `null`，不填 0、不填空字串。
 - 🔴 **型態（`flow_kind`）由編排層寫在 run-meta，runner 不自報**；`live`（真人）／`other` 的 PASS 要有**注單紀錄**證據：輸出 `bet_record_seen`（布林或 null）與 `rec_count_before`／`rec_count_after`（下注前後遊戲內或平台紀錄筆數，整數），`bet_record_seen=true` 或筆數**剛好 +1** 才可 PASS（`bet_debited` 單獨為 true 不算；筆數一次 +2＝疑似重複下注，不得放行）。`fishing` 以**場**為單位：一場一列（`rounds:1`），`rec_count_before`／`rec_count_after` 是整場前後的紀錄筆數，另填 `shots`（本場發數，整數，誤觸也計）與選填 `shot_details`（逐發明細 object list，放在場列內、不另開列）；整場有紀錄才 PASS，拿不到注單號標 `PASS_PENDING_BO`（見 `docs/games-jsonl-schema.md`「型態分流與注單紀錄閘門」）。`rec_count_*` 讀的是**總數**（不是畫面可見列數）；清單有顯示上限而讀不到總數就填 null，不要用可見列數。沒要覆寫型態就**不要寫 `flow_kind` 欄**（寫 null 會被判錯誤）。捕魚對帳的 `rounds_mismatch` 是已知口徑缺口（一場一列對多張後台單），不是供應商缺陷，勿據此下結論。完整的真人／捕魚 playbook 另案移植，這幾行是機械檢查的最小輸入。
@@ -115,7 +115,7 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 - `betid`：**遊戲端**注單號（拿不到留 null；`ingame_betid`／`ingame_bet_id` 是別名）；`round_id`：遊戲局號（`ingame_round_id` 是別名；`round` 是輪序，不是局號）；⚠️ 遊戲內的「票面ID」與後台注單號**不是同一個**，不確定來源就放 `note`。後台注單號**不寫這欄**：由 post 對帳（`backoffice-reconciler`）釘回 `bo_betid`（多輪 `bo_betids` 陣列），run 時兩者都留 null 即可；「玩完即對帳」流程當場拿到後台注單號也寫 `bo_betid`。
 - `bo_gamename`（選填）：後台「詳情」彈窗讀到的遊戲名，由 post 對帳釘回；run 時留 null。
 - `before_read_time` / `spin_time` / `after_read_time`：格式一律 `YYYY-MM-DD HH:MM:SS`（Bash `date '+%Y-%m-%d %H:%M:%S'`，與後台 `betTime` 同格式/同時區，供對帳精準對時）；三者時間遞增。`spin_time` 要貼近 SPIN 點擊瞬間。
-- `screenshots`：固定 4 張 `loaded` / `bal-before` / `spin` / `bal-after`。
+- 🔴 `screenshots`（**必填，每列至少 1 張**）：檔名陣列，相對 `report_dir/screenshots/`，純檔名（不含 `/`、`\`、`..`，副檔名 png／jpg／jpeg）。**列出你實際存檔的截圖**，不固定張數與名稱（常見：`g{idx}-loaded`／`bal-before`／`spin`／`bal-after`）。**失敗列也要列**（`LOAD_FAIL`、`BET_UNCONFIRMED` 等的失敗截圖，例如 `g{idx}-fail.png`，不得只存檔而不寫進該列）；檔案必須真的存在、非空、是圖檔，驗證器 `screenshot_evidence` 逐檔檢查，不合格＝錯誤、不算全綠。真人（一輪一列）每輪至少 1 張、捕魚（一場一列）每場至少 1 張；同一張截圖（例如整桌注單紀錄頁）可被多列共用。不得從 `idx` 推檔名，不得列沒存的檔。
 
 status 合法值（唯一定義處是 `.claude/skills/qa-report/report_common.py` 的分級表；下列區塊必須與它一致，有測試守住）。runner 主動寫的以 `PASS`／`PASS_WITH_ANOMALY`／`BET_UNCONFIRMED`／`BET_NOT_PLACED`／`BAL_UNREADABLE`／`OOPS_UNRECOVERED`／`LOAD_FAIL`／`STUCK_RECOVERED`／`DRY_RUN` 為主（`BET_UNCONFIRMED`＝下注未確認：立即扣款與投注紀錄皆未觀測到、沒有正面證據；`BET_NOT_PLACED`＝有正面證據沒下注；兩者皆不可標 PASS）；`SPIN_NO_DELTA` 是舊判準遺留的歷史值（分級表仍認、不可當通過），其餘為歷史 run 與補測流程出現過的值。重測類（`PASS_ON_RETEST`、`PASS_MANUAL_RETEST`）必帶 `retest_of`。所有通過類 status（含 `PASS_ON_RETEST`、`PASS_MANUAL_RETEST`、`PASS_PENDING_BO`、`PASS_LATE_SETTLED`）一律必帶 `bet_debited`、`bet_record_seen`（可 null、至少一 true）。
 <!-- status-list:begin -->

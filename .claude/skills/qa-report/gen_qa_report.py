@@ -20,6 +20,7 @@ from report_common import (CLEAN_PASS, CONDITIONAL_PASS, CONDITIONAL_PASS_STATUS
                            coverage_check, final_all_green, gate_html, load_game_list_ex, load_run_meta, lkey,
                            narrative_conflicts, narrative_conflicts_html, sanitize_narrative,
                            PASS_CRITERIA_SUMMARY, win_is_estimated, win_kind, game_groups, game_groups_ex,
+                           SHOT_COL_NOTE, shot_counts, shot_links_html, shot_listing,
                            FATAL_CHIP, FATAL_NOTE, ROWSTATE_NOTE, coverage_text, not_green_reason, present_level)
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts"))
@@ -455,9 +456,9 @@ def main():
     nbreak = len(breaks)
     n_break_spanning = sum(1 for r in break_rows if r["spanned_rows"] > 0)
 
-    shots_dir = os.path.join(rd, "screenshots")
-    nshots = len([f for f in os.listdir(shots_dir)]) if os.path.isdir(shots_dir) else \
-        sum(len(g.get("screenshots", []) or []) for g in games)
+    # 截圖張數只認「列上引用且檔案有效」的不重複檔；目錄內未被引用的另計（不再數目錄裡全部檔案）
+    SHOT_LISTING = shot_listing(rd)       # 每份報告只 listdir 一次，連結與計數共用
+    nshots, nshots_unref = shot_counts(rd, games)
 
     start_bal = next((g["before_bal"] for g in chain_games if num(g.get("before_bal"))), None)
     end_bal = next((g["after_bal"] for g in reversed(chain_games) if num(g.get("after_bal"))), None)
@@ -554,6 +555,7 @@ def main():
                 f'<td class="t">{esc(g.get("spin_time") or "")}</td>'
                 f'<td class="bid">{esc(betid_str(g))}</td>'
                 f'<td><span class="st {st_cls}">{esc(st)}</span></td>'
+                f'<td class="shots">{shot_links_html(rd, g, SHOT_LISTING)}</td>'
                 f'<td class="note">{esc(g.get("note") or "")}{infer_div(g)}</td>'
                 "</tr>")
         sub_bits = " · ".join(esc(b) for b in (host, account, date_s, time_range, reviewer) if b)
@@ -624,6 +626,7 @@ def main():
             f'<div class="concl {level}">{concl}</div>'
             f'<div class="sub" data-fixed="criteria">判定依據：{esc(PASS_CRITERIA_SUMMARY)}</div>'
             + warn_html
+            + f'<div class="sub">「截圖」欄為各列原始截圖連結；{esc(SHOT_COL_NOTE)}。</div>'
             + (f'<div class="alerts"><ul>{alerts_html}</ul></div>' if alerts_html else "")
             + (f'<h2 class="dfx-t">缺陷清單 — 可直接回報</h2>{defects_tbl}' if defects_tbl else "")
             + "<table><thead><tr>"
@@ -632,7 +635,7 @@ def main():
             + '<th class="n">投注</th>'
             '<th class="n">進入前</th><th class="n">進入後</th><th class="n">delta</th>'
             '<th class="n">後台輸贏</th><th>SPIN 時間</th><th>注單號</th>'
-            + ("<th>狀態（未驗證，不可採信）</th>" if level == "fatal" else "<th>狀態</th>") + '<th>備註</th>'
+            + ("<th>狀態（未驗證，不可採信）</th>" if level == "fatal" else "<th>狀態</th>") + '<th>截圖</th><th>備註</th>'
             "</tr></thead><tbody>" + "".join(srows) + "</tbody></table>" + supp_html
             + f"<footer>report_dir：{esc(rd)}/ · 來源 games.jsonl {total} 行"+ (f" · {esc(betid_caption)}" if betid_caption else "") + "</footer>"
             "</body></html>")
@@ -712,7 +715,8 @@ def main():
         ("ok" if all_pass else "warn", f"{npass}{pct}", f"乾淨通過款 · 共 {n_eff} 款{sup_note}" + ("" if all_pass else ROWSTATE_NOTE)),
         ("ok" if ncond == 0 else "warn", str(ncond), "附條件通過列（不算全綠）"),
         ("ok" if nbreak == 0 else "neg", str(nbreak), "餘額鏈斷點 · 相鄰列金額相接"),
-        ("", str(nshots), "證據截圖張數"),
+        ("", str(nshots), "列上引用且有效的截圖張數（不重複檔）"),
+        ("", str(nshots_unref), "截圖目錄內未被任何列引用的張數"),
         ("", str(wins_observed), "畫面讀到中獎的執行列（讀到的中獎值 > 0）"),
         ("", str(wins_inferred), "依餘額推定中獎的執行列（讀不到中獎值或來源不明；待後台對帳）"),
         ("", str(est_win_games), "款中獎值為推估（待後台對帳）"),
@@ -909,13 +913,14 @@ def main():
             f'<td class="num">{esc(g.get("spin_time") or "")}</td>'
             f'<td class="betid">{esc(betid_str(g))}</td>'
             f'<td><span class="st {st_cls}">{esc(st)}</span></td>'
+            f'<td class="shots">{shot_links_html(rd, g, SHOT_LISTING)}</td>'
             "</tr>")
     detail_inner = (
         '<style>.est{color:#6b7785;font-style:italic}.detail-scroll td.betid{font-family:ui-monospace,Menlo,Consolas,monospace;'
         'font-size:11px;color:var(--muted);white-space:nowrap;word-break:keep-all}</style>'
         '<div class="detail-tools">逐款下注前後餘額、SPIN 時間與'
         + ('注單號' if betid_ingame_only else '後台注單號')
-        + '，順序同遊戲序列表（idx）；'
+        + '，順序同遊戲序列表（idx）；「截圖」欄為該列原始截圖連結，' + esc(SHOT_COL_NOTE) + '；'
         + ('可對照後台投注報表逐筆核對（' + esc(betid_caption) + '）。' if betid_caption else '')
         + '共 ' + str(total) + ' 列。</div>'
         '<div class="detail-scroll"><table><thead><tr>'
@@ -924,7 +929,7 @@ def main():
         + '<th class="num">進入前</th><th class="num">進入後</th><th class="num">delta</th>'
         '<th class="num">中獎</th><th class="num">SPIN 時間</th><th>注單號</th>'
         + ("<th>狀態（未驗證，不可採信）</th>" if level == "fatal" else "<th>狀態</th>") +
-        '</tr></thead><tbody>' + "".join(drows) + '</tbody></table></div>')
+        '<th>截圖</th></tr></thead><tbody>' + "".join(drows) + '</tbody></table></div>')
 
     # ---- 區塊：evidence ----
     # 截圖慣例逐 run 不同（有的每款 4 張、有的每款 1 張），寫死會讓報告高估證據強度。
@@ -937,11 +942,12 @@ def main():
     ]
     shots_html = "".join(f'<div class="shot"><div class="n">{esc(n)}</div><div class="d">{esc(d)}</div></div>' for n, d in shot_types)
     ev_note = nar.get("evidence_note") or (
-        f"證據截圖共 <b>{nshots} 張</b>（命名慣例見上方）；"
         f"餘額鏈 {total} 筆" + ("連續、零斷點" if nbreak == 0 else f"，{nbreak} 處斷點") +
         "。截圖與餘額鏈只是佐證，不能單獨證明下注筆數。")
     evidence_inner = (f'<div class="evid">{shots_html}</div>'
-                      f'<div class="callout"><b>完整性檢核：</b>{ev_note}</div>')
+                      f'<div class="callout"><b>完整性檢核：</b>{ev_note}</div>'
+                      f'<div class="callout"><b>截圖統計（由資料機械計算）：</b>列上引用且有效 <b>{nshots} 張</b>；'
+                      f'截圖目錄內未被任何列引用 <b>{nshots_unref} 張</b>。明細表「截圖」欄為各列的原始截圖連結，{esc(SHOT_COL_NOTE)}。</div>')
 
     # ---- 區塊：recommendations ----
     recs = nar.get("recommendations") or [
@@ -1008,7 +1014,7 @@ def main():
         "code_rejected": len(code_rejects),
         "superseded_rows": rt_info["superseded"],
         "abnormal": abnormal,
-        "chain_breaks": nbreak, "screenshots": nshots, "wins": wins,
+        "chain_breaks": nbreak, "screenshots": nshots, "screenshots_unreferenced": nshots_unref, "wins": wins,
         "wins_observed": wins_observed, "wins_inferred": wins_inferred, "est_win_games": est_win_games,
         "list_idx_bad": list_idx_bad,
         "net_delta": net, "start_bal": start_bal, "end_bal": end_bal,

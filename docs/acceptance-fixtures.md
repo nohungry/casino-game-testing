@@ -12,7 +12,7 @@
 使用者停在品牌H 大廳 → `/test-game-brand run <brand> --range 1-5` → 預期：
 - `games.jsonl` 5 行、全 `PASS`，每行含 `win` / `before_read_time` / `spin_time` / `after_read_time`（三時間遞增、格式 `YYYY-MM-DD HH:MM:SS`）
 - 每款 `delta ≈ -50` 且 `delta ≈ win - bet`（該次 bet=50），5 款總 delta ≈ **-250**
-- `screenshots/` 有 g001..g005 的 loaded / bal-before / spin / bal-after 共 20 張
+- 每款每列的 `screenshots` 欄都列出實際存下的截圖（常見 loaded / bal-before / spin / bal-after，張數與命名以實際為準），檔案存在且為圖檔
 - 產出 `games.csv`，`run-summary.md` 含逐款明細表
 
 ## Test 3 — post mode（2026-06 品牌H 實測）

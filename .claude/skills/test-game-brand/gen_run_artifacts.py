@@ -26,7 +26,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import validate_games_jsonl as vg  # noqa: E402
 
 CSV_COLS = ["idx", "code", "name", "before_bal", "after_bal", "delta", "bet", "win",
-            "before_read_time", "spin_time", "after_read_time", "betid", "bo_gamename", "status"]
+            "before_read_time", "spin_time", "after_read_time", "betid", "bo_gamename", "status", "screenshots"]
 
 NON_PASS_HINT = ("> 非乾淨通過款是最該人工跟進的：區分「下注不成立/載入失敗（環境問題）」與"
                  "「讀不到餘額/卡住（測試面問題）」；附條件通過款有成立下注、後台應有落單；"
@@ -34,6 +34,9 @@ NON_PASS_HINT = ("> 非乾淨通過款是最該人工跟進的：區分「下注
 
 
 def cell(v):
+    if isinstance(v, list):      # screenshots：檔名陣列 → 分號相連（原樣輸出，不驗證；驗證在 screenshot_evidence）
+        j = ";".join(str(x) for x in v)
+        return "'" + j if j[:1] in ("=", "+", "-", "@") else j      # 防 Excel 把以公式字元開頭的格子當公式執行
     return "" if v in (None, "") else v
 
 

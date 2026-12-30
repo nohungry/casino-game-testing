@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import unicodedata
+import urllib.parse
 
 MINUS = "−"
 
@@ -705,6 +706,137 @@ def coverage_text(cov, level):
     return t
 
 
+# ---------- 截圖證據（驗證器與三支產生器共用的唯一解析器）----------
+SHOT_EXTS = (".png", ".jpg", ".jpeg")
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_JPEG_MAGIC = b"\xff\xd8\xff"
+SHOT_STATE_TEXT = {"ok": "有效", "missing": "檔案不存在", "empty": "檔案為 0 byte",
+                   "not_image": "內容不是圖檔（magic bytes 不符）", "bad_name": "檔名不合規則"}
+
+
+def shot_listing(report_dir):
+    """screenshots/ 目錄清單 {NFC 正規化名: [實際檔名…]}（同一 NFC 鍵可有多個實體檔，不互相覆蓋）；
+    一次 listdir，呼叫端存起來共用（驗證器、產生器各一次）。screenshots 不存在或讀不到＝空 dict。
+    NFC 對照是為了 macOS（檔名常為 NFD）上中文檔名不誤判 missing；大小寫不做任何折疊。"""
+    out = {}
+    try:
+        for n in sorted(os.listdir(os.path.join(report_dir, "screenshots"))):
+            out.setdefault(unicodedata.normalize("NFC", n), []).append(n)
+    except OSError:
+        return {}
+    return out
+
+
+def shot_pick(listing, name):
+    """列上檔名 → (實體檔名或 None, 是否 NFC 撞名無法決定)。精確名優先；沒有精確名才走 NFC 對照；
+    NFC 對到多個實體檔而沒有精確名＝撞名（不任選，呼叫端判 bad_name）。"""
+    cands = listing.get(unicodedata.normalize("NFC", name), [])
+    if name in cands:
+        return name, False
+    if len(cands) == 1:
+        return cands[0], False
+    return None, len(cands) > 1
+
+
+def shot_state(report_dir, name, listing=None):
+    """單一截圖檔名的狀態：ok／missing／empty／not_image／bad_name。
+    name 只做字串規則（非字串、空、含斜線或反斜線、含 ..、絕對路徑、副檔名非 png/jpg/jpeg ＝ bad_name）；
+    之後所有安全與內容檢查（非 symlink、realpath 為 screenshots 內的直接子檔、isfile、大小、magic bytes）
+    一律以「最終要開的實體檔名 actual」為對象，不信 name。
+    listing＝shot_listing() 的結果（不給就現列一次）；檔名須在清單內且大小寫完全一致（精確優先，其次 NFC 對照；
+    NFC 撞名多檔且無精確名＝bad_name）。"""
+    if not isinstance(name, str) or not name or name != name.strip():
+        return "bad_name"
+    if "/" in name or "\\" in name or ".." in name or "\x00" in name or os.path.isabs(name) or os.path.basename(name) != name:
+        return "bad_name"
+    if os.path.splitext(name)[1].lower() not in SHOT_EXTS:
+        return "bad_name"
+    sdir = os.path.join(report_dir, "screenshots")
+    if os.path.islink(sdir):          # screenshots 目錄本身是 symlink：可借別場目錄的證據，一律不認
+        return "bad_name"
+    base = os.path.realpath(sdir)
+    try:
+        # 大小寫完全一致才算存在：不分大小寫的檔案系統（Windows／macOS）上 G1.PNG 也開得到 g1.png，但換到別台就斷
+        if listing is None:
+            listing = shot_listing(report_dir)
+        actual, ambiguous = shot_pick(listing, name)
+        if ambiguous:
+            return "bad_name"
+        if actual is None:
+            return "missing"
+        path = os.path.join(base, actual)
+        if os.path.islink(path) or os.path.dirname(os.path.realpath(path)) != base:
+            return "bad_name"
+        if not os.path.isfile(path):
+            return "missing"
+        if os.path.getsize(path) <= 0:
+            return "empty"
+        with open(path, "rb") as f:
+            head = f.read(8)
+    except OSError:
+        return "missing"
+    if head.startswith(_PNG_MAGIC) or head.startswith(_JPEG_MAGIC):
+        return "ok"
+    return "not_image"
+
+
+def resolve_shots(report_dir, row, listing=None):
+    """列的截圖解析：回 (field, [(name, state)…])。field＝"missing"（無此欄／null）｜"not_list"｜"empty"｜"ok"（非空陣列）。
+    非字串元素以 repr 當名、state=bad_name。絕不從 idx 推檔名、不掃目錄。"""
+    if not isinstance(row, dict) or "screenshots" not in row or row.get("screenshots") is None:
+        return "missing", []
+    v = row["screenshots"]
+    if not isinstance(v, list):
+        return "not_list", []
+    if not v:
+        return "empty", []
+    if listing is None:
+        listing = shot_listing(report_dir)
+    return "ok", [((n if isinstance(n, str) else repr(n)), shot_state(report_dir, n, listing)) for n in v]
+
+
+def shot_links_html(report_dir, row, listing=None):
+    """明細表「截圖」欄：每檔相對連結 screenshots/<quote(name)>；缺檔標「缺」、無欄位標「無截圖」。
+    只有檔名規則合格（state 非 bad_name）的才給連結，bad_name 轉義後純文字。"""
+    field, items = resolve_shots(report_dir, row, listing)
+    if field != "ok":
+        return '<span style="color:#BC392C">無截圖</span>'
+    if listing is None:
+        listing = shot_listing(report_dir)
+    parts = []
+    for name, st in items:
+        if st == "bad_name":
+            parts.append(f'<span style="color:#BC392C">{esc(name)}（檔名不合規則）</span>')
+            continue
+        actual = shot_pick(listing, name)[0] or name       # href 指向實際被驗證的實體檔名（NFD 實體檔＋NFC 列名時才不會斷）；顯示文字仍是列上的 name
+        a = f'<a href="screenshots/{urllib.parse.quote(actual)}" target="_blank" rel="noopener">{esc(name)}</a>'
+        parts.append(a if st == "ok" else a + f'<span style="color:#BC392C">（缺：{esc(SHOT_STATE_TEXT[st])}）</span>')
+    return "<br>".join(parts)
+
+
+SHOT_COL_NOTE = "連結需與 screenshots 資料夾放在一起才能開啟"
+
+
+def shot_counts(report_dir, games):
+    """KPI：(列上引用且有效的不重複實體檔數, 目錄內未被引用的圖檔數)。未引用只數 screenshots/ 內副檔名為 png/jpg/jpeg 的一般檔。
+    NFC 撞名而無法決定指哪個檔時，兩個實體檔都不算被引用（都算未引用）。"""
+    listing = shot_listing(report_dir)
+    ref_ok, ref_files = set(), set()
+    for g in games:
+        _, items = resolve_shots(report_dir, g, listing)
+        for n, st in items:
+            actual, _amb = shot_pick(listing, n) if isinstance(n, str) else (None, False)
+            if actual is not None:
+                ref_files.add(actual)
+                if st == "ok":
+                    ref_ok.add(actual)
+    d = os.path.join(report_dir, "screenshots")
+    # 只數圖檔（png/jpg/jpeg 一般檔）：.DS_Store／Thumbs.db／txt 等雜檔不算「未被引用的截圖」
+    present = [f for fs in listing.values() for f in fs
+               if os.path.splitext(f)[1].lower() in SHOT_EXTS and os.path.isfile(os.path.join(d, f))]
+    return len(ref_ok), len([f for f in present if f not in ref_files])
+
+
 def present_level(all_green, vres):
     if all_green:
         return "ok"
@@ -718,7 +850,13 @@ def not_green_reason(vres, cov, limit=110):
     elif cov.get("reasons"):
         t = str(cov["reasons"][0])
     elif vres.get("error_count"):
-        t = f"格式驗證 {vres['error_count']} 項錯誤"
+        n_shot = ((vres.get("checks") or {}).get("screenshot_evidence") or {}).get("errors", 0)
+        if n_shot and n_shot == vres["error_count"]:
+            t = f"截圖證據不合格 {n_shot} 項（列上 screenshots 缺欄位、空陣列、檔案不存在、0 byte、非圖檔或檔名不合規則）"
+        elif n_shot:
+            t = f"格式驗證 {vres['error_count']} 項錯誤（含截圖證據不合格 {n_shot} 項）"
+        else:
+            t = f"格式驗證 {vres['error_count']} 項錯誤"
     else:
         t = "有非乾淨通過的列或檢查未通過"
     return t if len(t) <= limit else t[:limit] + "…"

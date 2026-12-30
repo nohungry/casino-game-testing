@@ -23,7 +23,8 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".claude", "skills", "qa-report"))
 from report_common import (CLEAN_PASS, CONDITIONAL_PASS, FAIL, RETEST_STATUSES, UNKNOWN,  # noqa: E402
-                           classify_status, esc, game_groups_ex, is_int, is_retest_status, retest_links, win_is_estimated)
+                           classify_status, esc, game_groups_ex, is_int, is_retest_status, resolve_shots, retest_links, shot_listing, shot_pick,
+                           SHOT_STATE_TEXT, win_is_estimated)
 
 SCHEMA_VERSION = 2
 MAX_EXAMPLES = 10           # 每條檢查最多保留幾筆範例（總數另計，截斷會標示）
@@ -45,7 +46,7 @@ CHECK_IDS = ("parse", "status_vocab", "required_fields", "row_shape", "shape_mix
              "idx_vs_spin_time", "retest_nested", "retest_of", "alias_conflict", "null_vs_zero",
              "pass_needs_measure", "bet_evidence", "win_consistency",
              "arith_settle", "immediate_debit",
-             "flow_kind", "record_gate", "rec_count")
+             "flow_kind", "record_gate", "rec_count", "screenshot_evidence")
 # 只產生 warning 的提醒類檢查：永不改 rc、永不擋全綠；報告以黃色提醒框列出 idx
 # 型態分流（run-meta 的 flow_kind；列上的 flow_kind 可覆寫，例如捕魚段的 crash 替補款覆寫成 spin）。
 # 缺＝錯誤、不給預設、不從 game_type 等自由文字推定（不得有用缺席定義的類別）。
@@ -76,6 +77,7 @@ CHECK_TITLES = {
     "immediate_debit": "bet_debited 為 true 時 immediate_bal ≈ before_bal − bet（容差 0.01）；對不上只提醒（warning）",
     "flow_kind": "run-meta 必須有 flow_kind（spin／live／fishing／other；缺或非枚舉＝錯誤，不給預設）；列上 flow_kind 覆寫也須在枚舉內",
     "record_gate": "真人／other 通過類列：bet_record_seen 為 true 或 rec_count_after == rec_count_before + 1（bet_debited 單獨不算）；捕魚以場為單位：場列 bet_record_seen 為 true 或筆數增加，否則只能是 PASS_PENDING_BO",
+    "screenshot_evidence": "每列 screenshots 為非空陣列（檔名相對 screenshots/），每個檔都存在、非 0 byte、內容是 PNG／JPEG、檔名無路徑；所有 status 與型態都適用，同一檔可被多列共用",
     "rec_count": "紀錄筆數一致性（真人／other／捕魚場列）：筆數須為非負整數；seen=true 但筆數沒增加、seen=false 但筆數增加＝錯誤；真人／other 增量 >=2＝錯誤（疑似重複下注）；捕魚 shots／shot_details 型別",
 }
 
@@ -201,7 +203,7 @@ def _rec_up(g, k):
     return ra > rb if k == "fishing" else ra == rb + 1
 
 
-def run_checks(items, bad, truncated_tail, nonblank, meta=None):
+def run_checks(items, bad, truncated_tail, nonblank, meta=None, report_dir=None):
     C = {c: Check(c) for c in CHECK_IDS}
     rows = [g for _, g in items]
     lines = [n for n, _ in items]
@@ -593,6 +595,26 @@ def run_checks(items, bad, truncated_tail, nonblank, meta=None):
                 cr.viol(lines[i], idx_of(i), "shot_details（逐發明細）必須是 object 的 list 或 null；逐發明細放在場列裡，不另開 games.jsonl 列")
             if passing and (g.get("rounds") != 1 or g.get("round") is not None):
                 cr.viol(lines[i], idx_of(i), f"捕魚一場一列：通過列應 rounds=1 且不用 round 形狀（實際 rounds={g.get('rounds')!r}、round={g.get('round')!r}）", "warn")
+    # --- screenshot_evidence：需要 report_dir 才能驗檔案；沒給（純記憶體呼叫）＝不評估，不假裝通過
+    cs = C["screenshot_evidence"]
+    if report_dir is None:
+        cs.note = "未提供 report_dir，無法驗截圖檔案"
+    else:
+        listing = shot_listing(report_dir)       # 整個檢查只 listdir 一次
+        for i, g in enumerate(rows):
+            cs.evaluated += 1
+            field, shots = resolve_shots(report_dir, g, listing)
+            if field != "ok":
+                why = {"missing": "沒有 screenshots 欄（或為 null）", "not_list": "screenshots 不是陣列",
+                       "empty": "screenshots 是空陣列"}[field]
+                cs.viol(lines[i], idx_of(i), f"{why}：每列至少要列 1 張截圖（含失敗列），檔名相對 screenshots/", tag=field)
+                continue
+            for name, st in shots:
+                if st != "ok":
+                    why = SHOT_STATE_TEXT[st]
+                    if st == "bad_name" and isinstance(name, str) and shot_pick(listing, name)[1]:
+                        why += "（NFC 同名多檔，無法決定指哪個）"
+                    cs.viol(lines[i], idx_of(i), f"截圖 {name}：{why}", tag=st)
     return C
 
 
@@ -653,7 +675,7 @@ def validate(report_dir):
         res.update(rc=2, fatal=str(e), profile=None, profile_source=None)
         return res
     res["rows"], res["bad_lines"] = len(items), len(bad)
-    C = run_checks(items, bad, trunc, nonblank, meta)
+    C = run_checks(items, bad, trunc, nonblank, meta, report_dir=report_dir)
     for cid in CHECK_IDS:
         j = C[cid].to_json()
         res["checks"][cid] = j

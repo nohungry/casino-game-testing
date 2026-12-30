@@ -40,6 +40,7 @@ python3 scripts/batch/append_batch.py --report-dir <report_dir> [--flow-kind spi
 | `delta` | 數字或 null | 可省略；省略且 before／after 都有時由 append 算 |
 | `betid` | 陣列或 null | 遊戲端注單號。**僅供對帳參考，append 不會用它推斷下注證據**；沒拿到填 `null` 或 `[]` |
 | `spin_time` | 字串或 null | `YYYY-MM-DD HH:MM:SS`（與後台同時區）或 ISO-8601，貼近點下注瞬間 |
+| `screenshots` | 字串陣列，**必填**（每列至少 1 張，失敗列也要） | 純檔名（不含 `/`、`\`、`..`，副檔名 png／jpg／jpeg），相對 `report_dir/screenshots/`；只列實際存下、真的存在的檔。驗證器 `screenshot_evidence` 逐檔檢查，缺／空／非圖檔＝錯誤、擋全綠；append 遇到沒回傳會印警告列出款號（不拒收，款已下注） |
 | `note` | 字串 | 異常細節。**不要寫餘額數字**：晚入帳校正會改餘額，說明裡的舊數字不會被改寫 |
 
 其餘欄位（耗時、手勢等診斷資訊；`LOAD_FAIL` 列例外，見下）可以自由多帶，append 會原樣寫進該列，不做硬編。`LOAD_FAIL` 多帶不在允許集合的非空鍵只影響參考標記（標「列上有下注跡象或無法判斷」，不自動重跑，status 不變）；`BET_NOT_PLACED` 多帶鍵或有下注跡象會被 append 降級為 `BET_UNCONFIRMED`。runner 自帶的 `rerun_marker` 一律被丟棄。
@@ -70,13 +71,13 @@ append 對回傳做的事（腳本作者要知道）：
 7. **等結算完**：等中獎動畫結束，**讀兩次一致**才算穩定。不得只用「值不再變」判完成。
 8. **讀 after 與 win**：讀 `after_bal`；畫面讀得到中獎金額就填 `win`，讀不到填 `null`。
 9. **讀紀錄筆數**：開遊戲內投注紀錄（或平台注單），看筆數是否多一筆 → `bet_record_seen`、`rec_count_after`；能取到注單號就填 `betid`。
-10. **截圖**：成功與失敗都截（路徑一律在 `report_dir/screenshots/` 下，完整路徑，不用裸檔名）。
+10. **截圖**：成功與失敗都截（路徑一律在 `report_dir/screenshots/` 下，完整路徑，不用裸檔名），**並把檔名（純檔名）列進回傳物件的 `screenshots`**；失敗列也要至少列 1 張。
 11. **退出**：回大廳，確認回得去再處理下一款。
 12. **回傳**：該款物件加進陣列；整批結束回傳陣列。批次中途失敗要回傳「已完成款的陣列」，**錯誤說明另放**（另存檔或印到 stderr／工具輸出），**不要混進陣列**：append 只收 JSON 陣列，每個元素都必須是一款的結果物件，混入說明字串或錯誤物件會整批拒收。不要整批丟掉（已下注的款不補回來就對不上帳）。
     - 🔴 **批次回傳遺失、或 append 被拒收時（瀏覽器工具斷線、輸出被截斷、append 退出 2），那些款可能已經下注**：被拒收時修正輸入後重新 append 同一批；回傳遺失時先到遊戲內投注紀錄（或後台注單）查這批每款是否已有注單，已有的依觀測補列（經 append 併入）。重複併入同一批回傳會被 append 的重複防線拒收。
     - 機械防線＝出批帳本：make_batch 每次出批先把本批款號累加進 run 目錄 `make_batch.state.json` 的 `issued_list_idx` 與每款出批次數 `issued_count`（只增不減），再寫批次腳本。待跑＝清單內從未出過批；**自動重跑**一款 ⇔ ① 出過批且結果檔有它的列、② 該款所有列的狀態都是 `LOAD_FAIL`（只限 `LOAD_FAIL`；`BET_NOT_PLACED` 是點過下注後才判、扣款可能延後，不自動重跑，列出原因由使用者 `--rerun`）、③ 該款每一列的參考標記都是「列上未見下注跡象（僅供參考）」、④ 帳本記的出批次數 < 2（上限 1 次，數帳本不數結果列，`--rerun` 也計次）。批次＝待跑款優先、自動重跑款在後（合計佔 `-n`），`--rerun` 款附在後面不佔 `-n`。「自動重跑」只代表列上未見跡象，不代表確定沒下注。出過批但**沒有結果列**的款（回傳遺失、append 被拒收、遲到的舊批回傳只補一部分）永不自動回來，每次 🔴 列出，要重跑只能由**使用者**以 `--rerun <款號,...>` 指定（拒收清單外款號與已是通過類的款），**AI 編排層不得自行帶 `--rerun`**。不符自動條件的非通過款（已達重試上限、列上有下注跡象或無法判斷：<鍵>、狀態不在範圍）列在「不自動重跑的非通過款」並附原因。連跑兩次 make_batch 中間沒 append，第二次拿到的是新款而不是同一批。帳本不在但 run 目錄有 run-meta 或結果檔有列、帳本讀不出來或缺欄位（含舊格式：沒有 `issued_list_idx`／`issued_count`）→ 退出 2（錯誤訊息不建議刪帳本）。**新 run 目錄的第一次出批要帶 `--first-batch`**（只在帳本不存在且結果檔不存在或 0 列時放行；編排層只在新建 run 目錄後的第一次 make_batch 帶，之後不得再帶；與 `--rerun` 不同，不需使用者指定；帳本已存在或結果檔有列時帶它一律退出 2）。
     - 🔴 不要手動刪除、還原或編輯 `make_batch.state.json`；需要重來就開新的 run 目錄。
-    - 🔴 **`LOAD_FAIL` 列只回身分、狀態、說明**（`list_idx`、`code`、`name`／`game_name`、`status`、`note`／`error_*`、`fail_stage` 等），**不帶** `rounds_attempted`、`rounds_count`、`retries`、`before_read_time`／`after_read_time`、餘額、`spin_time`、注單號：這些欄位不在參考標記的允許集合內，一帶就不會被自動重跑（`bet` 為 0 或 null 仍可自動重跑，但建議不帶）。照這個格式寫的新腳本，乾淨的載入失敗才會被自動重跑；**舊格式列（歷史腳本寫死的 `retries`、`rounds_attempted` 等，可能代表下注回合）不會被自動重跑**，要重跑由使用者以 `--rerun` 指定。append 會把當下對該列的判斷落檔成 `rerun_marker`（`no_trace`／`trace_or_unknown`），make_batch 不會把「有跡象」覆蓋成「未見」。
+    - 🔴 **`LOAD_FAIL` 列只回身分、狀態、說明**（`list_idx`、`code`、`name`／`game_name`、`status`、`note`／`error_*`、`fail_stage`、`screenshots` 等），**不帶** `rounds_attempted`、`rounds_count`、`retries`、`before_read_time`／`after_read_time`、餘額、`spin_time`、注單號：這些欄位不在參考標記的允許集合內，一帶就不會被自動重跑（`bet` 為 0 或 null 仍可自動重跑，但建議不帶）。照這個格式寫的新腳本，乾淨的載入失敗才會被自動重跑；**舊格式列（歷史腳本寫死的 `retries`、`rounds_attempted` 等，可能代表下注回合）不會被自動重跑**，要重跑由使用者以 `--rerun` 指定。append 會把當下對該列的判斷落檔成 `rerun_marker`（`no_trace`／`trace_or_unknown`），make_batch 不會把「有跡象」覆蓋成「未見」。`screenshots` 在 `_rerun.py` 的允許集合內，LOAD_FAIL 列帶它不影響自動重跑（失敗列仍必須有截圖，否則驗證器擋綠）。
     - 已知限制：**帳本與結果檔一起消失等同新的 run，工具無從得知**；runner 實際下了注卻只回一列乾淨 `LOAD_FAIL` 時參考標記看不出來；適用範圍僅電子、一款一輪（真人、捕魚等以遊戲內／平台紀錄為閘門的型態不適用）。
     - 🔴 **換清單、重編號、改 code 或名稱，要開新的 run 目錄**：清單指紋與狀態檔不符、結果檔檔名不符、`--results` 不在 `--report-dir` 內、帳本不在但 run 目錄已有 run-meta 或結果列、清單內非 null 的 `code` 重複，都退出 2。
     - 🔴 **重複 append 的偵測盲區**：重複偵測靠同款 `spin_time` 相同或 `betid` 有交集；兩者皆空（null／空字串）的批次被重複 append 偵測不到，會多出一列重複的結果（同款同一局被算兩列，局數與餘額鏈都會被污染）。

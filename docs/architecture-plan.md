@@ -130,7 +130,7 @@ flowchart TD
     ├── run-summary.md
     ├── games.jsonl / games.csv / full-game-list.json / run-meta.json
     ├── reconcile.md / qa-report.html / qa-report-simple.html
-    ├── screenshots/g{NNN}-{loaded|bal-before|spin|bal-after}.png
+    ├── screenshots/g{idx}-*.png                 # 實際存下的截圖，由各列 screenshots 欄列出（張數與命名不固定）
     └── backoffice/
 ```
 

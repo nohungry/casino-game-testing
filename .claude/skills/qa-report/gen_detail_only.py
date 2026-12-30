@@ -6,7 +6,7 @@ import argparse, html, json, os, sys
 from report_common import (CLEAN_PASS, CONDITIONAL_PASS, FAIL, UNKNOWN, betid_str, classify_status, idx_sort_key,
                            load_games_ex, num, status_warnings_html, summarize_games, ambiguity_note, nonclean_note,
                            coverage_check, final_all_green, gate_html, load_game_list_ex, load_run_meta,
-                           FATAL_NOTE, ROWSTATE_NOTE, coverage_text, present_level)
+                           FATAL_NOTE, ROWSTATE_NOTE, coverage_text, present_level, SHOT_COL_NOTE, shot_links_html, shot_listing)
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts"))
 import validate_games_jsonl as vg
@@ -77,6 +77,7 @@ def disp_name(g):
         return f'{esc(fe)}{sub}'
     return esc(orig)
 
+SHOT_LISTING = shot_listing(rd)
 rows = []
 for g in games:
     st = g.get("status") or "?"
@@ -100,6 +101,7 @@ for g in games:
         f'<td class="t">{esc(g.get("spin_time") or "")}</td>'
         f'<td class="bid">{betid(g)}</td>'
         f'<td><span class="st {st_cls}">{esc(st)}</span></td>'
+        f'<td class="shots">{shot_links_html(rd, g, SHOT_LISTING)}</td>'
         f'<td class="note">{esc(g.get("note") or "")}</td>'
         "</tr>")
 
@@ -154,10 +156,11 @@ tbody tr:nth-child(even){{background:#f7f9fb}}
   <span>後台輸贏合計 <b class="{ ('pos' if level == 'ok' else '') if n_wl>0 else 'neg' }">{signed(round(n_wl,2))}</b></span>
 </div>
 {vg.banner_html(vres)}{gate_html(cov)}{amb_html}{status_warnings_html(summ, bad_lines)}
+<div class="sub">「截圖」欄為各列原始截圖連結；{esc(SHOT_COL_NOTE)}。</div>
 <table><thead><tr>
 <th class="n">編號</th><th class="n">代碼</th><th>遊戲名</th><th class="n">投注</th>
 <th class="n">進入前</th><th class="n">進入後</th><th class="n">delta</th><th class="n">後台輸贏</th>
-<th>投注時間</th><th>注單號</th><th>{'狀態（未驗證，不可採信）' if level == 'fatal' else '狀態'}</th><th>備註</th>
+<th>投注時間</th><th>注單號</th><th>{'狀態（未驗證，不可採信）' if level == 'fatal' else '狀態'}</th><th>截圖</th><th>備註</th>
 </tr></thead><tbody>
 {''.join(rows)}
 </tbody></table>

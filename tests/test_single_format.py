@@ -25,6 +25,8 @@ MAKE = os.path.join(ROOT, "scripts", "batch", "make_batch.py")
 sys.path.insert(0, QA)
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 import report_common as rc  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _shots import give_shots  # noqa: E402
 import validate_games_jsonl as vg  # noqa: E402
 
 
@@ -74,7 +76,7 @@ class Dir:
 
     def write_rows(self, rows):
         with open(os.path.join(self.rd, "games.jsonl"), "w", encoding="utf-8") as f:
-            for r in rows:
+            for r in give_shots(self.rd, list(rows)):
                 f.write(json.dumps(r, ensure_ascii=False) + "\n")
 
     def init(self, *args):
@@ -87,7 +89,11 @@ class Dir:
     def snap(self):
         out = {}
         for fn in sorted(os.listdir(self.rd)):
-            with open(os.path.join(self.rd, fn), "rb") as f:
+            fp = os.path.join(self.rd, fn)
+            if os.path.isdir(fp):
+                out[fn] = sorted(os.listdir(fp))
+                continue
+            with open(fp, "rb") as f:
                 out[fn] = f.read()
         return out
 
