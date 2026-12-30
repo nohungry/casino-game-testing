@@ -485,7 +485,7 @@ class EveryField(unittest.TestCase):
         self.assertEqual(len(self.content(first, "fill/log.jsonl")), len(batches))
         added = load(first, "fill", f"batch-{self.made.supplements_batch}.json")  # 補測的項目加進 Case 分頁的那一批：乙站還沒有結果，它的格子留空
         self.assertEqual((added["purpose"], [cell["value"] for cell in added["cells"]]), ("甲 的補測項目", ["4", "遊戲動畫", "看畫面", "正常顯示", "PASS", "全檢表補測"]))
-        self.assertEqual(sorted(os.listdir(os.path.join(first, "bug-images"))), ["示範站_02.jpg"])
+        self.assertEqual(sorted(os.listdir(os.path.join(first, "bug-images"))), ["甲_02.jpg"])
         self.assertIn("same_as", load(self.made.other, "plan-screen.json"))
         self.assertEqual(len(load(first, "session.json")["run"]["sessions"]), 2)
 

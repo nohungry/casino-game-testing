@@ -407,14 +407,14 @@ class Batch:
             self.cells.append({"row": row, "col": self.sheet.cols[name], "value": value, "about": f"第 {number} 號的{COLUMNS[name]}", **more})
 
     def add_new(self, one, written, number, row):
-        text, label = composed(one, written), one["sites"][0]
+        text = composed(one, written)
         for name, value in (("no", str(number)), ("date", self.sheet.date_text(common.now_ts()[:10])), ("site", self.sheet.site_text(one["sites"])),
                             ("type", written["bug_type"]), ("provider", one["provider"]), ("text", text),
                             ("repeat", written.get("repeat") or CHOICES["repeat"][0])):
             self.cell(row, name, value, number)
-        self.add_images(one, number, row, [], label, 0)
+        self.add_images(one, number, row, [], 0)
         self.bugs.append({"key": one["key"], "no": number, "provider": one["provider"], "label": one["label"], "sites": one["sites"], "games": one["games"], "text": text,
-                          "shots": one["shots"], "image_site": label, "cells": [common.a1(row, self.sheet.cols[name]) for name in bug_rules.REQUIRED]})
+                          "shots": one["shots"], "cells": [common.a1(row, self.sheet.cols[name]) for name in bug_rules.REQUIRED]})
 
     def add_site(self, one):
         bug, names = self.run.log.registered[one["key"]], self.run.names(one["provider"])
@@ -425,14 +425,14 @@ class Batch:
         if sorted(bug_rules.sites_in(now)) != sorted(bug["sites"]):
             return self.skip(one, f"第 {bug['no']} 號的站點現在是「{now}」，不是登記時的「{'/'.join(bug['sites'])}」；請測試人員看過，自己加上站點")
         self.cell(row, "site", self.sheet.site_text(one["sites"]), bug["no"], was=now)
-        self.add_images(one, bug["no"], row, self.sheet.lines(row, "images"), bug["image_site"], len(bug["shots"]))
+        self.add_images(one, bug["no"], row, self.sheet.lines(row, "images"), len(bug["shots"]))
         self.bugs.append({**bug, "sites": one["sites"], "shots": one["shots"], "cells": [common.a1(row, self.sheet.cols["site"])]})
 
-    def add_images(self, one, number, row, already, site, count):
-        """圖片格寫完以後應該顯示的檔名。貼上的檔名不會變成連結，所以由 AI 在那一格用 @ 插入，這裡只供核對。"""
+    def add_images(self, one, number, row, already, count):
+        """圖片格寫完以後應該顯示的檔名：遊戲商名稱（不帶類型）_編號，同一筆的第二張起加 _2、_3，例如 甲_01、甲_01_2。貼上的檔名不會變成連結，所以由 AI 在那一格用 @ 插入，這裡只供核對。"""
         if not self.with_images:
             return
-        shots, start = [shot["path"] for shot in self.run.new_shots(one)], f"{common.safe_name(site)}_{number:02d}"
+        shots, start = [shot["path"] for shot in self.run.new_shots(one)], f"{common.safe_name(bug_rules.short_name(one['provider']))}_{number:02d}"
         names = [f"{start}{f'_{n}' if n > 1 else ''}{os.path.splitext(path)[1].lower()}" for n, path in enumerate(shots, count + 1)]
         self.images.update(zip(names, shots))
         self.recomputed.append({"row": row, "col": self.sheet.cols["images"], "value": "\n".join([*already, *names]), "about": f"第 {number} 號的圖片", "add": names})

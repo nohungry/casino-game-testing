@@ -153,6 +153,12 @@ class SiteResults:
 # ---- 說明的文字 ----
 
 
+def short_name(provider):
+    """遊戲商名稱去掉最後的類型（甲電子 是 甲），截圖的檔名用。沒有寫類型、或去掉以後沒有字的，是原本的名稱。"""
+    shorter = (provider.removesuffix(kind).strip() for kind in common.TYPES if provider.endswith(kind))
+    return next(filter(None, shorter), provider)
+
+
 def full_text(provider, games, text, lines):
     """問題說明的全部文字：第一行是遊戲商、遊戲、問題，下注類的後面接 bet_lines()。"""
     return "\n".join([" ".join(filter(None, (provider, "、".join(games), text))), *lines])

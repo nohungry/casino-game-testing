@@ -715,7 +715,7 @@ Bug 的紀錄都放在第一站的資料夾；`findings.jsonl` 各站記各站�
 |---|---|
 | `written` 寫好的說明 | `key`、`way` 哪一種寫法（`text`、`same_as`、`not_a_bug`，或只補截圖的 `shots`）、`shots[]`（`site`、`path`、`sha256`）。`text` 另有 `text`、`bug_type` 類型、`repeat` 測試站複現、`lines` 下注的那幾行、`different`、`similar` 寫的時候表單上很像的那幾筆；`same_as` 另有 `same_as`，對到表單的列時多 `text`（那一列的說明）；`not_a_bug` 另有 `not_a_bug`。再寫一次，用最新的一筆 |
 | `decided` 測試人員的決定 | `key`、`register` 要不要登記、`quote` 原話、`covers` 當時看到的是哪幾站、哪幾款遊戲；之後多看到的要再問 |
-| `batch` 做成一批 | `batch` 第幾批（`fill/batch-<編號>.json`）、`bugs[]` 這一批的每一筆：`key`、`no` Buglist 的編號、`provider`、`label`、`sites`、`games`、`text` 寫進表單的整段說明、`shots`、`image_site` 圖片檔名用哪一站的名稱、`cells` 寫的格子。那一批核對過（`fill/log.jsonl`），寫成的就是已經登記 |
+| `batch` 做成一批 | `batch` 第幾批（`fill/batch-<編號>.json`）、`bugs[]` 這一批的每一筆：`key`、`no` Buglist 的編號、`provider`、`label`、`sites`、`games`、`text` 寫進表單的整段說明、`shots`、`cells` 寫的格子。那一批核對過（`fill/log.jsonl`），寫成的就是已經登記 |
 
 ### bugs-&lt;遊戲商&gt;.json
 
@@ -727,7 +727,7 @@ Bug 的紀錄都放在第一站的資料夾；`findings.jsonl` 各站記各站�
 
 ### bug-images/
 
-`bugs.py rows` 把要上傳的截圖複製到這裡，檔名改成 `<站點>_<編號>`（編號補成兩位數；同一筆好幾張時後面加 `_2`、`_3`），再由 AI 上傳到這次給的雲端資料夾。這次沒有給資料夾，或 Buglist 沒有圖片那一欄，就不複製，Bug 只寫文字。
+`bugs.py rows` 把要上傳的截圖複製到這裡，檔名改成 `<遊戲商>_<編號>`（遊戲商名稱去掉最後的類型；編號是 Buglist 的編號，補成兩位數；同一筆好幾張時後面加 `_2`、`_3`。例如 `甲_01.png`、`甲_01_2.png`），再由 AI 上傳到這次給的雲端資料夾。這次沒有給資料夾，或 Buglist 沒有圖片那一欄，就不複製，Bug 只寫文字。
 
 ## 15. 填表（fill/）
 

@@ -22,7 +22,7 @@ MOTION, NAME, VENDOR, PICTURE = "電子/測試內容/遊戲動畫#1", "電子/�
 KEY = "甲:" + MOTION
 HEAD = ["編號", "日期", "站點", "類型", "遊戲商", "問題說明", "圖片/影片", "處理狀態", "測試站複現", "trello卡片連結", "備註"]
 LISTED = [
-    ["1", "2026/12/20", "示範站", "前台畫面", "甲", "甲 G9 說明頁打開是空白的", "示範站_01.png", "已修復", "可複現", "", ""],
+    ["1", "2026/12/20", "示範站", "前台畫面", "甲", "甲 G9 說明頁打開是空白的", "甲_01.png", "已修復", "可複現", "", ""],
     ["2", "2026/12/21", "示範站", "遊戲", "乙", "乙 載入時停在一半", "", "", "可複現", "", ""],
     ["3", "2026/12/21", "示範站", "投注相關", "甲", "甲 G9 派彩以後餘額沒有更新\n注單號：N9\n下注帳號 member01，注單日期 2026/12/21", "", "", "可複現", "", ""],
 ]
@@ -535,7 +535,7 @@ class Writing(Registering):
         self.not_written("還沒寫好", text=None, same_as="甲:case/1")
         self.rows()
         self.assertEqual(self.batch()[0]["F5"], "甲 G1 轉軸沒有轉動的效果")
-        self.assertEqual(self.batch()[1]["G5"], "示範站_04.png\n示範站_04_2.png")  # 併過來的截圖也放上去
+        self.assertEqual(self.batch()[1]["G5"], "甲_04.png\n甲_04_2.png")  # 併過來的截圖也放上去
         self.assertNotIn("A6", self.batch()[0])
 
     def test_one_that_was_merged_and_then_declined(self):
@@ -829,15 +829,22 @@ class Rows(Registering):
         r = self.rows()
         cells, shown = self.batch()
         self.assertEqual(cells, {"A5": "4", "B5": time.strftime("%Y/%m/%d"), "C5": "示範站", "D5": "遊戲", "E5": "甲", "F5": "甲 G1、G2 轉軸沒有轉動的效果", "I5": "可複現"})
-        self.assertEqual(shown, {"G5": "示範站_04.png\n示範站_04_2.jpg"})
+        self.assertEqual(shown, {"G5": "甲_04.png\n甲_04_2.jpg"})
         found = last_json(r)
         self.assertEqual((found["batch"], found["upload"]["files"], found["image_cells"], found["skipped"]),
-                         (1, ["示範站_04.png", "示範站_04_2.jpg"], [{"cell": "G5", "add": ["示範站_04.png", "示範站_04_2.jpg"]}], []))
-        self.assertEqual(read_bytes(os.path.join(found["upload"]["folder"], "示範站_04.png")), read_bytes(os.path.join(self.session, self.shot)))
+                         (1, ["甲_04.png", "甲_04_2.jpg"], [{"cell": "G5", "add": ["甲_04.png", "甲_04_2.jpg"]}], []))
+        self.assertEqual(read_bytes(os.path.join(found["upload"]["folder"], "甲_04.png")), read_bytes(os.path.join(self.session, self.shot)))
         for words in ("https://drive.google.com/drive/folders/FOLDER0001", "sheet_batch.py show", "--batch 1", "bugs.py done"):
             self.assertIn(words, r.stdout)
         self.assertEqual(self.state(), ("in_batch", "在第 1 批，還沒核對完"))
         self.not_written("在第 1 批")
+
+    def test_file_names_use_the_provider_without_its_type(self):
+        names = {"甲電子": "甲", "甲 小遊戲": "甲", "甲真人": "甲", "甲": "甲", "電子": "電子", "甲電子2": "甲電子2", "電子甲": "電子甲"}
+        self.assertEqual({name: bug_rules.short_name(name) for name in names}, names)
+        with mock.patch.object(bug_rules, "short_name", side_effect=lambda provider: f"{provider}/丙"):  # 檔名用的是它的回傳值，不能放在檔名裡的字換成 _
+            self.rows()
+        self.assertEqual(self.batch()[1], {"G5": "甲_丙_04.png\n甲_丙_04_2.jpg"})
 
     def test_without_an_image_folder(self):
         found = last_json(self.rows(folder=None))
@@ -873,7 +880,7 @@ class Rows(Registering):
     def test_the_first_bug_of_a_new_list(self):
         self.list(BLANK[0])
         found = last_json(self.rows())
-        self.assertEqual((self.batch()[0]["A2"], self.batch()[1]["G2"]), ("1", "示範站_01.png\n示範站_01_2.jpg"))
+        self.assertEqual((self.batch()[0]["A2"], self.batch()[1]["G2"]), ("1", "甲_01.png\n甲_01_2.jpg"))
         self.assertEqual(self.batch()[0]["I2"], "可複現")
         self.assertNotIn("測試站複現", "".join(found["notes"]))
 
@@ -1134,12 +1141,12 @@ class Sites(Registering):
         self.bug("decide", "--key", KEY, "--register", "no", stdin="不用", session=self.second)
         self.assertEqual([os.path.exists(os.path.join(session, "bugs.jsonl")) for session in self.sessions], [True, False])
 
-    def test_numbers_and_file_names_use_the_first_site(self):
+    def test_a_problem_only_the_second_site_has(self):
         self.certain("G1", session=self.second)
         shot = common.absolute(os.path.join(self.second, evidence(self.second)))
         self.write(shots=[shot])
         self.rows()
-        self.assertEqual((self.batch()[0]["C5"], self.batch()[1]["G5"]), ("乙站", "乙站_04.png"))
+        self.assertEqual((self.batch()[0]["C5"], self.batch()[1]["G5"]), ("乙站", "甲_04.png"))
 
     def test_another_site_sees_it_after_it_was_registered(self):
         self.certain("G1", session=self.first)
@@ -1156,7 +1163,7 @@ class Sites(Registering):
         self.write(type=None, text=None, shots=[common.absolute(os.path.join(self.second, evidence(self.second)))])
         self.assertEqual(self.state()[0], "written")
         self.rows()
-        self.assertEqual(self.batch(2), ({"C5": "甲站/乙站"}, {"G5": "甲站_04.png\n甲站_04_2.png"}))
+        self.assertEqual(self.batch(2), ({"C5": "甲站/乙站"}, {"G5": "甲_04.png\n甲_04_2.png"}))
         self.assertEqual(self.pasted(2)["registered"], [{"no": 4, "key": KEY}])
         self.assertEqual((self.state()[0], self.candidates()[KEY]["sites"]), ("registered", ["甲站", "乙站"]))
 
@@ -1195,7 +1202,7 @@ class Sites(Registering):
         self.write(keys[0], text="載入圖不清楚")
         self.write(keys[1], text=None, same_as=keys[0], shots=[found["shots"][0]])
         self.rows()
-        self.assertEqual((self.batch()[0]["C5"], self.batch()[1]["G5"]), ("甲站/乙站", "甲站_04.png\n甲站_04_2.png"))
+        self.assertEqual((self.batch()[0]["C5"], self.batch()[1]["G5"]), ("甲站/乙站", "甲_04.png\n甲_04_2.png"))
         self.assertFalse(os.path.exists(os.path.join(self.second, "bugs.jsonl")))
 
 
