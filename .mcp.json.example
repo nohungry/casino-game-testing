@@ -4,6 +4,22 @@
       "command": "npx",
       "args": ["-y", "@playwright/mcp@latest", "--browser", "chromium", "--config", "./playwright-mcp.config.json"]
     },
+    "playwright-2": {
+      "command": "npx",
+      "args": ["-y", "@playwright/mcp@latest", "--browser", "chromium", "--config", "./playwright-mcp.config.json", "--isolated"]
+    },
+    "playwright-3": {
+      "command": "npx",
+      "args": ["-y", "@playwright/mcp@latest", "--browser", "chromium", "--config", "./playwright-mcp.config.json", "--isolated"]
+    },
+    "playwright-4": {
+      "command": "npx",
+      "args": ["-y", "@playwright/mcp@latest", "--browser", "chromium", "--config", "./playwright-mcp.config.json", "--isolated"]
+    },
+    "playwright-mobile": {
+      "command": "npx",
+      "args": ["-y", "@playwright/mcp@latest", "--browser", "chromium", "--device", "iPhone 15", "--isolated"]
+    },
     "chrome-devtools": {
       "command": "npx",
       "args": ["-y", "chrome-devtools-mcp@latest"]
