@@ -790,6 +790,29 @@ class Reports(unittest.TestCase):
                 self.assertIn("run-meta.json", lines[0])
 
 
+class InitStakeMode(unittest.TestCase):
+    """init 只收 sample／lowest：寫錯的值它之後不會覆蓋，當場擋下。"""
+
+    def init(self, value):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        done = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "init_run_meta.py"), "--report-dir", folder.name,
+                               "--flow-kind", "spin", "--extra", json.dumps(value), "--game", "遊戲1"],
+                              capture_output=True, text=True, encoding="utf-8")
+        return done, sorted(os.listdir(folder.name))
+
+    def test_only_the_two_values(self):
+        for value in ("lowset", "Sample", "LOWEST", " lowest", "", None, True, 1, ["sample"], {"a": 1}):
+            with self.subTest(value=value):
+                done, files = self.init({"stake_mode": value})
+                self.assertEqual((done.returncode, files), (2, []), done.stderr)
+                self.assertIn("stake_mode", done.stderr)
+        for extra in ({"stake_mode": "sample"}, {"stake_mode": "lowest"}, {"brand": "x"}):
+            with self.subTest(extra=extra):
+                done, files = self.init(extra)
+                self.assertEqual((done.returncode, files), (0, ["full-game-list.json", "run-meta.json"]), done.stderr)
+
+
 class Docs(unittest.TestCase):
     """文件裡的指令要跟程式相同。"""
 
