@@ -192,6 +192,18 @@ class Registering(unittest.TestCase):
         self.list(*rows)
         self.done("sheet_batch.py", "drop", "--session", self.session, "--batch", str(n), "--after", "buglist")
 
+    def edit(self, **cells):
+        """登記以後，有人改了表單上的幾格，例如 edit(D5="PC/MB")，再重新讀取；沒有給就只是重新讀取。"""
+        for position, value in cells.items():
+            self.shown[int(position[1:]) - 1][ord(position[0]) - ord("A")] = value
+        put_capture(self, os.path.join(self.session, "lists", "raw"), "buglist", self.shown, gid=GID)
+
+    def left(self, n):
+        """第 n 批不寫了，表單跟寫之前相同。"""
+        self.edit()
+        self.done("sheet_batch.py", "drop", "--session", self.session, "--batch", str(n), "--after", "buglist")
+        return last_json(self.bug("done", "--batch", str(n)))
+
     def registered(self, **over):
         """遊戲動畫在 G1 確定未通過，而且已經登記成第 4 號。"""
         self.certain()
@@ -744,6 +756,8 @@ class Betting(Registering):
         whole = bug_rules.full_text("甲", ["G1"], "餘額比應該的少", lines(["N1"], ["R1"], "member01", "2026/12/29"))
         self.assertEqual(whole, "甲 G1 餘額比應該的少\n注單號：N1\n局號 R1\n下注帳號 member01，注單日期 2026/12/29")
         self.assertEqual(bug_rules.problem_only(whole, ["甲", "G1"]), "餘額比應該的少")
+        self.assertEqual(bug_rules.bet_lines_in(whole), ["注單號：N1", "局號 R1", "下注帳號 member01，注單日期 2026/12/29"])
+        self.assertEqual(bug_rules.bet_lines_in("甲 G1 餘額比應該的少\n第二輪也是"), [])
 
     def test_many_games_go_on_the_last_line(self):
         """遊戲很多時名稱放在最後一行，第一行就看得到問題；全部的遊戲都有時只寫幾款。比對像不像時不看那一行。"""
@@ -756,6 +770,7 @@ class Betting(Registering):
                 whole = bug_rules.full_text("甲", games, "餘額比應該的少", bet, every)
                 self.assertEqual(whole.split("\n"), ["甲 餘額比應該的少", *bet, last])
                 self.assertEqual(bug_rules.problem_only(whole, ["甲", *games]), "餘額比應該的少")
+                self.assertEqual(bug_rules.bet_lines_in(whole), bet)
 
     def test_dates(self):
         for written, shown in (("2026-12-29", "2026/12/29"), ("2026/12/29", "2026/12/29"), ("2026-1-5", "2026/01/05"), ("2028/02/29", "2028/02/29")):
@@ -1268,18 +1283,6 @@ class OtherTest(DeviceColumn):
     def not_added(self, why, *shots, **over):
         return self.not_written(why, **{"type": None, "text": None, "shots": list(shots), **over})
 
-    def edit(self, **cells):
-        """有人改了表單上的幾格，例如 edit(D5="PC/MB")，再重新讀取；沒有給就只是重新讀取。"""
-        for position, value in cells.items():
-            self.shown[int(position[1:]) - 1][ord(position[0]) - ord("A")] = value
-        put_capture(self, os.path.join(self.session, "lists", "raw"), "buglist", self.shown, gid=GID)
-
-    def left(self, n):
-        """第 n 批不寫了，表單跟寫之前相同。"""
-        self.edit()
-        self.done("sheet_batch.py", "drop", "--session", self.session, "--batch", str(n), "--after", "buglist")
-        return last_json(self.bug("done", "--batch", str(n)))
-
     def test_the_screenshot_and_the_device_are_added(self):
         shot = self.shot()
         self.assertEqual(self.add(shot)["state"], "written")
@@ -1397,7 +1400,20 @@ class OtherTest(DeviceColumn):
         r = self.bug("done", "--batch", "2")
         self.assertEqual((last_json(r)["registered"], last_json(r)["not_registered"]), ([], [{"no": 4, "key": KEY}]))
         self.assertRegex(r.stdout, "第 4 號（遊戲動畫）沒有補好：.*重新執行 rows；不用補了.*shots 寫 \\[\\]")
-        self.assertEqual(self.state()[0], "written")
+        self.assertEqual(self.state(), ("written", f"第 4 號要補上{common.PLATFORMS[self.OTHER]}的截圖"))
+        self.rows()
+        self.assertEqual(self.batch(3), self.ONLY_PICTURE)
+
+    def test_the_text_was_changed_but_the_picture_was_not_put_in(self):
+        """說明換好了、圖片沒有放：記得的是新的說明。之後不補圖片、或再補別張，都找得到那一列，不會當成有人改過。"""
+        text = "甲 G1 停止鍵按了沒有反應"
+        self.add(self.shot(), text="停止鍵按了沒有反應")
+        self.rows()
+        self.edit(D5="PC/MB", G5=text)
+        self.done("sheet_batch.py", "check", "--session", self.session, "--batch", "2", "--after", "buglist", "--accept", stdin="圖不用放")
+        self.assertEqual(self.state(), ("written", f"第 4 號要補上{common.PLATFORMS[self.OTHER]}的截圖"))
+        self.assertEqual(self.add()["state"], "registered")
+        self.add(self.shot())
         self.rows()
         self.assertEqual(self.batch(3), self.ONLY_PICTURE)
 
@@ -1489,8 +1505,21 @@ class OtherTest(DeviceColumn):
     def test_only_the_screenshots_are_written(self):
         """類型、裝置這些不會跟著改：寫了就擋下，不能當成有改。"""
         for field, value in (("type", "前台畫面"), ("device", "PC/MB"), ("repeat", "無法複現"), ("same_as", 2), ("not_a_bug", "vague_message")):
-            with self.subTest(field):
-                self.not_added(f"第 4 號.*不要寫 {field}", self.shot(), **{field: value})
+            for text in (None, "轉軸停著不動"):
+                with self.subTest(field=field, text=text):
+                    self.not_added(f"第 4 號.*不要寫 {field}", self.shot(), text=text, **{field: value})
+
+    def test_with_a_new_text(self):
+        """補另一種裝置的截圖時，說明也可以一起換。只換說明、沒有要補的截圖，不行。"""
+        self.not_added("至少一張截圖", text="轉軸停著不動")
+        self.not_added("第 4 號.*另一種裝置", evidence(self.session), text="轉軸停著不動")
+        self.assertEqual(self.add(self.shot(), text="轉軸停著不動")["text"], "甲 G1 轉軸停著不動")
+        self.not_added("至少一張截圖", text="轉軸停著不動")  # 寫 [] 是不補了，不能只留下說明
+        self.assertEqual(self.state()[1], f"第 4 號要補上{common.PLATFORMS[self.OTHER]}的截圖、換掉說明")
+        self.rows()
+        self.assertEqual(self.batch(2), ({"D5": "PC/MB", "G5": "甲 G1 轉軸停著不動"}, {"H5": "甲_04.png\n甲_04_2.png"}))
+        self.pasted(2)
+        self.assertEqual(self.state(), ("registered", "第 4 號"))
 
     def test_the_row_is_not_there(self):
         self.add(self.shot())
@@ -1677,7 +1706,7 @@ class Sites(Registering):
         self.assertIn("乙站", why)
         self.assertRegex(last_json(self.rows())["skipped"][0]["why"], "乙站")
         self.not_written("乙站的截圖", type=None, text=None)
-        self.not_written("只要寫 shots", shots=[common.absolute(os.path.join(self.second, evidence(self.second)))])
+        self.not_written("不要寫 type", shots=[common.absolute(os.path.join(self.second, evidence(self.second)))])
         self.write(type=None, text=None, shots=[common.absolute(os.path.join(self.second, evidence(self.second)))])
         self.assertEqual(self.state()[0], "written")
         self.rows()
@@ -1687,22 +1716,37 @@ class Sites(Registering):
 
     def test_the_picture_of_the_second_site_was_not_put_in(self):
         """站點加上去了、圖片沒有放進去就結束那一批：再做一批，只剩圖片。那一站的截圖不能說不補。"""
-        self.add_second_site()
-        self.not_written("乙站的截圖", type=None, text=None, shots=[])
-        self.rows()
         without = lambda rows: [*rows[:4], [*rows[4][:6], "甲_04.png", *rows[4][7:]], *rows[5:]]
-        self.assertEqual(self.pasted(2, change=without, args=("--accept",), stdin="圖等一下再放")["not_registered"], [{"no": 4, "key": KEY}])
-        self.assertEqual(self.state()[0], "written")
+        self.seen_on_the_second_site()
+        for text in (None, "停止鍵按了沒有反應"):
+            with self.subTest(text):
+                self.write(**self.second_site(text=text))
+                self.not_written("乙站的截圖", type=None, text=None, shots=[])
+                n = last_json(self.rows())["batch"]
+                if text is None:
+                    self.left(n)
+        self.assertEqual(self.pasted(n, change=without, args=("--accept",), stdin="圖等一下再放")["not_registered"], [{"no": 4, "key": KEY}])
+        self.assertEqual(self.state(), ("written", "第 4 號要補上乙站的截圖"))
         self.rows()
-        self.assertEqual(self.batch(3), ({}, {"G5": "甲_04.png\n甲_04_2.png"}))
+        self.assertEqual(self.batch(n + 1), ({}, {"G5": "甲_04.png\n甲_04_2.png"}))
+        self.assertEqual(self.pasted(n + 1)["registered"], [{"no": 4, "key": KEY}])
+        self.assertEqual(self.state(), ("registered", "第 4 號"))
 
-    def add_second_site(self):
+    def seen_on_the_second_site(self, game="G1", **over):
+        """在甲站的 G1 登記過（over 是登記時寫的），後來乙站的 game 也看到。"""
         self.certain("G1", session=self.first)
-        self.write()
+        self.write(**over)
         self.rows()
         self.pasted()
-        self.certain("G1", session=self.second)
-        self.write(type=None, text=None, shots=[common.absolute(os.path.join(self.second, evidence(self.second)))])
+        self.certain(game, session=self.second)
+
+    def second_site(self, **over):
+        """乙站的截圖；over 是另外寫的，例如 text。"""
+        return {"type": None, "text": None, "shots": [common.absolute(os.path.join(self.second, evidence(self.second)))], **over}
+
+    def add_second_site(self):
+        self.seen_on_the_second_site()
+        self.write(**self.second_site())
 
     def test_the_registered_row_moved_or_is_gone(self):
         self.add_second_site()
@@ -1718,6 +1762,86 @@ class Sites(Registering):
                 found = last_json(self.rows())
                 self.assertIsNone(found["batch"])
                 self.assertRegex(found["skipped"][0]["why"], "第 4 號")
+
+    def test_a_new_text_when_a_site_is_added(self):
+        """加了站點，原本的說明不夠完整：可以一起換掉，跟自己原本的說明很像不用解釋。遊戲的名稱照現在看到的寫；核對時，那一格是這一批要寫的。"""
+        self.seen_on_the_second_site("G2")
+        self.assertIn("G2 也看到", self.candidates()[KEY]["changed"][0])
+        found = self.write(**self.second_site(text="轉軸沒有轉動的效果，\n 按鈕也是"))
+        text = "甲 G1、G2 轉軸沒有轉動的效果，\n按鈕也是"
+        self.assertTrue(bug_rules.alike("轉軸沒有轉動的效果", bug_rules.problem_only(text, ["甲", "G1", "G2"])))
+        self.assertEqual((found["state"], found["text"], self.state()[1]), ("written", text, "第 4 號要加上乙站、換掉說明"))
+        record = jsonl(self.first, "bugs.jsonl")[-1]
+        self.assertEqual((record["way"], record["text"], record["lines"], record["different"]), ("shots", "轉軸沒有轉動的效果，\n按鈕也是", [], None))
+        self.rows()
+        self.assertEqual(self.batch(2), ({"C5": "甲站/乙站", "F5": text}, {"G5": "甲_04.png\n甲_04_2.png"}))
+        self.left(2)
+        self.rows()
+        self.assertEqual(self.batch(3)[0], {"C5": "甲站/乙站", "F5": text})  # 沒有寫進去的，再做一批還是一樣
+        self.assertEqual(self.pasted(3)["registered"], [{"no": 4, "key": KEY}])
+        one = self.candidates()[KEY]
+        self.assertEqual((one["state"], one["why"], one["changed"]), ("registered", "第 4 號", []))
+        self.assertIsNone(last_json(self.rows())["batch"])
+
+    def test_the_text_stays_when_none_is_given(self):
+        self.seen_on_the_second_site("G2")
+        self.assertIsNone(self.write(**self.second_site())["text"])
+        self.rows()
+        self.assertEqual(self.batch(2)[0], {"C5": "甲站/乙站"})
+        self.pasted(2)
+        self.assertIn("G2 也看到", self.candidates()[KEY]["changed"][0])
+
+    def test_the_new_text_follows_the_same_rules(self):
+        self.seen_on_the_second_site()
+        for name, why, over in (("too_long", "一到兩句話", {"text": "轉軸不動。按鈕不動。背景不動。"}), ("hidden_by_the_browser", "不能有 =", {"text": "轉軸 = 不動"}),
+                                ("starts_with_the_provider", "不要用遊戲商開頭", {"text": "甲的轉軸不動"}), ("empty", "text 要寫問題是什麼", {"text": " "}),
+                                ("like_another_row", "第 2 列.*很像.*different.*測試人員決定", {"text": "說明頁打開是空白的"}),
+                                ("half_a_bet", "member 與 bet_date", {"text": "轉軸停著不動", "bill_nos": ["N1"]}),
+                                ("a_bet_without_a_text", "第 4 號.*不要寫 member、bet_date", {"member": "member01", "bet_date": "2026-12-29"}),
+                                ("another_field", "第 4 號.*不要寫 repeat", {"text": "轉軸停著不動", "repeat": "無法複現"})):
+            with self.subTest(name):
+                self.assertEqual(len(self.not_written(why, **self.second_site(**over))), 1)
+        self.not_written("乙站的截圖", type=None, text="轉軸停著不動")  # 有新的說明，一樣要有那一站的截圖
+        self.assertEqual(self.write(**self.second_site(text="說明頁打開是空白的", different="這一筆是遊戲裡面的說明頁"))["state"], "written")
+
+    def test_a_text_the_tester_changed_is_kept(self):
+        """登記以後，測試人員自己改過說明：不會換掉，要說出來；沒有寫 text 的照樣加站點與截圖。"""
+        self.seen_on_the_second_site()
+        mine, theirs = "甲 G1 轉軸沒有轉動的效果", "甲 G1 轉軸沒有轉動的效果，只有第三輪"
+        self.edit(F5=theirs)
+        problems = self.not_written("第 4 號的說明.*改過.*不要寫 text", **self.second_site(text="轉軸停著不動"))
+        self.assertIn(theirs, problems[0])
+        self.edit(F5=mine)
+        self.write(**self.second_site(text="轉軸停著不動"))
+        self.edit(F5=theirs)  # 寫好說明以後才改的
+        found = last_json(self.rows())
+        self.assertEqual((found["batch"], [each["key"] for each in found["skipped"]]), (None, [KEY]))
+        self.assertRegex(found["skipped"][0]["why"], "第 4 號的說明.*改過.*不要寫 text")
+        self.write(**self.second_site())
+        self.rows()
+        self.assertEqual(self.batch(2)[0], {"C5": "甲站/乙站"})
+
+    def test_bets_in_the_new_text(self):
+        """下注的那幾行：沒有重新寫就留著原本的，有寫就換掉。"""
+        bet, line = {"bill_nos": ["N1"], "member": "member01", "bet_date": "2026-12-29"}, "注單號：N1\n下注帳號 member01，注單日期 2026/12/29"
+        self.seen_on_the_second_site(text="派彩以後餘額沒有更新", different="遊戲不同", **bet)
+        self.assertEqual(self.shown[4][5], "甲 G1 派彩以後餘額沒有更新\n" + line)
+        for over, lines in (({}, line), ({"bill_nos": ["N1", "N2"], "member": "member02", "bet_date": "2026-12-30"}, "注單號：N1、N2\n下注帳號 member02，注單日期 2026/12/30")):
+            with self.subTest(over):
+                found = self.write(**self.second_site(text="派彩以後餘額少了 1.00", different="遊戲不同", **over))
+                self.assertEqual(found["text"], "甲 G1 派彩以後餘額少了 1.00\n" + lines)
+        self.rows()
+        self.pasted(2)
+        self.assertEqual(self.shown[4][5], "甲 G1 派彩以後餘額少了 1.00\n" + lines)
+
+    def test_the_new_text_is_the_one_known_later(self):
+        """換過說明以後，找那一列、決定不登記，看的都是新的說明。"""
+        self.seen_on_the_second_site()
+        self.write(**self.second_site(text="停止鍵按了沒有反應"))
+        self.rows()
+        self.pasted(2)
+        self.bug("decide", "--key", KEY, "--register", "no", stdin="不用")
+        self.assertIn("停止鍵按了沒有反應", load(self.home, "declined-bugs.json")["bugs"][0]["texts"])
 
     def test_findings_of_two_sites(self):
         keys = []

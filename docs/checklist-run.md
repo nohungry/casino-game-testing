@@ -722,13 +722,14 @@ Bug 的紀錄都放在第一站的資料夾；`findings.jsonl` 各站記各站�
 | `same_as` | 跟另一筆相同：表單的列號，或這次另一筆寫好的 `key`。寫列號的，截圖不會放進表單；要補在那一列，照下面的做法 |
 | `not_a_bug` | 不算 Bug：`game_art_english` 遊戲美術裡的英文、`vague_message` 中文但說得模糊的提示、`not_provided` 「遊戲商未提供」的欄位、`reel_click_spins` 點轉輪區會直接轉一局 |
 
-已經登記過的，之後只能補截圖，只寫 `key` 與 `shots`：
+已經登記過的，之後是補上去，寫 `key` 與 `shots`；原本的說明不夠完整時，加寫新的 `text`：
 
 - 後來另一站也看到（`add_site`）：那一站的截圖。
 - 另一種裝置也看到：電腦版與手機版是兩次測試，登記在同一本表單的同一列。在登記它的那一次測試補，`shots` 寫另一次測試的截圖，用完整路徑。只收同一本表單、同一間遊戲商、另一種裝置的那一次，而且放在它的 `evidence/` 裡；其他地方的截圖一律擋下。`bugs.py rows` 把那一列的裝置改成 `PC/MB`；那一列還沒有的站，也一起加上。
+- 新的 `text` 換掉原本的說明，規則跟新的一筆相同；`different` 與下注的四個欄位可以跟著寫，下注的沒有寫就留著原本的那幾行。遊戲的名稱照現在看到的寫。登記以後有人改過那一列的說明，就不換，程式會說現在寫的是什麼。只換說明、沒有要補的截圖，不能寫。
 - 補錯了、不用補了：還沒做成一批以前，`shots` 寫 `[]`，再執行一次。
 
-補的圖片接在原本的後面。圖片放好、核對過，才算補好。
+補的圖片接在原本的後面。圖片放好、核對過，才算補好。`type`、`device`、`repeat` 不能再寫。
 
 ### bugs.jsonl
 
@@ -736,9 +737,9 @@ Bug 的紀錄都放在第一站的資料夾；`findings.jsonl` 各站記各站�
 
 | `type` | 欄位 |
 |---|---|
-| `written` 寫好的說明 | `key`、`way` 哪一種寫法（`text`、`same_as`、`not_a_bug`，或替登記過的補截圖的 `shots`）、`shots[]`（`site`、`path`、`sha256`；另一次測試的多一個 `device`，是那一次測的裝置）。`text` 另有 `text`、`bug_type` 類型、`device` 裝置、`repeat` 測試站複現、`lines` 下注的那幾行、`different`、`similar` 寫的時候表單上很像的那幾筆；`same_as` 另有 `same_as`，對到表單的列時多 `text`（那一列的說明）與 `device`（沒有寫是 `null`）；`not_a_bug` 另有 `not_a_bug`。再寫一次，用最新的一筆 |
+| `written` 寫好的說明 | `key`、`way` 哪一種寫法（`text`、`same_as`、`not_a_bug`，或替登記過的補截圖的 `shots`）、`shots[]`（`site`、`path`、`sha256`；另一次測試的多一個 `device`，是那一次測的裝置）。`text` 另有 `text`、`bug_type` 類型、`device` 裝置、`repeat` 測試站複現、`lines` 下注的那幾行、`different`、`similar` 寫的時候表單上很像的那幾筆；`shots` 要換掉說明的，另有 `text`、`lines`、`different`；`same_as` 另有 `same_as`，對到表單的列時多 `text`（那一列的說明）與 `device`（沒有寫是 `null`）；`not_a_bug` 另有 `not_a_bug`。再寫一次，用最新的一筆 |
 | `decided` 測試人員的決定 | `key`、`register` 要不要登記、`quote` 原話、`covers` 當時看到的是哪幾站、哪幾款遊戲；之後多看到的要再問 |
-| `batch` 做成一批 | `batch` 第幾批（`fill/batch-<編號>.json`）、`bugs[]` 這一批的每一筆：`key`、`no` Buglist 的編號、`provider`、`label`、`sites`、`games`、`text` 寫進表單的整段說明、`shots`、`cells` 哪幾格都寫成了才算（補上去的，圖片格也算）。那一批核對過（`fill/log.jsonl`），寫成的就是已經登記 |
+| `batch` 做成一批 | `batch` 第幾批（`fill/batch-<編號>.json`）、`bugs[]` 這一批的每一筆：`key`、`no` Buglist 的編號、`provider`、`label`、`sites`、`games`、`text` 寫進表單的整段說明、`shots`、`cells` 哪幾格都寫成了才算。替登記過的補圖片時另有 `images`：`cell` 放在哪一格、`shots` 是哪幾張，沒有放好的之後還要補。那一批核對過（`fill/log.jsonl`），寫成的就是已經登記 |
 
 ### bugs-&lt;遊戲商&gt;.json
 

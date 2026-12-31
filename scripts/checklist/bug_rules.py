@@ -183,6 +183,11 @@ def bet_lines(bill_nos, round_nos, member, date):
     return [*([f"注單號：{numbers}"] if numbers else []), *([f"局號 {rounds}"] if rounds else []), *(["，".join(who + when)] if who or when else [])]
 
 
+def bet_lines_in(text):
+    """登記的說明（full_text）裡，下注的那幾行。"""
+    return [line for line in text.split("\n")[1:] if ADDED_LINE.match(line) and not line.startswith(GAMES_LINE)]
+
+
 def problem_only(text, names):
     """問題本身，用來比對是不是同一個：去掉程式加上的那幾行、遊戲商與遊戲的名稱（names）、標點。"""
     kept = " ".join(line for line in text.split("\n") if not ADDED_LINE.match(norm(line)))

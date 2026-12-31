@@ -16,7 +16,7 @@ import os
 import common
 import runs
 import sheet_batch
-from bug_rules import TO_DO, WHOLE_PROVIDER, WHY, SiteResults, alike, problem_only
+from bug_rules import TO_DO, WHOLE_PROVIDER, WHY, SiteResults, alike, full_text, problem_only
 from checks_validate import CHECKS, unreadable_lines
 from common import Refused
 
@@ -89,9 +89,15 @@ class Log:
         self.pending = {n: bugs for n, bugs in self.batches.items() if n in numbers and n not in self.checked}  # 批次檔壞了而刪掉的，要再做一批
 
     def registered_in(self, n):
-        """第 n 批裡登記了的；還沒核對的是空的。"""
-        lost = self.checked[n]["not_written"] if n in self.checked else None
-        return [] if lost is None else [bug for bug in self.batches[n] if not set(bug["cells"]) & set(lost)]
+        """第 n 批裡登記了的；還沒核對的是空的。補上去的圖片（images）沒有放好時，那幾張不算，之後還要補。"""
+        if n not in self.checked:
+            return []
+        lost, found = set(self.checked[n]["not_written"]), []
+        for bug in self.batches[n]:
+            if "images" in bug and bug["images"]["cell"] in lost:
+                bug = {**bug, "shots": [shot for shot in bug["shots"] if shot not in bug["images"]["shots"]]}
+            found += [] if set(bug["cells"]) & lost else [bug]
+        return found
 
     def add(self, kind, **content):
         common.append_jsonl(os.path.join(self.session, BUGS), {"type": kind, "ts": common.now_ts(), **content})
@@ -231,9 +237,28 @@ class Run:
         lacking = "、".join(label for label in more if label not in {shot["site"] for shot in new})
         if lacking:
             return "add_site", f"已經登記成第 {bug['no']} 號，{lacking}後來也看到，還沒有{lacking}的截圖"
-        devices = {shot.get("device") for shot in new}
-        adding = [*([f"加上{'、'.join(more)}"] if more else []), *(f"補上{name}的截圖" for device, name in common.PLATFORMS.items() if device in devices)]
+        waiting, devices = self.waiting(one["key"]) or {"shots": []}, {shot.get("device") for shot in new}
+        given = {shot["site"] for shot in waiting["shots"] if shot in new and "device" not in shot}
+        sites = [label for label in one["sites"] if label in given and label not in more]  # 站點加好了，只剩圖片還沒放好的
+        shots_of = [*sites, *(name for device, name in common.PLATFORMS.items() if device in devices)]
+        adding = [*([f"加上{'、'.join(more)}"] if more else []), *(f"補上{name}的截圖" for name in shots_of)]
+        adding += ["換掉說明"] if adding and self.new_text(one) else []
         return ("written", f"第 {bug['no']} 號要{'、'.join(adding)}") if adding else ("registered", f"第 {bug['no']} 號")
+
+    def waiting(self, key):
+        """寫好了、還沒寫進表單的那一筆紀錄：還沒登記的是它的說明；登記過的是要補的截圖，可能有新的說明（text）。沒有是 None。"""
+        bug, added = self.log.registered.get(key), self.log.added.get(key)
+        if not bug:
+            return self.log.written.get(key)
+        return added if added and any(shot not in bug["shots"] for shot in added["shots"]) else None
+
+    def new_text(self, one):
+        """要寫進表單的整段說明：寫好還沒登記的，或登記過、要換掉說明的。不用寫的是 None。"""
+        waiting, bug = self.waiting(one["key"]), self.log.registered.get(one["key"])
+        if not waiting or "lines" not in waiting:  # 沒有寫說明，或寫的是跟另一筆相同
+            return None
+        text = full_text(one["provider"], one["games"], waiting["text"], waiting["lines"], one["every_game"])
+        return None if bug and text == bug["text"] else text
 
     def new_shots(self, one):
         """還沒放進表單的截圖。"""

@@ -20,8 +20,8 @@ propose 的 state：
   to_write     確定的，還沒寫說明：用 write
   written      寫好了：用 rows 做成一批
   in_batch     已經做成一批，還沒核對完
-  registered   已經登記；changed 列出登記以後變了的地方，請測試人員看。另一種裝置也看到的，用 write 補那一次測試的截圖（只寫 key 與 shots），再用 rows
-  add_site     已經登記，後來另一站也看到：用 write 給那一站的截圖（只寫 key 與 shots），再用 rows 加上站點
+  registered   已經登記；changed 列出登記以後變了的地方，請測試人員看。另一種裝置也看到的，用 write 補那一次測試的截圖（寫 key 與 shots），再用 rows
+  add_site     已經登記，後來另一站也看到：用 write 給那一站的截圖（寫 key 與 shots），再用 rows 加上站點
   to_do        還要再測一次，或還沒複查
   ask          不確定、不屬於任何項目，或決定過不登記以後又在別的遊戲看到、看到的不同：請測試人員決定
   declined     測試人員決定過不登記（這次或以前）；他說要登記時用 decide --register yes
@@ -45,9 +45,10 @@ propose 的 state：
   shots 是 ["evidence/<檔名>", …]（--session 那一站的），別站的寫完整路徑；至少一張。
     替登記過的補截圖時，也收另一次測試的（電腦版與手機版是兩次測試）：同一本表單、同一間遊戲商、另一種裝置，放在那一次的 evidence/ 裡，寫完整路徑。
     rows 會把裝置改成 PC/MB。補錯了、不用補了：還沒執行 rows 以前，寫 [] 再執行一次
+    原本的說明不夠完整，加寫新的 text，rows 會換掉原本的；different 與下注的四個欄位可以跟著寫，下注的沒有寫就留著原本的那幾行。別的欄位不能寫
 
 會擋下的：不確定、也沒有測試人員同意的；測試人員決定過不登記的（以後的測試也算）；登記過、又沒有要補的；跟表單上同一間遊戲商的 Bug、
-  或這次寫好的另一筆很像，卻沒有寫 same_as 或 different 的；沒有截圖的，截圖不是這次測試的（上面說的另一次測試除外）；寫了注單號、局號、帳號或日期，卻沒有 member 與 bet_date 的；
+  或這次寫好的另一筆很像，卻沒有寫 same_as 或 different 的；沒有截圖的，截圖不是這次測試的（上面說的另一次測試除外）；登記以後有人改過說明，卻寫了新的 text 的；寫了注單號、局號、帳號或日期，卻沒有 member 與 bet_date 的；
   text 裡有 = & ; 的（瀏覽器工具會把這種內容遮住，讀回來核對不了）。
 只提醒、不擋下的：計畫寫這一項要下注才測得到（needs 有 bet），說明卻沒有下注帳號與日期。提醒印在前面，也放在 write 輸出的 reminders。
 
@@ -74,7 +75,7 @@ import runs
 import sheet_batch
 import sheet_capture
 from bug_records import FINDINGS, NOT_A_BUG, REGISTERING, STATES, Run, finding_key, place_of, read_declined, said_before, save_declined
-from bug_rules import COLUMNS, Buglist, alike, bet_lines, full_text
+from bug_rules import COLUMNS, Buglist, alike, bet_lines
 from checks_append import is_image
 from common import Refused, norm
 from shapes import is_one_line, is_texts
@@ -94,6 +95,7 @@ NOT_WRITTEN = ("計畫寫這一項要下注才測得到，說明裡卻沒有下�
 NOT_ON_THE_ROW = ("跟表單第 {} 列相同的，截圖不會放進表單。要補在那一列的話，對登記它的那一次測試執行 write：--session 給那一次的資料夾，"
                   "key 照那一次 propose 印的，shots 寫這幾張的完整路徑")
 TAKE_BACK = "不用補了的話，重新執行 write，shots 寫 []"
+WITH_TEXT = ("different", "bill_nos", "round_nos", "member", "bet_date")  # 替登記過的換掉說明（text）時，可以一起寫的
 
 
 def is_name(value):
@@ -256,8 +258,9 @@ def lines_about(number, one):
 
 def do_decide(run, a):
     one, _ = run.find(a.key)
-    written, register = run.log.written.get(a.key), a.register == "yes"
-    texts = list(dict.fromkeys([*([written["text"]] if written and written["way"] == "text" else []), *(entry["text"] for entry in one["seen"])]))
+    written, added, register = run.log.written.get(a.key), run.log.added.get(a.key, {}), a.register == "yes"
+    said = [*([written["text"]] if written and written["way"] == "text" else []), *([added["text"]] if "text" in added else [])]
+    texts = list(dict.fromkeys([*said, *(entry["text"] for entry in one["seen"])]))
     with common.locked_home():  # 先改共用的紀錄：寫不進去就什麼都不記，再執行一次就好
         run.declined = read_declined()
         if register:
@@ -272,14 +275,9 @@ def do_decide(run, a):
 
 
 def result_of(run, key):
-    """寫入以後，這個問題現在的狀態；寫好的附上要寫進表單的說明。"""
+    """寫入以後，這個問題現在的狀態；寫好的附上要寫進表單的說明，不換說明的是 None。"""
     one, _ = run.find(key)
-    written = run.log.written.get(key)
-    return {"key": key, "state": one["state"], "text": composed(one, written) if one["state"] == "written" and written else None}
-
-
-def composed(one, written):
-    return full_text(one["provider"], one["games"], written["text"], written["lines"], one["every_game"])
+    return {"key": key, "state": one["state"], "text": run.new_text(one) if one["state"] == "written" else None}
 
 
 # ---- 寫說明 ----
@@ -294,6 +292,11 @@ def read_buglist(session, name):
     tab = known or {"name": TAB, "gid": capture.get("gid")}
     capture = sheet_batch.read_tab(session, tab["gid"], name)
     return tab["gid"], tab["name"], Buglist({**capture, "rows": sheet_capture.marked_rows(capture)})  # 更早存的擷取檔裡，很長的數字還不是記號
+
+
+def tidy(text):
+    """去掉多餘的空白與空白的行。"""
+    return "\n".join(filter(None, map(norm, text.split("\n"))))
 
 
 def text_problems(provider, text):
@@ -336,14 +339,16 @@ def device_of(run, written, bug_type):
 
 
 def similar_ones(run, sheet, one, found, text):
-    """跟 text 很像的 Bug，表單上的與這次寫好的另一筆：[(給人看的說明, 比對用的文字)]。"""
-    names = run.names(one["provider"])
+    """跟 text 很像的 Bug，表單上的與這次寫好的另一筆：[(給人看的說明, 比對用的文字)]。登記過的，不算它自己那一列。"""
+    names, bug = run.names(one["provider"]), run.log.registered.get(one["key"])
+    mine = sheet.row_of(bug["no"]) if bug else None
     for row in sheet.similar(one["provider"], problem_only(text, names), names):
-        yield f"第 {row} 列（{sheet.text(row, 'text')}）", sheet.problem(row, names)
+        if row != mine:
+            yield f"第 {row} 列（{sheet.text(row, 'text')}）", sheet.problem(row, names)
     for key, other in found.items():
-        written = run.log.written.get(key)
-        if key != one["key"] and other["state"] == "written" and written and alike(problem_only(written["text"], names), problem_only(text, names)):
-            yield f"這次寫好的 {key}（{written['text']}）", problem_only(written["text"], names)
+        waiting = run.waiting(key)
+        if key != one["key"] and other["state"] == "written" and waiting and "text" in waiting and alike(problem_only(waiting["text"], names), problem_only(text, names)):
+            yield f"這次寫好的 {key}（{waiting['text']}）", problem_only(waiting["text"], names)
 
 
 def lines_for_bets(one, request):
@@ -361,7 +366,7 @@ def lines_for_bets(one, request):
 
 def written_as_text(run, sheet, one, found, request):
     """寫成一筆新的 Bug：（要記下來的內容, 哪裡不對, 提醒）。"""
-    text = "\n".join(filter(None, map(norm, request["text"].split("\n"))))
+    text = tidy(request["text"])
     chosen = {"device": device_of(run, request, request["type"]), "repeat": request["repeat"] or CHOICES["repeat"][0]}
     similar = list(similar_ones(run, sheet, one, found, text))
     problems = [*text_problems(one["provider"], text), *type_problems(sheet, request["type"])]
@@ -388,15 +393,32 @@ def written_as_same(run, sheet, one, found, request):
     return {"same_as": same_as}, problems + ([f"併到這次的另一筆，裝置寫在 {same_as} 那一筆；這裡不要寫 device"] if device else []), []
 
 
+def text_changed(sheet, row, bug):
+    """登記以後，有人改過這一列的說明：回傳為什麼不能換掉；沒有改過是 None。"""
+    now = sheet.text(row, "text")
+    if not sheet_batch.same(bug["text"], now):
+        return f"第 {bug['no']} 號的說明登記以後有人改過，不會換掉：重新執行 write，不要寫 text，要補充的告訴測試人員。現在寫的是「{now}」"
+
+
+def written_again(run, sheet, one, found, bug, request):
+    """替登記過的換掉說明：（要記下來的內容, 哪裡不對, 提醒）。規則跟新的一筆相同；沒有寫下注的欄位，就留著原本的那幾行。"""
+    text, row, kept = tidy(request["text"]), sheet.row_of(bug["no"]), bug_rules.bet_lines_in(bug["text"])
+    problems = [*text_problems(one["provider"], text), *filter(None, [text_changed(sheet, row, bug) if row else None])]
+    if not common.is_said(request["different"]):
+        problems += [f"跟{where}很像：不同的問題就寫 different 說明不同在哪裡；是同一個問題的話，請測試人員決定留哪一筆"
+                     for where, _ in similar_ones(run, sheet, one, found, text)]
+    lines, wrong, reminders = lines_for_bets(one, request)
+    if kept and not lines:
+        lines, reminders = kept, []
+    return {"text": text, "lines": lines, "different": request["different"]}, problems + wrong, reminders
+
+
 def more_shots(run, session, one, bug, request, waiting):
     """替已經登記的一筆補截圖：（截圖, 哪裡不對）。後來也看到的站要有那一站的；沒有這種站時，要有另一種裝置、還沒放進表單的。
 
     waiting 是上次寫了、還沒放進表單的截圖：shots 寫 [] 就是不補了。
     """
-    given = [name for name in WRITE_OPTIONAL if name != "shots" and request[name] is not None]
-    if given:
-        return [], [f"第 {bug['no']} 號已經登記過，只要寫 shots（要補的截圖），不要寫 {'、'.join(given)}"]
-    taken_back = waiting and request["shots"] == []
+    taken_back = waiting and request["shots"] == [] and request["text"] is None
     shots, wrong = ([], []) if taken_back else shots_of(run.sites, session, request["shots"] or [], lambda folder: other_test(run, one["provider"], folder))
     lacking = [label for label in one["sites"] if label not in {*bug["sites"], *(shot["site"] for shot in shots)}]
     if lacking:
@@ -414,6 +436,10 @@ def do_write(run, a):
         raise Refused(f"{one['label']}：{STATES[one['state']]}，現在不能寫（{one['why']}）")
     _, _, sheet = read_buglist(run.session, a.before)
     bug = run.log.registered.get(one["key"])
+    allowed = ("shots", *(("text", *WITH_TEXT) if request["text"] is not None else ())) if bug else WRITE_OPTIONAL
+    given = [name for name in WRITE_OPTIONAL if name not in allowed and request[name] is not None]
+    if given:
+        raise Refused(f"第 {bug['no']} 號已經登記過，只能寫 shots（要補的截圖）；要換掉說明才寫 text，下注的欄位跟著 text 寫。不要寫 {'、'.join(given)}")
     ways = ["shots"] if bug else [way for way in ("text", "same_as", "not_a_bug") if request[way] is not None]
     if len(ways) != 1:
         raise Refused("text、same_as、not_a_bug 要寫一個，而且只能寫一個")
@@ -425,6 +451,8 @@ def do_write(run, a):
     elif way == "not_a_bug":
         content = {"not_a_bug": request["not_a_bug"]}
         problems = [] if request["not_a_bug"] in NOT_A_BUG else [f"not_a_bug 只能是：{'、'.join(NOT_A_BUG)}"]
+    elif request["text"] is not None:
+        content, problems, reminders = written_again(run, sheet, one, found, bug, request)
     if bug:
         shots, wrong = more_shots(run, a.session, one, bug, request, [shot for shot in added["shots"] if shot not in bug["shots"]])
     else:
@@ -441,7 +469,7 @@ def do_write(run, a):
 
 
 class Batch:
-    """要寫進 Buglist 的一批：新的 Bug 接在最後一筆後面；已經登記、後來另一站或另一種裝置也看到的，加上站點、裝置與截圖；
+    """要寫進 Buglist 的一批：新的 Bug 接在最後一筆後面；已經登記、後來另一站或另一種裝置也看到的，加上站點、裝置與截圖，有新的說明就換掉；
     跟表單上的一列相同、那一列只寫另一種裝置的，只改裝置。"""
 
     def __init__(self, run, sheet, folder):
@@ -480,7 +508,7 @@ class Batch:
             self.cells.append({"row": row, "col": self.sheet.cols[name], "value": value, "about": f"第 {number} 號的{COLUMNS[name]}", **more})
 
     def add_new(self, one, written, number, row):
-        text = composed(one, written)
+        text = self.run.new_text(one)
         for name, value in (("no", str(number)), ("date", self.sheet.date_text(common.now_ts()[:10])), ("site", self.sheet.site_text(one["sites"])),
                             ("device", device_of(self.run, written, written["bug_type"])), ("type", written["bug_type"]), ("provider", one["provider"]), ("text", text),
                             ("repeat", written.get("repeat") or CHOICES["repeat"][0])):
@@ -490,8 +518,8 @@ class Batch:
                           "shots": one["shots"], "cells": [common.a1(row, self.sheet.cols[name]) for name in bug_rules.REQUIRED]})
 
     def add_to(self, one, bug):
-        """已經登記的一筆（bug）：加上後來也看到的站點與裝置，圖片接在原本的後面。"""
-        names, number, new = self.run.names(one["provider"]), bug["no"], self.run.new_shots(one)
+        """已經登記的一筆（bug）：加上後來也看到的站點與裝置，圖片接在原本的後面；寫了新的說明就換掉原本的，有人改過的不換。"""
+        names, number, new, text = self.run.names(one["provider"]), bug["no"], self.run.new_shots(one), self.run.new_text(one)
         row = self.sheet.row_of(number)
         if row is None or not alike(self.sheet.problem(row, names), problem_only(bug["text"], names)):
             return self.skip(one, f"表單上找不到第 {number} 號，或它的說明已經是別的問題；請測試人員看過，自己補上（{one['why']}）")
@@ -499,16 +527,25 @@ class Batch:
         shown = sorted(bug_rules.sites_in(now))
         if more and shown not in (sorted(bug["sites"]), sorted(one["sites"])):
             return self.skip(one, f"第 {number} 號的站點現在是「{now}」，不是登記時的「{'/'.join(bug['sites'])}」；請測試人員看過，自己加上站點")
-        written = len(self.cells)
+        changed = text and text_changed(self.sheet, row, bug)
+        if changed:
+            return self.skip(one, changed)
+        start = len(self.cells)
         if more and shown != sorted(one["sites"]):  # 已經有人加上的就不用寫
             self.cell(row, "site", self.sheet.site_text(one["sites"]), number, was=now)
+        if text:
+            self.cell(row, "text", text, number, was=self.sheet.text(row, "text"))
         for device in {shot["device"] for shot in new if "device" in shot} if "device" in self.sheet.cols else ():
             self.see_device(row, "PC" if self.sheet.text(row, "type") == BACK_OFFICE else device, device)
-        pictures = self.add_images(one["provider"], number, row, new, len(bug["shots"]))
-        cells = [*self.cells[written:], *pictures]  # 圖片也要放好才算：沒有放好的，之後還要再補
-        if not cells:
+        pictures, cells = self.add_images(one["provider"], number, row, new, len(bug["shots"])), self.cells[start:]
+        if not (cells or pictures):
             return self.skip(one, f"第 {number} 號這次沒有要寫的格子，圖片也沒有放：沒有給資料夾，或表單沒有「{COLUMNS['images']}」欄" + ("" if more else f"。{TAKE_BACK}"))
-        self.bugs.append({**bug, "sites": one["sites"] if more else bug["sites"], "shots": one["shots"], "cells": [common.a1(cell["row"], cell["col"]) for cell in cells]})
+        entry = {**bug, **({"text": text, "games": one["games"]} if text else {}), "sites": one["sites"] if more else bug["sites"], "shots": one["shots"],
+                 "cells": [common.a1(cell["row"], cell["col"]) for cell in cells]}
+        entry.pop("images", None)  # 上次補的那幾張
+        if pictures:
+            entry["images"] = {"cell": common.a1(row, self.sheet.cols["images"]), "shots": new}
+        self.bugs.append(entry)
 
     def add_device(self, one, written):
         """跟表單上的一列是同一個問題：那一列只寫另一種裝置的，改成兩種都有。看不出原本是哪一種的不改，只提醒。"""
@@ -530,19 +567,19 @@ class Batch:
             self.unclear[row] = f"{about}{f'寫「{now}」' if now else '是空白的'}，沒有改；同一個問題這次在 {mine} 也看到，請告訴測試人員"
 
     def add_images(self, provider, number, row, shots, count=0):
-        """圖片格寫完以後應該顯示的檔名，接在那一格原本的後面；回傳要放的格子，沒有要放是空的。貼上的檔名不會變成連結，所以由 AI 在那一格用 @ 插入，這裡只供核對。
+        """圖片格寫完以後應該顯示的檔名，接在那一格原本的後面；回傳有沒有要放的。貼上的檔名不會變成連結，所以由 AI 在那一格用 @ 插入，這裡只供核對。
 
         檔名是遊戲商名稱（不帶類型）_編號，同一筆的第二張起加 _2、_3，例如 甲_01、甲_01_2。count 是登記過幾張；那一格已經有的檔名（有人自己放的）跳過不用。
         """
         if not (self.with_images and shots):
-            return []
+            return False
         start, already = f"{common.safe_name(bug_rules.short_name(provider))}_{number:02d}", self.sheet.lines(row, "images") if row in self.sheet.rows else []
         used = {os.path.splitext(name)[0] for name in already}
         free = (name for n in itertools.count(count + 1) if (name := f"{start}_{n}" if n > 1 else start) not in used)
         names = [next(free) + os.path.splitext(shot["path"])[1].lower() for shot in shots]
         self.images.update(zip(names, (shot["path"] for shot in shots)))
         self.recomputed.append({"row": row, "col": self.sheet.cols["images"], "value": "\n".join([*already, *names]), "about": f"第 {number} 號的圖片", "add": names})
-        return self.recomputed[-1:]
+        return True
 
     def notes(self):
         """寫入以前要讓人知道的事。"""
@@ -601,7 +638,8 @@ def do_done(run, a):
         raise Refused(f"第 {a.batch} 批不是登記 Bug 的")
     if a.batch not in run.log.checked:
         raise Refused(f"第 {a.batch} 批還沒有核對：寫完以後重新讀取 Buglist 分頁，執行 sheet_batch.py check --batch {a.batch}")
-    registered = run.log.registered_in(a.batch)
+    written = run.log.registered_in(a.batch)
+    registered = [bug for bug in run.log.batches[a.batch] if bug in written]  # 圖片沒有放好的，跟 written 裡的不同，不算
     left = [bug for bug in run.log.batches[a.batch] if bug not in registered]
     for bug in left:
         known = run.log.registered.get(bug["key"])  # 之前就登記過的，這一批是補上去的
