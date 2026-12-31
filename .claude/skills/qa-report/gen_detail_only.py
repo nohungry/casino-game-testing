@@ -3,7 +3,7 @@
 # 用法：python3 gen_detail_only.py <report_dir> [--out path.html] [--title 標題]
 import argparse, html, json, os, sys
 
-from report_common import (CLEAN_PASS, CONDITIONAL_PASS, FAIL, UNKNOWN, betid_str, classify_status, idx_sort_key,
+from report_common import (CLEAN_PASS, CONDITIONAL_PASS, FAIL, NO_SHOT, NO_SHOT_MARK, UNKNOWN, betid_str, classify_status, idx_sort_key,
                            load_games_ex, num, status_warnings_html, summarize_games, ambiguity_note, nonclean_note,
                            coverage_check, final_all_green, gate_html, load_game_list_ex, load_run_meta,
                            FATAL_NOTE, ROWSTATE_NOTE, coverage_text, present_level, SHOT_COL_NOTE, shot_links_html, shot_listing)
@@ -39,7 +39,8 @@ rd = a.report_dir.rstrip("/")
 games, bad_lines = load_games_ex(os.path.join(rd, "games.jsonl"))
 games = sorted(games, key=idx_sort_key)   # idx 為 null/缺欄的列排最後
 vres = vg.safe_validate(rd)                           # 格式驗證（同 gen_qa_report 規則）
-summ = summarize_games(games, bad_lines)              # 同款取最後一次、逐款取最差分級（狀態分級唯一定義處：report_common）；明細仍列全部列
+SHOT_LISTING = shot_listing(rd)                       # 只 listdir 一次，分級與連結共用
+summ = summarize_games(games, bad_lines, report_dir=rd, listing=SHOT_LISTING)   # 同款取最後一次、逐款取最差分級（狀態分級唯一定義處：report_common）；明細仍列全部列
 rt_info = {"superseded": summ["superseded"]}
 # 站點/品牌/帳號一律「從資料帶入」，腳本本身不寫死任何具體值（站點無預設、帳號無預設）。
 meta = load_run_meta(os.path.join(rd, "run-meta.json"))   # 壞檔／非 object → {}（驗證器已判致命）
@@ -77,13 +78,16 @@ def disp_name(g):
         return f'{esc(fe)}{sub}'
     return esc(orig)
 
-SHOT_LISTING = shot_listing(rd)
 rows = []
 for g in games:
     st = g.get("status") or "?"
     st_cls = {CLEAN_PASS: "pass", CONDITIONAL_PASS: "cond", FAIL: "fail", UNKNOWN: "unk"}[classify_status(st)]
     if level == "fatal" and st_cls == "pass":      # 致命：PASS 的綠色降級為中性並明寫未驗證
         st_cls, st = "skip", f"{st}（未驗證）"
+    elif id(g) in summ["noshot_ids"]:      # 缺截圖的通過列不用綠色
+        st_cls = "cond"
+    noshot_div = (f'<div class="noshot" style="color:#A8650A;font-size:12px">{NO_SHOT_MARK}</div>'
+                  if id(g) in summ["noshot_ids"] else "")
     d = g.get("delta")
     d_cls = "pos" if (num(d) and d > 0) else ("neg" if (num(d) and d < 0) else "")
     wl = g.get("bo_winlose")
@@ -100,7 +104,7 @@ for g in games:
         f'<td class="n {wl_cls}">{signed(wl) if num(wl) else ""}</td>'
         f'<td class="t">{esc(g.get("spin_time") or "")}</td>'
         f'<td class="bid">{betid(g)}</td>'
-        f'<td><span class="st {st_cls}">{esc(st)}</span></td>'
+        f'<td><span class="st {st_cls}">{esc(st)}</span>{noshot_div}</td>'
         f'<td class="shots">{shot_links_html(rd, g, SHOT_LISTING)}</td>'
         f'<td class="note">{esc(g.get("note") or "")}</td>'
         "</tr>")
@@ -116,6 +120,8 @@ else:
     pass_kpis = (f"<span>乾淨通過{_sfx} <b>{n_pass}</b></span>\n  <span>附條件通過 <b>{summ[CONDITIONAL_PASS]}</b></span>\n"
                  f"  <span>非通過 <b>{summ[FAIL]}</b></span>\n"
                  f"  <span>未知狀態 <b class=\"{'neg' if summ[UNKNOWN] else ''}\">{summ[UNKNOWN]}</b></span>")
+    if summ["row_" + NO_SHOT]:
+        pass_kpis += f"\n  <span>缺截圖（不計入通過） <b class=\"neg\">{summ[NO_SHOT]}</b></span>"
 doc = f"""<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{esc(a.title)}{(' — ' + esc(subtitle)) if subtitle else ''}</title>
@@ -170,7 +176,8 @@ with open(out, "w", encoding="utf-8") as f:
     f.write(doc)
 print(json.dumps({"out": out, "rows": len(games), "games": summ["games"], "pass": n_pass,
                   "conditional_pass": summ[CONDITIONAL_PASS], "fail": summ[FAIL],
-                  "unknown": summ[UNKNOWN], "all_green": all_green, "coverage": coverage_text(cov, level), "present_level": level, "coverage_blocks": cov["blocks"], "coverage_reasons": cov["reasons"], "coverage_reason_codes": cov["reason_codes"],
+                  "unknown": summ[UNKNOWN], "all_green": all_green,
+                  "missing_shot": summ[NO_SHOT], "missing_shot_rows": summ["row_" + NO_SHOT], "coverage": coverage_text(cov, level), "present_level": level, "coverage_blocks": cov["blocks"], "coverage_reasons": cov["reasons"], "coverage_reason_codes": cov["reason_codes"],
                   "bad_idx_rows": cov["bad_idx_rows"], "schema_profile": vres["profile"], "schema_rc": vres["rc"],
                   "schema_errors": vres["error_count"], "superseded_rows": rt_info["superseded"], "bad_lines": bad_lines,
                   "bet_total": round(n_bet, 2), "wl_total": round(n_wl, 2)}, ensure_ascii=False))

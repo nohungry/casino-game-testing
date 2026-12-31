@@ -49,10 +49,12 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 ## 每款遊戲流程（嚴格照順序）
 對 `games` 裡每一款 `g`：
 
+🔴 **失敗先截圖**：任何提早離開該款的分支（載入失敗 `LOAD_FAIL`、`BAL_UNREADABLE`、`OOPS_UNRECOVERED`、Stuck rule、抽測投注額中途停下這款等），**離開或開新分頁前**先截 `<report_dir>/screenshots/g{idx}-fail.png` 並列進該列的 `screenshots`。
+
 1. **進入（自動偵測啟動模式，不預設）**：用 `brand_params.launch.selector_pattern`（`{name}` 換成 `g.name`），`use_nth` 為真時取 `.nth(g.nth)` 啟動該款（DOM 卡片用 click / 必要時 `.click()` 冒泡）。啟動後**當下判斷是哪種模式**，不要假設：
    - **頁內 iframe（覆蓋層）**：同頁冒出遊戲 iframe（常見 canvas 遊戲）。URL 不一定變；用 `browser_evaluate` 偵測有無新的遊戲 iframe。後續讀餘額/SPIN/退出都在這個 iframe 之上用**座標**操作。
    - **新分頁**：用 `browser_tabs` 偵測有沒有新分頁開出；有就 `select` 切過去操作。
-   - 兩者皆未出現 → 等 `launch.click_timeout_ms` 再判一次；仍無 → status=`LOAD_FAIL`。
+   - 兩者皆未出現 → 等 `launch.click_timeout_ms` 再判一次；仍無 → status=`LOAD_FAIL`，離開或開新分頁前先截 `<report_dir>/screenshots/g{idx}-fail.png` 並列進該列。
    把判到的模式記進該款 note（供回報，不固化成站點預設）。
    **順手抓 `code` 與 `gid`（對帳 join 鍵）**：大廳卡片圖檔路徑裡的站台代碼（如 `.../<code>/<code>.png`）記進 `code` 欄；啟動 URL 的 `game=`/`gid=` 參數值記進 `gid` 欄（兩套編號可能不同，都抓到就都記）；抓不到留 null（不要瞎猜）。
 2. **載入**：`browser_wait_for` / 等到 `load_timeout_ms`；再靜置 `post_load_settle_ms`。
@@ -96,7 +98,7 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 **沒有觀測到下注成立證據（立即扣款或投注紀錄多一筆，擇一；限 spin，live／other／fishing 只認紀錄證據，見上）就絕對不准標 PASS。** 判準本文只在 `CLAUDE.md`「驗餘額才能 PASS（debit-then-credit 協定）」；只 click SPIN、沒驗下注成立與結算就回報成功，正是先前某品牌 247 款**初跑**時 65 款假 PASS 的根因。兩項證據都沒觀測到、讀不到餘額、不確定 —— 一律不是 PASS。寧可標 `BET_UNCONFIRMED`／`BAL_UNREADABLE` 讓人來看，也不要給假綠燈。
 
 ## Stuck rule（卡住換新分頁，不在原頁 debug）
-任一步驟卡死、或非載入期間 60s 無回應：用 `browser_tabs` 開**新分頁** → `browser_navigate` 到 `lobby_url` → 該款標 `STUCK_RECOVERED` → 在新分頁繼續下一款。不要在壞掉的分頁裡反覆重試浪費時間。🔴 **卡住前若已按過 SPIN**（可能已扣款、後台會有落單），須記 `spin_time` 並在 `note` 註明「卡住前已按 SPIN」，供對帳把後台同名多出的單標為「疑似卡住款已扣款」而非單純 extra。
+任一步驟卡死、或非載入期間 60s 無回應：**開新分頁前先截** `<report_dir>/screenshots/g{idx}-fail.png` 並列進該列（卡死的分頁截不到時不要反覆重試：維持不通過（留紅），`note` 寫明截不到）；再用 `browser_tabs` 開**新分頁** → `browser_navigate` 到 `lobby_url` → 該款標 `STUCK_RECOVERED` → 在新分頁繼續下一款。不要在壞掉的分頁裡反覆重試浪費時間。🔴 **卡住前若已按過 SPIN**（可能已扣款、後台會有落單），須記 `spin_time` 並在 `note` 註明「卡住前已按 SPIN」，供對帳把後台同名多出的單標為「疑似卡住款已扣款」而非單純 extra。
 
 ## dry_run
 `flags.dry_run` 為真：只做步驟 1（進入）+ 截 loaded 圖，**不 SPIN、不動餘額**，status 標 `DRY_RUN`，delta 留 null。用來驗清單抓取與座標對不對，不花籌碼。

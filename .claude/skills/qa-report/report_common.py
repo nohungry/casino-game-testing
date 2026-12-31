@@ -104,6 +104,9 @@ CLEAN_PASS = "CLEAN_PASS"
 CONDITIONAL_PASS = "CONDITIONAL_PASS"
 FAIL = "FAIL"
 UNKNOWN = "UNKNOWN"
+# 第五種「款分級」（不是 status，不寫回 games.jsonl）：下注成立但沒有有效截圖的通過類列，不計入通過。
+NO_SHOT = "NO_SHOT"
+NO_SHOT_MARK = "缺截圖，不計入通過"
 
 CLEAN_PASS_STATUSES = frozenset({"PASS"})
 CONDITIONAL_PASS_STATUSES = frozenset({
@@ -389,7 +392,7 @@ def summarize_statuses(games, bad_lines=0):
     return out
 
 
-_RANK = {CLEAN_PASS: 0, CONDITIONAL_PASS: 1, FAIL: 2, UNKNOWN: 3}
+_RANK = {CLEAN_PASS: 0, CONDITIONAL_PASS: 1, NO_SHOT: 2, FAIL: 3, UNKNOWN: 4}
 
 
 def _last(eff, ps):
@@ -397,11 +400,20 @@ def _last(eff, ps):
     return max(ps, key=lambda p: (is_int(eff[p].get("idx")), eff[p].get("idx") if is_int(eff[p].get("idx")) else 0, p))
 
 
-def game_grades(eff):
+def lacks_shot(report_dir, row, listing=None):
+    """通過類列且沒有有效截圖（欄位不是 ok，或任一張不是 ok）。判定與驗證器同一份（resolve_shots）。
+    非通過類列一律 False：它們維持原分類，不重複計數。"""
+    if not is_passing_family(row.get("status")):
+        return False
+    field, items = resolve_shots(report_dir, row, listing)
+    return field != "ok" or any(st != "ok" for _, st in items)
+
+
+def game_grades(eff, noshot=frozenset()):
     """每款一個分級（依首次出現順序）。已先套 retest_of 取代；再依「以最後一行為準」：
     - 非逐輪的同款多列（無 retest_of 的重複執行）→ 取 idx 最大的那一行（舊規範「以新行為準」）；
     - 一輪一行（各列有不同 round）→ 同 round 多列先取最後一行，再對各輪取最差。
-    未知＞非通過＞附條件通過＞乾淨通過。四支工具的「N 款」都來自這裡；all_green 仍逐列判（見 summarize_games）。
+    未知＞非通過＞缺截圖＞附條件通過＞乾淨通過。noshot＝缺截圖的列位置（見 lacks_shot）。四支工具的「N 款」都來自這裡；all_green 仍逐列判（見 summarize_games）。
     """
     out = []
     for ps in game_groups(eff):
@@ -411,7 +423,8 @@ def game_grades(eff):
             if is_int(eff[p].get("round")):
                 by_round.setdefault(eff[p]["round"], []).append(p)
         chosen = ([_last(eff, plain)] if plain else []) + [_last(eff, v) for v in by_round.values()]
-        out.append(max((classify_status(eff[p].get("status")) for p in chosen), key=lambda c: _RANK[c]))
+        out.append(max((NO_SHOT if p in noshot else classify_status(eff[p].get("status")) for p in chosen),
+                       key=lambda c: _RANK[c]))
     return out
 
 
@@ -425,16 +438,27 @@ def dup_rows(eff):
     return n
 
 
-def summarize_games(games, bad_lines=0):
+def summarize_games(games, bad_lines=0, report_dir=None, listing=None):
     """四支工具共用的統計口徑：先套 retest_of 取代（effective_rows），再逐款「以最後一行為準」分級（見 game_grades）。
 
     回傳 summarize_statuses 同形的 dict，但 CLEAN_PASS／CONDITIONAL_PASS／FAIL／UNKNOWN 是「款數」，
     另附：row_<級別>（列數，警示文字用）、games（不重複款數）、grades、eff、superseded（被取代列數＝採用的重測連結數）、
     broken（斷鏈數）。all_green 與逐列算法等價（任何一列非乾淨 → 該款非乾淨）。
+
+    給了 report_dir 才評估截圖：NO_SHOT＝缺截圖的款數（不計入乾淨／附條件通過），row_NO_SHOT＝缺截圖列數
+    （不含被重測取代的列），noshot_idx＝那些列的 idx，noshot_ids＝全部列（含被取代）中缺截圖者的 id()，
+    noshot_game_ids＝分級為缺截圖的款其所有列的 id()。沒給 report_dir＝沒評估，NO_SHOT／row_NO_SHOT 為 None（不是 0）。
+    all_green 不含缺截圖（擋全綠由驗證器的 screenshot_evidence 負責）。
     """
     eff, info = effective_rows(games)
     summ = summarize_statuses(eff, bad_lines)
-    grades = game_grades(eff)
+    noshot, noshot_ids = frozenset(), set()
+    if report_dir is not None:
+        if listing is None:
+            listing = shot_listing(report_dir)
+        noshot = frozenset(p for p, g in enumerate(eff) if lacks_shot(report_dir, g, listing))
+        noshot_ids = {id(g) for g in games if lacks_shot(report_dir, g, listing)}
+    grades = game_grades(eff, noshot)
     summ["ambiguous_rows"] = game_groups_ex(eff)[1]
     # 「以最後一次計為通過」的款裡，仍有幾列本身非乾淨（全綠逐列判，這些列會讓報告非全綠，需要明說）
     summ["nonclean_in_clean_games"] = sum(
@@ -443,6 +467,12 @@ def summarize_games(games, bad_lines=0):
     for k in (CLEAN_PASS, CONDITIONAL_PASS, FAIL, UNKNOWN):
         summ["row_" + k] = summ[k]
         summ[k] = sum(1 for v in grades if v == k)
+    evaluated = report_dir is not None
+    summ[NO_SHOT] = sum(1 for v in grades if v == NO_SHOT) if evaluated else None
+    summ["row_" + NO_SHOT] = len(noshot) if evaluated else None
+    summ["noshot_idx"] = [eff[p].get("idx") for p in sorted(noshot)]
+    summ["noshot_ids"] = noshot_ids
+    summ["noshot_game_ids"] = {id(eff[p]) for ps, gr in zip(game_groups(eff), grades) if gr == NO_SHOT for p in ps}
     summ.update(games=len(grades), grades=grades, dup_rows=dup_rows(eff), eff=eff, superseded=info["superseded"], broken=info["broken"],
                 rows_all=len(games))
     summ["total"] = len(games)
@@ -452,6 +482,14 @@ def summarize_games(games, bad_lines=0):
 def _rc(summ, k):
     """警示文字用的『列數』：summarize_games 的 row_<級別>；舊式 summarize_statuses 結果直接用本身計數。"""
     return summ.get("row_" + k, summ[k])
+
+
+def _noshot_text(summ):
+    """缺截圖警示內文（沒有缺截圖列、或沒評估 → 空字串）。"""
+    n = summ.get("row_" + NO_SHOT)
+    if not n:
+        return ""
+    return f"缺截圖 {summ[NO_SHOT]} 款（{n} 列），下注成立但沒有有效截圖，不計入通過（status 照實保留）：{_fmt_rows(summ['noshot_idx'])}"
 
 
 def status_warnings_html(summ, bad_lines=0):
@@ -479,6 +517,11 @@ def status_warnings_html(summ, bad_lines=0):
             '<div style="background:#FBF0DC;border:1px solid #EBCF92;border-left:4px solid #A8650A;'
             'color:#6e430a;padding:10px 14px;margin:10px 0;border-radius:4px;font-size:13.5px">'
             f'<b>附條件通過 {_rc(summ, CONDITIONAL_PASS)} 列（有成立下注但帶保留條件，不計入乾淨通過、不算全綠）</b>：{vals}。</div>')
+    if _noshot_text(summ):
+        parts.append(
+            '<div style="background:#FBF0DC;border:1px solid #EBCF92;border-left:4px solid #A8650A;'
+            'color:#6e430a;padding:10px 14px;margin:10px 0;border-radius:4px;font-size:13.5px">'
+            f'<b>{esc(_noshot_text(summ))}</b></div>')
     return "".join(parts)
 
 
@@ -493,6 +536,8 @@ def status_warnings_md(summ, bad_lines=0):
     if _rc(summ, CONDITIONAL_PASS):
         vals = "、".join(f"`{k}` × {v}" for k, v in summ["conditional_values"].items())
         L.append(f"- **附條件通過 {_rc(summ, CONDITIONAL_PASS)} 列**（不算全綠）：{vals}")
+    if _noshot_text(summ):
+        L.append(f"- **[警示] {_noshot_text(summ)}**")
     return L
 
 

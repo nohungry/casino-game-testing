@@ -13,7 +13,7 @@ gen_qa_report.py — QA Manager HTML 報告產生器（確定性、site-agnostic
 """
 import argparse, json, os, re, sys
 
-from report_common import (CLEAN_PASS, CONDITIONAL_PASS, CONDITIONAL_PASS_STATUSES, FAIL, MINUS, UNKNOWN, betid_origin,
+from report_common import (CLEAN_PASS, CONDITIONAL_PASS, CONDITIONAL_PASS_STATUSES, FAIL, MINUS, NO_SHOT, NO_SHOT_MARK, UNKNOWN, betid_origin,
                            betid_str, bo_wl_of, classify_status, esc, idx_sort_key,
                            is_int, is_passing_family, load_games_ex, money, norm_name, num, signed,
                            status_warnings_html, summarize_games, ambiguity_note, nonclean_note,
@@ -265,7 +265,8 @@ def main():
     vres = vg.safe_validate(rd)               # 格式驗證（只認 schema_version=2，缺／錯＝致命）；例外＝紅燈
     games, bad_lines = load_games_ex(games_path)
     games = sorted(games, key=idx_sort_key)   # idx 為 null/缺欄的列排最後，不崩潰
-    summ = summarize_games(games, bad_lines)  # 統計／覆蓋率：同款取最後一次（retest_of 鏈）、逐款取最差分級；餘額鏈與明細用全部列
+    SHOT_LISTING = shot_listing(rd)       # 每份報告只 listdir 一次，分級、連結與計數共用
+    summ = summarize_games(games, bad_lines, report_dir=rd, listing=SHOT_LISTING)  # 統計／覆蓋率：同款取最後一次（retest_of 鏈）、逐款取最差分級；餘額鏈與明細用全部列
     eff = summ["eff"]
     rt_info = {"superseded": summ["superseded"]}
     meta = load_run_meta(os.path.join(rd, "run-meta.json"))   # 壞檔／非 object → {}（驗證器已判致命）
@@ -330,6 +331,13 @@ def main():
     ncond = summ[CONDITIONAL_PASS]
     nfail = summ[FAIL]
     nunk = summ[UNKNOWN]
+    nnoshot = summ[NO_SHOT]            # 下注成立但缺截圖的款：不計入通過、不算異常
+    nnoshot_rows = summ["row_" + NO_SHOT]
+    noshot_ids = summ["noshot_ids"]
+
+    def noshot_div(g):
+        return f'<div class="noshot" style="color:#A8650A;font-size:12px">{NO_SHOT_MARK}</div>' if id(g) in noshot_ids else ""
+
     abnormal = nfail + nunk            # 異常＝非通過＋未知；附條件通過另列、不算異常
     all_green = final_all_green(summ, vg.blocks_green(vres), covg)   # 狀態全綠 ∧ 驗證器不擋 ∧ 覆蓋不擋 ∧ 無非整數 idx
     level = present_level(all_green, vres)          # ok｜notgreen｜fatal：頂端呈現分級（全綠不變；不綠不得維持綠色／通過字樣）
@@ -457,7 +465,6 @@ def main():
     n_break_spanning = sum(1 for r in break_rows if r["spanned_rows"] > 0)
 
     # 截圖張數只認「列上引用且檔案有效」的不重複檔；目錄內未被引用的另計（不再數目錄裡全部檔案）
-    SHOT_LISTING = shot_listing(rd)       # 每份報告只 listdir 一次，連結與計數共用
     nshots, nshots_unref = shot_counts(rd, games)
 
     start_bal = next((g["before_bal"] for g in chain_games if num(g.get("before_bal"))), None)
@@ -520,6 +527,7 @@ def main():
             + (f"（{games_distinct} 款）" if games_distinct is not None else "")
             + f"，<b>{npass} 款乾淨通過</b>" + (ROWSTATE_NOTE if level == "notgreen" else "")
             + (f"、附條件通過 {ncond} 款" if ncond else "")
+            + (f"、缺截圖 {nnoshot} 款（不計入通過）" if nnoshot else "")
             + f"、異常 {abnormal} 款；"
             "逐列見下方明細表"
             + (f"，其中 {n_betid} 列已記後台注單號可逐筆對單" if n_betid else "") + "。"])[0]
@@ -537,6 +545,8 @@ def main():
             st_cls = _st_cls(st, fail_cls="fail")
             if level == "fatal" and st_cls == "pass":      # 致命：PASS 的綠色降級為中性，並明寫未驗證
                 st_cls, st = "skip", f"{st}（未驗證）"
+            elif id(g) in noshot_ids:      # 缺截圖的通過列不用綠色
+                st_cls = "cond"
             d = g.get("delta")
             d_cls = "pos" if (num(d) and d > 0) else ("neg" if (num(d) and d < 0) else "")
             wl = bo_wl_of(g)
@@ -554,7 +564,7 @@ def main():
                 f'<td class="n {wl_cls}">{signed(wl) if num(wl) else ""}</td>'
                 f'<td class="t">{esc(g.get("spin_time") or "")}</td>'
                 f'<td class="bid">{esc(betid_str(g))}</td>'
-                f'<td><span class="st {st_cls}">{esc(st)}</span></td>'
+                f'<td><span class="st {st_cls}">{esc(st)}</span>{noshot_div(g)}</td>'
                 f'<td class="shots">{shot_links_html(rd, g, SHOT_LISTING)}</td>'
                 f'<td class="note">{esc(g.get("note") or "")}{infer_div(g)}</td>'
                 "</tr>")
@@ -568,7 +578,7 @@ def main():
             ("乾淨通過" + sup_note + (ROWSTATE_NOTE if level == "notgreen" else ""), f"{npass}/{n_eff}", "pos" if sok else ""),
             ("附條件通過", str(ncond), "neg" if ncond else ("pos" if sok else "")),
             ("異常（非通過＋未知）", str(abnormal), "neg" if abnormal else ("pos" if sok else "")),
-        ]) + [
+        ] + ([("缺截圖（不計入通過）", str(nnoshot), "neg")] if nnoshot_rows else [])) + [
             ("投注合計", money(total_bet), ""),
             ("淨輸贏 delta", signed(net) if num(net) else "—",
              "neg" if (num(net) and net < 0) else ("pos" if sok else "")),
@@ -645,6 +655,7 @@ def main():
         print(json.dumps({
             "out": out_path, "variant": "simple", "total": total, "effective_total": n_eff, "pass": npass,
             "conditional_pass": ncond, "fail": nfail, "unknown": nunk, "all_green": all_green,
+            "missing_shot": nnoshot, "missing_shot_rows": nnoshot_rows,
             "coverage": coverage_text(covg, level), "present_level": level, "coverage_blocks": covg["blocks"], "coverage_reasons": covg["reasons"], "coverage_reason_codes": covg["reason_codes"],
             "bad_idx_rows": covg["bad_idx_rows"], "narrative_conflicts": len(narr_conflicts),
             "bad_lines": bad_lines, "schema_profile": vres["profile"], "schema_rc": vres["rc"],
@@ -676,7 +687,8 @@ def main():
     else:
         chips = [f"乾淨通過 {npass}/{n_eff}" + (f"（{npass/n_eff*100:.0f}%）" if n_eff else "") + sup_note
                  + (ROWSTATE_NOTE if level == "notgreen" else ""),
-                 f"附條件通過 {ncond} · 異常款 {abnormal} · 餘額鏈斷點 {nbreak}"]
+                 f"附條件通過 {ncond} · 異常款 {abnormal} · 餘額鏈斷點 {nbreak}"
+                 + (f" · 缺截圖 {nnoshot} 款（不計入通過）" if nnoshot_rows else "")]
         if level == "ok":
             chips += [c for c in (nar.get("verdict", {}).get("chips") or []) if isinstance(c, str) and c.strip()]
     chip_cls = "pass" if all_pass else ("fail" if level == "fatal" else "warn")
@@ -693,6 +705,7 @@ def main():
             f"<b>{npass} 款乾淨通過</b>" + (f"（{npass/n_eff*100:.0f}%）" if n_eff else "") + sup_note
             + (ROWSTATE_NOTE if level == "notgreen" else "") +
             (f"、<b>{ncond} 款附條件通過</b>" if ncond else "") +
+            (f"、<b>{nnoshot} 款缺截圖（不計入通過）</b>" if nnoshot else "") +
             "。逐列見下方明細表。",
             f"餘額鏈<b>斷點 {nbreak}</b>" + ("（相鄰兩列的下注前／後餘額金額相接）。"
              if nbreak == 0 else "（有斷點，需人工查驗下列明細表）。"),
@@ -725,11 +738,12 @@ def main():
         ("ok" if not covg["blocks"] else "neg", esc(cov_txt), "覆蓋率 · 跑過款（任何狀態）/ 清單款"),
     ] + ([("", (f"{covered_show}<small>/{lib_show}</small>" if (lib_show and den_ok) else covered_txt),
            (("通過類款數（含附條件）· 全庫" if den_ok else "通過類款數（含附條件）") + ("" if all_pass else ROWSTATE_NOTE)))]
-         if games_covered is not None else [])
+         if games_covered is not None else []) + (
+        [("warn", str(nnoshot), "缺截圖款（下注成立但沒有有效截圖，不計入通過）")] if nnoshot_rows else [])
     if level == "fatal":      # 致命：通過類指標一律改為「不顯示」，不留任何通過數字
         metrics = [("neg", "—", "通過統計：致命，資料無法驗證，不顯示"),
                    ("neg", "—", "附條件／異常統計：致命，不顯示")] + [
-                   m for m in metrics if not any(k in m[2] for k in ("乾淨通過款", "附條件通過", "異常款", "通過類款數"))]
+                   m for m in metrics if not any(k in m[2] for k in ("乾淨通過款", "附條件通過", "異常款", "通過類款數", "缺截圖款"))]
     metrics = [(_ok(c), v, l) for c, v, l in metrics]
     metrics_inner = "".join(
         f'<div class="metric {c}"><div class="num">{v}</div><div class="lab">{esc(l)}</div></div>'
@@ -898,6 +912,8 @@ def main():
         st_cls = _st_cls(st, fail_cls="other")
         if level == "fatal" and st_cls == "pass":      # 致命：PASS 降級為中性並明寫未驗證（同 simple／detail）
             st_cls, st = "skip", f"{st}（未驗證）"
+        elif id(g) in noshot_ids:
+            st_cls = "cond"
         d = g.get("delta")
         d_cls = "delta-pos" if (num(d) and d > 0) else "delta-neg"
         drows.append(
@@ -912,7 +928,7 @@ def main():
             f'<td class="num">{win_cell(g)}</td>'
             f'<td class="num">{esc(g.get("spin_time") or "")}</td>'
             f'<td class="betid">{esc(betid_str(g))}</td>'
-            f'<td><span class="st {st_cls}">{esc(st)}</span></td>'
+            f'<td><span class="st {st_cls}">{esc(st)}</span>{noshot_div(g)}</td>'
             f'<td class="shots">{shot_links_html(rd, g, SHOT_LISTING)}</td>'
             "</tr>")
     detail_inner = (
@@ -1008,6 +1024,7 @@ def main():
     print(json.dumps({
         "out": out_path, "total": total, "effective_total": n_eff, "pass": npass, "conditional_pass": ncond,
         "fail": nfail, "unknown": nunk, "all_green": all_green, "bad_lines": bad_lines,
+        "missing_shot": nnoshot, "missing_shot_rows": nnoshot_rows,
         "coverage": coverage_text(covg, level), "present_level": level, "coverage_blocks": covg["blocks"], "coverage_reasons": covg["reasons"], "coverage_reason_codes": covg["reason_codes"],
         "bad_idx_rows": covg["bad_idx_rows"], "narrative_conflicts": len(narr_conflicts),
         "schema_profile": vres["profile"], "schema_rc": vres["rc"], "schema_errors": vres["error_count"],
