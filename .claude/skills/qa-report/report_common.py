@@ -741,6 +741,8 @@ def _code_notes(rows, glist, limit=10):
                  for (k, want, got), ids in list(wrong.items())[:limit]]
         more = f"…（共 {len(wrong)} 組）" if len(wrong) > limit else ""
         return [f"遊戲代碼與清單不一致（只提醒，不影響全綠與覆蓋數字；{count}）：{'；'.join(shown)}{more}"]
+    if not compared:
+        return [f"遊戲代碼比對：{count}（清單或紀錄沒有代碼、或對不到清單項），沒有比"]
     if compared < len(rows):
         return [f"遊戲代碼比對：{count}，沒有不一致；其餘清單或紀錄沒有代碼、或對不到清單項，沒有比"]
     return []

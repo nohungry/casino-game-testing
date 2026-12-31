@@ -854,6 +854,7 @@ class CodeCheck(Gate):
             del r["code"]
         note, = self.codes(rows, gl(2))
         self.assertIn("0／2 列可比", note)
+        self.assertNotIn("沒有不一致", note)      # 一列都沒比到，不能說沒有不一致
 
     def test_nothing_to_compare_without_a_list(self):
         for glist in (None, []):
