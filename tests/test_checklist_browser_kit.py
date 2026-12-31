@@ -42,8 +42,11 @@ const shots = [], tabs = [];
 const context = { newPage: async () => { const tab = fakeTab(); tabs.push(tab); return tab; } };
 const fakeTab = () => {
   const drawn = [];
-  return { drawn, closed: false, setContent: async () => { drawn.length = 0; }, evaluate: async (fn, arg) => { drawn.push(copy(arg)); },
-    screenshot: async ({ path }) => { shots.push(path); tabs.sheets = [...(tabs.sheets || []), copy(drawn)]; }, async close() { this.closed = true; } };
+  // 沒有帶東西進去的 evaluate 是量畫到哪裡。跟真的一樣：不管有幾列，整頁都撐滿手機的畫面，只有每一列自己的位置才準
+  const size = side({ document: { documentElement: { scrollWidth: 980, scrollHeight: 2103 }, body: { getBoundingClientRect: () => ({ right: 972, bottom: 2095 }),
+    get children() { return drawn.map((_, n) => ({ getBoundingClientRect: () => ({ right: 400.5 - n, bottom: (n + 1) * 30.4 }) })); } } } });
+  return { drawn, closed: false, setContent: async () => { drawn.length = 0; }, evaluate: async (fn, arg) => { if (arg === undefined) return size(fn); drawn.push(copy(arg)); },
+    screenshot: async ({ path, clip, fullPage }) => { shots.push(path); tabs.taken = [...(tabs.taken || []), { fullPage, clip }]; tabs.sheets = [...(tabs.sheets || []), copy(drawn)]; }, async close() { this.closed = true; } };
 };
 const load = async (page) => vm.runInThisContext("(" + code + ")")(page);
 """
@@ -255,6 +258,10 @@ class Check(KitCase):
 class Stakes(KitCase):
     PAGE = GAME
     WALK = "await load(page); await context.kit.check(page, A, DIR); shots.length = 0; const r = await context.kit.stakes(page); show({ r, spins, shots, sheets: tabs.sheets, closed: tabs.every((tab) => tab.closed), at: stake.label.string });"
+
+    def test_the_picture_ends_where_the_rows_end(self):  # 手機畫面的分頁很長，下面全是空白
+        got = self.run_js("await load(page); await context.kit.check(page, A, DIR); await context.kit.stakes(page); show(tabs.taken);")
+        self.assertEqual(got, [{"fullPage": True, "clip": {"x": 0, "y": 0, "width": 409, "height": 160}}])  # 最寬的到 400.5，5 列到 152，各留 8
 
     def test_walks_every_stake_and_stops_at_the_highest(self):
         got = self.run_js(self.WALK, at=2)

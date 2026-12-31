@@ -205,7 +205,12 @@ async (page) => {
           }, { ...row, zoom: kit.game.touch ? 2 : 1 });
         }
         const name = `look-${from / most + 1}`;
-        await tab.screenshot({ path: `${kit.dir}/${name}.jpg`, type: "jpeg", quality: 85, scale: "css", fullPage: true });
+        // 只截到最後一列：手機畫面的分頁很長，下面全是空白
+        const clip = await tab.evaluate(() => {
+          const ends = [...document.body.children].map((line) => line.getBoundingClientRect()), last = (side) => Math.ceil(Math.max(...ends.map((box) => box[side]))) + 8;
+          return { x: 0, y: 0, width: last("right"), height: last("bottom") };
+        });
+        await tab.screenshot({ path: `${kit.dir}/${name}.jpg`, type: "jpeg", quality: 85, scale: "css", fullPage: true, clip });
         files.push(`evidence/${name}.jpg`);
       }
     } finally {
