@@ -106,7 +106,7 @@ async (page) => {
 
   // ---- 確認要按的位置 ----
 
-  // 單號旁邊的按鈕（例如「複製」）常常第一注以後才出現，跟這一局結束了沒無關，不看。
+  // 單號旁邊的按鈕（例如「複製」），與自己就是按鈕的單號那一塊，常常第一注以後才出現，跟這一局結束了沒無關，不看。
   // 單號跟別的數字、要按的按鈕放在同一層時，分不出哪些是單號旁邊的，就全部都看
   const besideRecord = (game) => {
     const home = String(game.record || "").replace(/[^/]*$/, "");
@@ -117,7 +117,7 @@ async (page) => {
   const read = async (page, game = kit.game) => {
     const paths = Object.fromEntries([...WORDS, ...PLACES].filter((name) => typeof game[name] === "string").map((name) => [name, game[name]]));
     const { got, moved } = await ask(page, game.url, game.read || inGame, { paths });
-    const skip = [...(game.ignore || []), ...besideRecord(game)], kept = (list) => (list || []).filter((path) => !skip.some((part) => path.includes(part)));
+    const kept = (list) => (list || []).filter((path) => !(game.ignore || []).some((part) => path.includes(part)) && !besideRecord(game).some((part) => (path + "/").includes(part)));
     const now = { keys: kept(got.keys), off: kept(got.off), ready: true, boxes: {}, points: {}, lost: [], missing: [] };
     for (const name of [...WORDS, ...PLACES]) {
       if (Array.isArray(game[name])) { now.points[name] = game[name]; continue; }
@@ -137,6 +137,8 @@ async (page) => {
     return now;
   };
 
+  // 按過的下注：檔名連同這一次的資料夾一起記。同一個瀏覽器接著測別間時，檔名可以從頭編
+  const pressed = context.checklistPressed = context.checklistPressed || new Set(), inRun = (name, dir = kit.dir) => `${dir}/${name}`;
   const picture = (page, name) => page.screenshot({ path: name && `${kit.dir}/${name}.jpg`, type: "jpeg", quality: 60, scale: "css" });
   const windowOf = (page) => page.evaluate(() => [innerWidth, innerHeight]);
   const touch = () => Boolean(kit.game && kit.game.touch);
@@ -374,8 +376,7 @@ async (page) => {
     const [, head, number] = /^(.+-b)(\d+)$/.exec(first) || [];
     if (!head) throw new Error("first 要寫第一注的檔名開頭，例如 g1-b1");
     if (film !== undefined && !(Array.isArray(film) && film.length === 4 && film.every(Number.isFinite) && film[2] > 0 && film[3] > 0)) throw new Error("film 要寫遊戲在視窗的哪裡：[x, y, 寬, 高]");
-    const pressed = context.checklistPressed = context.checklistPressed || new Set();
-    const used = left.map((stake, n) => head + (Number(number) + n)).filter((name) => pressed.has(name));
+    const used = left.map((stake, n) => head + (Number(number) + n)).filter((name) => pressed.has(inRun(name)));
     if (used.length) throw new Error(`${used.join("、")} 已經按過一次，沒有再按；再下別注就換檔名開頭`);
     if (String(await windowOf(page)) !== String(kit.window)) throw new Error("視窗大小跟 check 的時候不同，重新 check，沒有按任何東西");
     const usual = (await read(page)).keys;
@@ -410,7 +411,7 @@ async (page) => {
           await page.bringToFront();
           const name = head + next, shot = await picture(page, name + "-0"), before = await ready(stake);
           const bet = { name, stake, at: null, before: before.balance, line: [], after: null, win: null, record: null, busy: false, problem: null };
-          pressed.add(name);
+          pressed.add(inRun(name));
           next += 1;
           left.shift();
           try {
@@ -523,7 +524,6 @@ async (page) => {
 
   kit.steps = async (page, steps, { url, dir, area, tap = [], wait } = {}) => {
     free();
-    const bought = context.checklistPressed = context.checklistPressed || new Set();
     // 全部看過，有一個不能做就都不做
     steps.forEach((step, at) => {
       const n = `第 ${at + 1} 步`;
@@ -532,7 +532,7 @@ async (page) => {
       if (odd.length) throw new Error(`${n} 看不懂：${odd.join("、")}。可以寫的有 ${PARTS.join("、")}`);
       if (typeof step.press === "string" && barred(step.press)) throw new Error(`${n} 不能按「${step.press}」：下注只用 bets，押到最高的不按`);
       if (step.bet && !step.press) throw new Error(`${n} 寫了 bet，沒有寫 press`);
-      if (step.bet && bought.has(step.bet)) throw new Error(`${step.bet} 已經按過一次，沒有再按；再買一次就換檔名`);
+      if (step.bet && pressed.has(inRun(step.bet, dir))) throw new Error(`${step.bet} 已經按過一次，沒有再按；再買一次就換檔名`);
       if ((step.bet || step.rest) && !kit.main) throw new Error(`${n} 以前，先在主畫面用 check 確認過`);
       if (step.rest && !(kit.open || {})[step.rest] && !steps.slice(0, at).some((one) => one.bet === step.rest)) throw new Error(`${n} 的 ${step.rest} 沒有買過`);
     });
@@ -559,7 +559,7 @@ async (page) => {
             if (!step.bet) return;
             const before = await read(run.page), bet = { name: step.bet, at: null, before: before.balance, line: [], after: null, win: null, record: null, busy: false };
             await picture(run.page, step.bet + "-0");
-            bought.add(step.bet);
+            pressed.add(inRun(step.bet));
             const began = Date.now();
             bet.at = new Date(began).toLocaleString("sv-SE");
             kit.open[step.bet] = { bet, began, before: { ...before, ...kit.main }, last: before };
@@ -699,7 +699,8 @@ async (page) => {
     while (Date.now() - from < LONGEST) {
       await tab.waitForTimeout(150);
       const { words, hash } = await tab.evaluate(glance);
-      if (/login/i.test(hash)) throw Object.assign(new Error("變成登入頁了：登入失效，請測試人員重新登入"), { stop: true });
+      // 整段都是 login 才是登入頁；網址裡剛好有 login 的報表（例如登入紀錄）不是
+      if (/(^|[#/])login([/?]|$)/i.test(hash)) throw Object.assign(new Error("變成登入頁了：登入失效，請測試人員重新登入"), { stop: true });
       if (words === old && !net.open.size && Date.now() - from > 5000) throw new Error(`換了網址，畫面沒有跟著換，現在是 ${hash}`);
       if (net.open.size || !words || words === old || words !== last) { last = words; since = Date.now(); continue; }
       if (must && !net.asked && Date.now() - from < 2000) continue;
@@ -731,6 +732,18 @@ async (page) => {
     if (hash === to) return;
     await tab.evaluate(go, to);
     await settle(tab, net, { old: words });
+  };
+
+  // 填的、選的條件，查完還在不在。例如日期超過可以查的天數，有的頁面會自己改掉：查到的就不是要查的。
+  // 寫法不同（2026/01/01 與 2026-01-01 00:00:00）、查完清空的不算。同名的欄位有好幾個時分不出來，不看
+  const changed = (steps, fields) => {
+    const plain = (text) => String(text).replace(/[\s,]/g, "").replace(/\//g, "-"), last = {};
+    for (const step of steps) if (typeof step !== "function" && !step.press && step.nth === undefined) last[step.fill || step.choose] = step.with;
+    return Object.entries(last).flatMap(([name, want]) => {
+      const names = Object.keys(fields).filter((one) => one === name), found = names.length ? names : Object.keys(fields).filter((one) => one.startsWith(name));
+      const now = found.length === 1 ? fields[found[0]] : "";
+      return plain(now).startsWith(plain(want)) || plain(want).startsWith(plain(now)) ? [] : [`「${name}」給的是「${want}」，頁面改成「${now}」，查到的不是要查的`];
+    }).join("；");
   };
 
   const wrongStep = (step) => {
@@ -780,6 +793,7 @@ async (page) => {
           seen.at = new Date().toLocaleString("sv-SE");
           const { hash, ...read } = await tab.evaluate(inOffice, { only: item.only, most: item.rows || 60 });
           if (item.open && hash !== item.open && !seen.problem) seen.problem = `打開的不是這一頁，變成 ${hash}`;
+          if (!seen.problem) seen.problem = changed(item.do || [], read.fields) || null;
           if (net.failed.length) seen.problem = [seen.problem, `後台回報錯誤：${[...new Set(net.failed)].join("、")}`].filter(Boolean).join("；");
           Object.assign(seen, read);
           if (got.some((one) => one !== undefined)) seen.got = got.filter((one) => one !== undefined);

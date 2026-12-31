@@ -126,7 +126,7 @@ const gift = new Item("GiftButton", { on: false, button: true, act: () => {} });
 if (world.blink) (async () => { while (true) { await sleep(900); if (spins.length) gift.active = !gift.active; } })();
 const popup = new Item("Popup", { on: false, children: [new Item("Text", { text: "連線異常" }), new Item("CloseButton", { button: true, act: () => {} })] });
 // 有的遊戲第一注結算以後才有單號，旁邊多一個「複製」，之後一直都在
-const numberBox = new Item("Order", { on: false, children: [new Item("OrderID", { text: "" }), new Item("CopyButton", { button: true, act: () => {} })] });
+const numberBox = new Item("Order", { on: false, button: world.copy === "self", act: () => {}, children: [new Item("OrderID", { text: "" }), ...(world.copy === "self" ? [] : [new Item("CopyButton", { button: true, act: () => {} })])] });
 const scene = new Item("Scene", { children: [new Item("Canvas", { children: [
   new Item("Bet", { children: [stake, plus, minus] }), new Item("Balance", { children: [balance] }), new Item("Win", { children: [win] }),
   orderNo, spin, menu, popup, gift, numberBox, new Item("Tip", { text: "看不見的字", opacity: 0 }), new Item("Off", { on: false, children: [new Item("Text", { text: "關著的字" })] }),
@@ -483,6 +483,13 @@ class Bets(KitCase):
             at = events.index(f"g1-b{n}-0.jpg")
             self.assertEqual([events[at - 1], events[at + 1]], ["front", "SpinButton"])
 
+    def test_the_names_of_another_run_are_not_in_the_way(self):  # 同一個瀏覽器接著測別間：檔名在另一個資料夾，可以再從頭編
+        got = self.run_js("""const kit = await ready(), one = { first: "g1-b1", stakes: ["0.20"] }, r = [await kit.bets(page, one)];
+          await kit.check(page, A, "C:/run-2/evidence"); await kit.stakes(page); r.push(await kit.bets(page, one));
+          await kit.check(page, A, DIR); await kit.stakes(page); show({ problems: r.map((one) => one.problem), say: await refused(() => kit.bets(page, one)), spins });""")
+        self.assertEqual([got["problems"], got["spins"]], [[None, None], ["0.20", "0.20"]])
+        self.assertIn("g1-b1 已經按過一次", got["say"])  # 回到原本的資料夾，一樣不能再按
+
     def test_the_same_stake_again_and_any_order(self):
         got = self.run_js('const kit = await ready(); const r = await kit.bets(page, { first: "g1-b7", stakes: ["2.00", "0.20", "0.20"] }); show({ r, spins });')
         self.assertEqual(got["spins"], ["2.00", "0.20", "0.20"])
@@ -499,7 +506,7 @@ class Bets(KitCase):
           await no(() => kit.bets(page, { first: "g1-b1", stakes: ["0.20", "5.00"] }));
           await no(() => kit.bets(page, { first: "g1", stakes: [] }));
           await no(() => kit.bets(page, { first: "g1-b", stakes: ["0.20"] }));
-          context.checklistPressed = new Set(["g1-b2"]);
+          context.checklistPressed.add(DIR + "/g1-b2");
           await no(() => kit.bets(page, { first: "g1-b1", stakes: "all" }));
           kit.game.url = "game-b.example.com";
           await no(() => kit.bets(page, { first: "g2-b1", stakes: "all" }));
@@ -635,6 +642,9 @@ class Bets(KitCase):
         code = 'const kit = await ready({ ...A, record: "Canvas/Order/OrderID" }); const r = await kit.bets(page, { first: "g1-b1", stakes: "all" }); show({ r, spins });'
         got = self.run_js(code, copy=True)
         self.assertEqual([len(got["spins"]), got["r"]["problem"], got["r"]["done"][0]["record"]], [5, None, "R101"])
+        for record in ("Canvas/Order/OrderID", "*/Order/OrderID"):  # 沒有另外的「複製」，單號那一塊自己就是按鈕
+            got = self.run_js(code.replace("Canvas/Order/OrderID", record), copy="self")
+            self.assertEqual([len(got["spins"]), got["r"]["problem"], got["r"]["done"][0]["record"]], [5, None, "R101"])
         got = self.run_js(code, copy=True, popup=2)  # 別的地方多出按鈕，一樣停下來
         self.assertEqual(got["spins"], ["0.20", "0.40"])
         self.assertIn("Canvas/Popup/CloseButton", got["r"]["problem"])
@@ -749,11 +759,17 @@ const PAGES = {
   },
   "#/report/split": () => { const card = el("div", {}, "載入中"); request("/api/split", 700, 200, () => { card.childNodes[0].data = "投注金額 27,146.1"; }); return [card, el("table", {}, el("tr", {}, el("td", {}, input("排序")), el("td", {}, "member01")))]; },
   "#/login": () => [input("帳號"), button("登入")],
+  "#/user/login?from=bets": () => [input("帳號"), button("登入")],
+  "#/report/member-login-record": () => ["會員登入紀錄", input("會員"), button("查詢", () => request("/api/record", 200))],
+  "#/report/days": () => {  // 按查詢以後，日期可能變成別的樣子：after 是變成什麼
+    const day = input("日期(從)", { value: "2026-12-31" }), kind = select("遊戲平台", "全部", "甲電子");
+    return [day, kind, button("查詢", () => { if (site.after !== undefined) day.children[0].value = site.after; if (site.reset) kind.children[0].selectedIndex = 0; request("/api/days", 200); })];
+  },
   "#/dashboard": () => ["儀表板"],
   "#/list": () => [el("div", {}, "甲代理"), el("div", {}, "總共 8 條")],
 };
 const render = () => {
-  if (site.login) place.hash = "#/login";
+  if (site.login) place.hash = site.login === true ? "#/login" : site.login;
   if (site.moved && place.hash === "#/report/split") place.hash = "#/dashboard";
   if (site.stuck && place.hash === "#/report/bets") request("/api/forever", Infinity);
   if (site.live) request("/api/live", Infinity, 200, undefined, "text/event-stream");
@@ -857,6 +873,25 @@ class Pages(KitCase):
         self.assertIn("登入", got["problem"])
         self.assertEqual(got["left"], ["投注報表", "拆帳報表"])
         self.assertEqual([one for one in got["did"] if one.startswith(("填", "按"))], [])
+
+    def test_the_login_page_under_another_address(self):
+        self.assertIn("登入", self.look("[BETS]", login="#/user/login?from=bets")["problem"])
+
+    def test_a_report_with_login_in_its_address_is_read(self):
+        got = self.look('[{ name: "登入紀錄", open: "#/report/member-login-record", do: [{ fill: "會員", with: "member01" }, { press: "查詢" }] }]')
+        self.assertEqual((got["problem"], got["done"][0]["problem"], got["done"][0]["fields"]), (None, None, {"會員": "member01"}))
+
+    def test_a_condition_the_page_changed_is_a_problem(self):  # 例如超過可以查的天數，日期自己變回今天：查到的不是要查的
+        pages = '[{ name: "甲", open: "#/report/days", do: [{ fill: "日期", with: "2026/01/01" }, { choose: "遊戲平台", with: "甲電子" }, { press: "查詢" }] }]'
+        for after in ("2026-01-01", "2026-01-01 00:00:00", ""):  # 寫法不同、查完清空，都不是被改掉
+            with self.subTest(after):
+                self.assertIsNone(self.look(pages, after=after)["problem"])
+        got = self.look(pages, after="2026-12-31 00:00:00")["done"][0]
+        for part in ("日期", "2026/01/01", "2026-12-31 00:00:00"):
+            self.assertIn(part, got["problem"])
+        got = self.look(pages, reset=True)["done"][0]
+        for part in ("遊戲平台", "甲電子", "全部"):
+            self.assertIn(part, got["problem"])
 
     def test_another_address_is_a_problem(self):
         for settings in ({"moved": True}, {"moved": True, "home": True}):
