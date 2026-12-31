@@ -18,7 +18,7 @@
 - **注額規則** — 依站點分兩種，主機名有沒有測試標記由程式判斷（`python3 scripts/pick_stakes.py environment --host <主機名>`；`/test-checklist` 另見「按清單測試的額外授權」）：
   - **測試環境**（主機名有 dev、stg、test 等標記）：每款遊戲先下最低的一種，再下另外幾種；這次測的全部遊戲合起來，每一種可選的投注額都要下過，包含最高的。另外幾種是哪幾種：`/test-game-brand` 由程式隨機抽（規則在 `scripts/stake_sampling.py`），AI 不自己挑；`/test-checklist` 由 AI 照「按清單測試的額外授權」第 2 項的規則選。抽到或選到的直接下，不需請示；等於或超過目前餘額的不下，列在報告。
   - **其他站點，或使用者說這次是模擬正式環境**：只下該款遊戲當下可選的**最低注**，不需請示。仍要先請示的三種：① 無法用最低注；② 刻意押高；③ 單注佔主錢包 >10%。
-  - **`/test-game-brand run` 在測試環境，每次開跑前先問使用者**：這次用抽測（`sample`，建議，照上面「測試環境」那一條）還是只下最低注（`lowest`，每款只下最低的，較高的投注額不會測到）。任何下注前問完，選定後寫進 `run-meta.json`。不問的情況：指令或這次對話已經說了用哪一種；接續中斷的 run（沿用原本的 `stake_mode`）；非測試站、模擬正式環境、捕魚（一律 `lowest`，非測試站不得選 `sample`）；`--dry-run` 不下注。這一條只適用 `/test-game-brand`；`/test-checklist` 不問，照「按清單測試的額外授權」第 2 項。
+  - **`/test-game-brand run` 在測試環境，每次開跑前先問使用者**：這次用抽測（`sample`，建議，照上面「測試環境」那一條）還是只下最低注（`lowest`，每款只下最低的，較高的投注額不會測到）。canary 與批次下注前問完（自動校準試下的那一注固定是最低注，不在此限），選定後寫進 `run-meta.json`。不問的情況：指令或這次對話已經說了用哪一種；接續中斷的 run（沿用原本的 `stake_mode`；原本沒寫的要問，不自己判斷）；非測試站、模擬正式環境、捕魚（一律 `lowest`，非測試站不得選 `sample`）；`--dry-run` 不下注。這一條只適用 `/test-game-brand`；`/test-checklist` 不問，照「按清單測試的額外授權」第 2 項。
   - 兩種都要遵守：注額以現場畫面為準（brand yaml 的 `bet.*` 只當提示）；調注一律逐格截圖確認，防回捲（按到底可能跳回最大值）；絕不點「全押／all-in」；crash 類「兩注面板」同回合兩注合計也要算進單注金額。
 - **滿版、不 resize** — 座標靠瀏覽器滿版維持一致；**一律不呼叫 `browser_resize`**。viewport 只「讀+比對」，不一致 fail-fast。AI 無法、也不負責把視窗調成滿版（resize 被 hook 擋）：視窗大小由 MCP config 決定，AI 開啟瀏覽器後讀 viewport 與品牌 yaml `spin.viewport` 比對，不一致就大聲停下請使用者處理（首次 calibrate 無基準，改請使用者確認滿版；重新 calibrate（已有 yaml）遇不一致改為告知新舊 WxH 並問是否覆蓋、不 fail-fast；頁面內無法判斷視窗是否真的滿版，只能靠這個比對）。
 - **卡住換新分頁** — 60s 無回應 → 開新 tab 從 lobby URL 重啟，標 `STUCK_RECOVERED`，不在原頁 debug。（`/test-checklist` 另見「按清單測試的額外授權」）
