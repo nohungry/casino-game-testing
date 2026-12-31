@@ -20,6 +20,7 @@ import datetime
 import json
 import math
 import os
+import shlex
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".claude", "skills", "qa-report"))
@@ -696,9 +697,20 @@ def not_only_lowest(rows, meta):
     return found
 
 
+def _from_before_sampling(rows):
+    """看得出整個 run 是抽測上線前測的（那時都只下最低的）：有下注金額的列，spin_time 全部讀得出來且早於上線日；
+    一列下注金額都沒有的，看其他列讀得出來的時間。日期照寫的值比，不換時區。"""
+    def day(g):
+        return g["spin_time"].strip()[:10] if parse_ts(g.get("spin_time")) else None
+
+    bets = [day(g) for g in rows if _isnum(g.get("bet")) and g["bet"] > 0]
+    days = bets or [d for d in map(day, rows) if d]
+    return bool(days) and all(d and d < SAMPLING_SINCE for d in days)
+
+
 def stake_result(report_dir, meta, rows=()):
     """投注額測到哪裡：{"ok", "lines"}，ok 是 False 就不算全綠。
-    沒寫 stake_mode、也沒寫站點或是還沒有抽測的時候測的（那時都只下最低的），就是 None（不顯示）。"""
+    沒寫 stake_mode、但看得出是抽測上線前測的，就是 None（不顯示）。"""
     mode = meta.get("stake_mode")
     if mode == "sample":
         import pick_stakes  # 要 Python 3.12 以上，所以只在抽測的 run 載入
@@ -708,9 +720,14 @@ def stake_result(report_dir, meta, rows=()):
             return {"ok": False, "lines": ["應該只下最低的投注額，但有遊戲下過較高的",
                                            "下過的投注額（寫錯的，改正那一列的 bet 再重新產生報告）：" + "；".join(higher)]}
         return {"ok": True, "lines": ["每款遊戲只下最低的投注額，較高的沒有測"]}
-    last = max((str(g.get("spin_time") or "") for g in rows), default="")
-    if mode is None and (not meta.get("lobby_url") or "" < last < SAMPLING_SINCE):
+    if mode is None and _from_before_sampling(rows):
         return None
+    if "stake_mode" not in meta:      # 缺這個鍵 init 會補；鍵在但值不對的它不覆蓋，只能直接改檔
+        kind = meta.get("flow_kind") if meta.get("flow_kind") in FLOW_KINDS else "<spin|live|fishing|other>"
+        command = (f"python3 scripts/init_run_meta.py --report-dir {shlex.quote(report_dir)} --flow-kind {kind} "
+                   "--extra '{\"stake_mode\": \"lowest\"}'")
+        return {"ok": False, "lines": ["run-meta.json 沒有寫 stake_mode，看不出投注額是抽測還是只下最低的",
+                                       f"照實際的做法補寫，再重新產生報告（實際是抽測的，把 lowest 改成 sample）：{command}"]}
     return {"ok": False, "lines": ["看不出投注額是抽測還是只下最低的：run-meta.json 的 stake_mode 沒有寫或寫錯。"
                                    "照實際的做法寫成 sample（抽測）或 lowest（只下最低），再重新產生報告"]}
 

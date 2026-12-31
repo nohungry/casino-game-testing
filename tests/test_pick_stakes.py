@@ -737,23 +737,57 @@ class Reports(unittest.TestCase):
                 self.expect(self.played("1", stake_mode=mode), False, "stake_mode")
 
     def test_runs_from_before_sampling_stay_the_same(self):
-        """還沒有抽測的時候測的，沒有 stake_mode：那時每款遊戲都只下最低的，報告照舊。"""
-        run_ = self.played(stake_mode=None)
-        run_.bet(1, "1", spin_time="2026-12-28 23:59:59")
-        run_.bet(1, "1", spin_time=None)
-        self.expect(run_, True)
-        self.assertIs(vg.validate(run_.dir)["stakes"], None)
-        run_.bet(1, "1", spin_time="2026-12-29 00:00:00")
-        self.expect(run_, False, "stake_mode")
-        run_ = Run(self, stake_mode=None)
-        run_.bet(1, "1", spin_time=None)  # 看不出是什麼時候測的
-        self.assertFalse(vg.validate(run_.dir)["stakes"]["ok"])
+        """還沒有抽測的時候測的，沒有 stake_mode：下過注的列都早於上線日，報告照舊（有沒有站點網址都一樣）。"""
+        for lobby in (LOBBY, None):
+            with self.subTest(lobby=lobby):
+                run_ = self.played(stake_mode=None, lobby_url=lobby)
+                run_.bet(1, "1", spin_time="2026-12-28 23:59:59")
+                run_.bet(1, "1", spin_time="2026-12-28T23:59:59")
+                self.expect(run_, True)
+                self.assertIs(vg.validate(run_.dir)["stakes"], None)
+                self.assertNotIn("投注額", "".join(vg.banner_md(vg.validate(run_.dir))))
 
-    def test_runs_that_never_said_anything_stay_the_same(self):
-        run_ = Run(self, stake_mode=None, lobby_url=None)
-        run_.bet(1, "1")
-        self.assertIs(vg.validate(run_.dir)["stakes"], None)
-        self.assertNotIn("投注額", "".join(vg.banner_md(vg.validate(run_.dir))))
+    def test_no_stake_mode_is_not_green_without_proof_it_is_old(self):
+        """沒寫 stake_mode、下過注的列看不出全是上線前的：沒有站點網址也不略過。"""
+        for name, times in (("new", ("2026-12-30 00:00:00",)), ("first day", ("2026-12-29 00:00:00",)),
+                            ("first day in another time zone", ("2026-12-29T07:00:00+08:00",)),
+                            ("one new", ("2026-12-28 00:00:00", "2026-12-30 00:00:00")), ("one without time", ("2026-12-28 00:00:00", None)),
+                            ("time only", ("12:00:00",)), ("garbage", ("0000",))):
+            for lobby in (LOBBY, None):
+                with self.subTest(name, lobby=lobby):
+                    run_ = Run(self, stake_mode=None, lobby_url=lobby)
+                    for spin_time in times:
+                        run_.bet(1, "1", spin_time=spin_time)
+                    found = vg.validate(run_.dir)["stakes"]
+                    self.assertFalse(found["ok"])
+                    self.assertIn("沒有寫 stake_mode", found["lines"][0])
+
+    def test_no_stake_mode_and_nothing_bet(self):
+        """全部載入失敗、沒有任何下注列：看其他列的時間。"""
+        for name, spin_time, old in (("old", "2026-12-28 10:00:00", True), ("new", "2026-12-30 10:00:00", False), ("no time", None, False)):
+            with self.subTest(name):
+                run_ = Run(self, stake_mode=None)
+                run_.bet(1, "1", "LOAD_FAIL", bet=None, spin_time=spin_time)
+                run_.bet(2, "1", "LOAD_FAIL", bet=None, spin_time=None)
+                found = vg.validate(run_.dir)["stakes"]
+                self.assertEqual(found is None, old, found)
+
+    def test_the_command_in_the_message_fills_it_in(self):
+        """訊息裡的補寫指令照抄就能用。"""
+        run_ = self.played("1", stake_mode=None)
+        line = vg.validate(run_.dir)["stakes"]["lines"][1]
+        command = shlex.split(line[line.index("python3 "):])
+        done = subprocess.run([sys.executable, *command[1:]], capture_output=True, text=True, encoding="utf-8", cwd=ROOT)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.expect(run_, True, "只下最低的投注額")
+
+    def test_a_wrong_value_is_not_sent_to_init(self):
+        """寫錯的值 init 不會覆蓋，不能叫人跑 init。"""
+        for value in ("Sample", ""):
+            with self.subTest(value=value):
+                lines = vg.validate(self.played("1", stake_mode=value).dir)["stakes"]["lines"]
+                self.assertNotIn("init_run_meta", "".join(lines))
+                self.assertIn("run-meta.json", lines[0])
 
 
 class Docs(unittest.TestCase):
