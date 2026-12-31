@@ -690,7 +690,7 @@ Bug 的紀錄都放在第一站的資料夾；`findings.jsonl` 各站記各站�
 | 代碼 | 說明 |
 |---|---|
 | `to_write` | 確定的，還沒寫說明 |
-| `written` | 寫好了，還沒登記 |
+| `written` | 寫好了，還沒登記；已經登記過的，是要補的還沒補上去 |
 | `in_batch` | 已經做成一批，還沒核對完 |
 | `registered` | 已經登記 |
 | `add_site` | 已經登記，後來另一站也看到 |
@@ -719,10 +719,16 @@ Bug 的紀錄都放在第一站的資料夾；`findings.jsonl` 各站記各站�
 | `device` | 裝置：`PC`、`MOBILE`，或兩種都看到同一個問題的 `PC/MB`。沒有寫就是這次測的那一種；類型是後台畫面的是 `PC`。公版的 Buglist 有「裝置」這一欄；表單少了它，`bugs.py rows` 會在 `notes` 提醒。跟表單上的一列相同（`same_as` 是列號）時也可以寫：那一列只寫另一種的，`bugs.py rows` 把它改成 `PC/MB`。併到這次另一筆的，寫在那一筆，這裡不要寫 |
 | `different` | 程式說跟另一筆很像、其實不同時，寫不同在哪裡 |
 | `bill_nos`、`round_nos`、`member`、`bet_date` | 跟下注有關的問題：注單號、局號的清單，下注帳號，日期（`2026-12-29` 或 `2026/12/29`；有注單號寫注單的日期，沒有就寫下注的日期）。AI 看畫面照抄，程式只排成說明後面的幾行，不查任何紀錄。四個只要寫了一個，`member` 與 `bet_date` 就都要寫 |
-| `same_as` | 跟另一筆相同：表單的列號，或這次另一筆寫好的 `key` |
+| `same_as` | 跟另一筆相同：表單的列號，或這次另一筆寫好的 `key`。寫列號的，截圖不會放進表單；要補在那一列，照下面的做法 |
 | `not_a_bug` | 不算 Bug：`game_art_english` 遊戲美術裡的英文、`vague_message` 中文但說得模糊的提示、`not_provided` 「遊戲商未提供」的欄位、`reel_click_spins` 點轉輪區會直接轉一局 |
 
-已經登記、後來另一站也看到的（`add_site`），只寫 `key` 與那一站的 `shots`。
+已經登記過的，之後只能補截圖，只寫 `key` 與 `shots`：
+
+- 後來另一站也看到（`add_site`）：那一站的截圖。
+- 另一種裝置也看到：電腦版與手機版是兩次測試，登記在同一本表單的同一列。在登記它的那一次測試補，`shots` 寫另一次測試的截圖，用完整路徑。只收同一本表單、同一間遊戲商、另一種裝置的那一次，而且放在它的 `evidence/` 裡；其他地方的截圖一律擋下。`bugs.py rows` 把那一列的裝置改成 `PC/MB`；那一列還沒有的站，也一起加上。
+- 補錯了、不用補了：還沒做成一批以前，`shots` 寫 `[]`，再執行一次。
+
+補的圖片接在原本的後面。圖片放好、核對過，才算補好。
 
 ### bugs.jsonl
 
@@ -730,9 +736,9 @@ Bug 的紀錄都放在第一站的資料夾；`findings.jsonl` 各站記各站�
 
 | `type` | 欄位 |
 |---|---|
-| `written` 寫好的說明 | `key`、`way` 哪一種寫法（`text`、`same_as`、`not_a_bug`，或只補截圖的 `shots`）、`shots[]`（`site`、`path`、`sha256`）。`text` 另有 `text`、`bug_type` 類型、`device` 裝置、`repeat` 測試站複現、`lines` 下注的那幾行、`different`、`similar` 寫的時候表單上很像的那幾筆；`same_as` 另有 `same_as`，對到表單的列時多 `text`（那一列的說明）與 `device`（沒有寫是 `null`）；`not_a_bug` 另有 `not_a_bug`。再寫一次，用最新的一筆 |
+| `written` 寫好的說明 | `key`、`way` 哪一種寫法（`text`、`same_as`、`not_a_bug`，或替登記過的補截圖的 `shots`）、`shots[]`（`site`、`path`、`sha256`；另一次測試的多一個 `device`，是那一次測的裝置）。`text` 另有 `text`、`bug_type` 類型、`device` 裝置、`repeat` 測試站複現、`lines` 下注的那幾行、`different`、`similar` 寫的時候表單上很像的那幾筆；`same_as` 另有 `same_as`，對到表單的列時多 `text`（那一列的說明）與 `device`（沒有寫是 `null`）；`not_a_bug` 另有 `not_a_bug`。再寫一次，用最新的一筆 |
 | `decided` 測試人員的決定 | `key`、`register` 要不要登記、`quote` 原話、`covers` 當時看到的是哪幾站、哪幾款遊戲；之後多看到的要再問 |
-| `batch` 做成一批 | `batch` 第幾批（`fill/batch-<編號>.json`）、`bugs[]` 這一批的每一筆：`key`、`no` Buglist 的編號、`provider`、`label`、`sites`、`games`、`text` 寫進表單的整段說明、`shots`、`cells` 寫的格子。那一批核對過（`fill/log.jsonl`），寫成的就是已經登記 |
+| `batch` 做成一批 | `batch` 第幾批（`fill/batch-<編號>.json`）、`bugs[]` 這一批的每一筆：`key`、`no` Buglist 的編號、`provider`、`label`、`sites`、`games`、`text` 寫進表單的整段說明、`shots`、`cells` 哪幾格都寫成了才算（補上去的，圖片格也算）。那一批核對過（`fill/log.jsonl`），寫成的就是已經登記 |
 
 ### bugs-&lt;遊戲商&gt;.json
 
@@ -744,7 +750,7 @@ Bug 的紀錄都放在第一站的資料夾；`findings.jsonl` 各站記各站�
 
 ### bug-images/
 
-`bugs.py rows` 把要上傳的截圖複製到這裡，檔名改成 `<遊戲商>_<編號>`（遊戲商名稱去掉最後的類型；編號是 Buglist 的編號，補成兩位數；同一筆好幾張時後面加 `_2`、`_3`。例如 `甲_01.png`、`甲_01_2.png`），再由 AI 上傳到這次給的雲端資料夾。這次沒有給資料夾，或 Buglist 沒有圖片那一欄，就不複製，Bug 只寫文字。
+`bugs.py rows` 把要上傳的截圖複製到這裡，檔名改成 `<遊戲商>_<編號>`（遊戲商名稱去掉最後的類型；編號是 Buglist 的編號，補成兩位數；同一筆好幾張時後面加 `_2`、`_3`。例如 `甲_01.png`、`甲_01_2.png`；圖片格裡已經有的檔名跳過不用），再由 AI 上傳到這次給的雲端資料夾。這次沒有給資料夾，或 Buglist 沒有圖片那一欄，就不複製，Bug 只寫文字。
 
 ## 15. 填表（fill/）
 
@@ -820,7 +826,7 @@ Bug 的紀錄都放在第一站的資料夾；`findings.jsonl` 各站記各站�
 | `book_id`、`gid`、`tab` | 哪一本試算表的哪一個分頁 |
 | `before_sha256` | 寫之前那一份擷取檔的雜湊 |
 | `cells[]` | 要寫的格子：`row`、`col`（從 1 起）、`value` 要寫的文字、`about` 這一格是什麼；要換掉原本內容的另有 `was`（原本寫什麼）。投注紀錄的格子另有 `record`（那一列的 `key`） |
-| `recomputed[]` | 不用貼上、寫完以後會跟著變的格子，寫法同 `cells`。`value` 有內容的，寫完要顯示它（例如 Bug 的圖片格）；`value` 是 `null` 的是表單的公式，不比內容（投注紀錄後面三欄）；多了 `remind` 的照比，不同只提醒（全檢表的統計） |
+| `recomputed[]` | 不用貼上、寫完以後會跟著變的格子，寫法同 `cells`。`value` 有內容的，寫完要顯示它（例如 Bug 的圖片格）；`value` 是 `null` 的是表單的公式，不比內容（投注紀錄後面三欄）；多了 `remind` 的照比，不同只提醒（全檢表的統計）。只補圖片時，一批可以只有這種格子，沒有要貼上的 |
 | `runs[]` | 貼上的每一塊：`range` 範圍、`values` 每一格貼的文字、`was` 貼之前應該是什麼（都是空白時是 `null`） |
 | `sha256` | 以上內容的雜湊；存檔以後被改過的批次不能用 |
 
@@ -833,7 +839,7 @@ Bug 的紀錄都放在第一站的資料夾；`findings.jsonl` 各站記各站�
 | `batch`、`gid`、`ts` | 第幾批、哪一個分頁、時間 |
 | `after`、`read_at` | 寫完以後讀的擷取檔名稱、它是什麼時候讀的 |
 | `differences` | 跟應該的樣子不同的地方；完全相同是 `[]` |
-| `not_written` | 這一批裡，現在不是要寫的內容的格子 |
+| `not_written` | 這一批裡，現在不是要寫的內容的格子，包含沒有放好的圖片格 |
 | `misplaced` | 列或欄移動以後，寫到別的項目的格子；記下的一定是空的 |
 | `hidden_rows` | 隱藏、沒有比對的列 |
 | `not_compared` | `value` 是 `null` 的公式格：沒有比對顯示的內容 |

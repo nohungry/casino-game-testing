@@ -17,7 +17,7 @@
     要換掉或清空原本的內容，那一格要寫 was（原本寫什麼）：現在剛好是它才換；換成空白是清空。
   - 值是文字，可以有好幾行，每一行都要有內容、沒有多餘的空白。同一格不能寫兩次，公式格（recomputed）不能寫，隱藏的列不能寫。
   - recomputed 是不用貼上、但是寫完以後會跟著變的格子，核對時不會當成別人改的。三種：
-      給了內容的：寫完以後要顯示那個內容，不同就是沒寫好（例如 Bug 的圖片格）。
+      給了內容的：寫完以後要顯示那個內容，不同就是沒寫好（例如 Bug 的圖片格）。沒有要貼上的格子、只有這一種的，也可以做成一批。
       value 是 null 的：表單的公式，會跟著重算；程式不算它應該顯示什麼，也不比（例如投注紀錄後面三欄）。
       多給 "remind": true 的：照樣比，不同只列在 notes 提醒，這一批照樣算寫好（例如全檢表的統計）。
   - 同一個分頁的上一批要先核對過，或確定不寫了。寫之前的內容要是 30 分鐘內讀的，也不能早於上一批核對時讀的。
@@ -39,7 +39,7 @@
 記過一筆的批次就結束了，四個動作都不能再用；還有要寫的，重新讀取分頁，再做一批。
 
 fill/log.jsonl 每一批一筆：batch、gid、after（寫完以後的擷取檔）、read_at（那份是什麼時候讀的）、differences（跟應該的樣子不同的地方）、
-not_written（這一批裡，現在不是要寫的內容的格子）、misplaced（列或欄移動以後，寫到別的項目的格子；記下的一定是空的）、
+not_written（這一批裡，現在不是要寫的內容的格子，包含圖片格）、misplaced（列或欄移動以後，寫到別的項目的格子；記下的一定是空的）、
 hidden_rows（隱藏、沒有比對的列）、not_compared（value 是 null 的公式格，沒有比對顯示的內容）、
 notes（提醒：這一批的格子都寫好了，但 "remind" 的格子顯示的跟算出來的不同）、quote（測試人員的原話，沒有是 null）。
 
@@ -87,6 +87,9 @@ STEPS = """\
 按 Enter 以後，名稱框變成比較大的範圍（例如 C2 變成 C2:D2）的，是合併的儲存格，這裡貼不了：執行 paste-text，請測試人員貼那一塊。
 核對時，合併在一起的另外幾格也會列成不同；請他確認以後，用 --accept 結束這一批。
 全部貼完、試算表顯示已儲存以後，重新讀取整個分頁，再執行 check。"""
+NOT_PASTED = """\
+這一批沒有要貼上的格子。下面幾格寫完要顯示的內容，照做這一批的程式印的步驟放進去（例如圖片）；
+放好、試算表顯示已儲存以後，重新讀取整個分頁，再執行 check。"""
 BY_HAND = """\
 每一塊：點指定的那一格，用 Ctrl+Shift+V 貼上（只貼文字，不帶格式），開頭的單引號要一起貼。
 全部貼完、試算表顯示已儲存以後，重新讀取整個分頁，再執行 check。"""
@@ -296,6 +299,11 @@ def only_reminds(cell):
     return cell.get("remind") is True
 
 
+def must_show(cell):
+    """recomputed 裡給了內容、寫完以後一定要顯示它的格子（例如 Bug 的圖片格）；不同就是沒寫好。"""
+    return not (is_formula(cell) or only_reminds(cell))
+
+
 def cell_problems(capture, cells, recomputed):
     """哪些格子不能寫，各一條說明。recomputed 的格子可以不給內容（value 是 None）；cells 的一定要給。"""
     shown, abouts = texts(capture), {}
@@ -326,10 +334,11 @@ def cell_problems(capture, cells, recomputed):
 
 
 def new(session, purpose, gid, tab, before, cells, recomputed=()):
-    """把 cells 裡還沒寫的做成一批，存檔並回傳；全部都已經有相同內容時不做，回傳 None（這時 recomputed 沒有核對）。不能寫時丟 Refused。
+    """把 cells 裡還沒寫的做成一批，存檔並回傳；全部都已經有相同內容時不做，回傳 None（這時公式與只提醒的格子沒有核對）。不能寫時丟 Refused。
 
     before 是剛讀的擷取檔名稱。每一格是 {"row", "col", "value", "about"}，列與欄從 1 起。
     recomputed 是寫完以後會跟著變的格子：value 是應該顯示的文字；是 None 就不比內容；多給 "remind": True 的，不同只提醒（見檔頭）。
+    cells 都寫好了，但有應該顯示的文字還沒顯示（must_show），照樣做一批：圖片放好以後才核對得到。
     要換掉原本內容的多給 "was"；value 是 "" 就是清空。那一格已經是空白的，照空白的寫。
     這個函式不上鎖、不看計畫的確認紀錄，呼叫的程式要先做。
     """
@@ -343,7 +352,7 @@ def new(session, purpose, gid, tab, before, cells, recomputed=()):
     # was 存表單上現在顯示的，貼上時逐格核對的也是它；現在空白的就沒有 was
     to_write = [{**{key: cell[key] for key in cell if key != "was"}, **({"was": shown[place(cell)]} if place(cell) in shown else {})}
                 for cell in cells if not same(cell["value"], shown.get(place(cell), ""))]
-    if not to_write:
+    if not to_write and all(same(cell["value"], shown.get(place(cell), "")) for cell in filter(must_show, recomputed)):
         return None
     n = max((*numbers(session), *checked(session)), default=0) + 1  # 結束了的批次，檔案不見了也不重複用它的編號
     batch = {"schema": 1, "n": n, "created_at": common.now_ts(), "purpose": purpose, "book_id": capture["book_id"], "gid": gid, "tab": tab,
@@ -446,15 +455,16 @@ def compare(session, n, after):
     reminding = [cell for cell in batch["recomputed"] if only_reminds(cell) and not is_formula(cell)]  # 不同只提醒
     loose = {place(cell) for cell in (*formulas, *reminding)}
     wrong = {spot: cell for spot, cell in own.items() if spot not in loose and not same(cell["value"], now.get(spot, ""))}
-    not_written = [common.a1(*place(cell)) for cell in batch["cells"] if place(cell) in wrong]
-    moves = [moved(batch["cells"], own, before, now, axis) for axis in (0, 1)]
-    misplaced = [spot for axis in (0, 1) for spot in on_another_item(batch["cells"], moves[axis], before, now, axis)]
+    not_written = [common.a1(*spot) for spot in wrong]
+    placed = batch["cells"] or list(filter(must_show, batch["recomputed"]))  # 只放圖片的一批，看的是圖片那幾格的列與欄
+    moves = [moved(placed, own, before, now, axis) for axis in (0, 1)]
+    misplaced = [spot for axis in (0, 1) for spot in on_another_item(placed, moves[axis], before, now, axis)]
     notes = []
     # 更早存的擷取檔裡，很長的數字還沒有換成記號：換過以後每一格都相同，也是完全相同
     if capture["sha256"] == was["sha256"] or (capture["nums"], sheet_capture.marked_rows(capture)) == (was["nums"], sheet_capture.marked_rows(was)):
         differences = [NOTHING_WRITTEN]
     else:
-        differences = [line for axis in (0, 1) for line in about_moves(batch["cells"], moves[axis], axis)] + ([MISPLACED.format("、".join(misplaced))] if misplaced else [])
+        differences = [line for axis in (0, 1) for line in about_moves(placed, moves[axis], axis)] + ([MISPLACED.format("、".join(misplaced))] if misplaced else [])
         differences += [f"{title(cell)}：應該是{quoted(common.norm(cell['value']))}，現在是{quoted(now.get(spot))}，原本是{quoted(before.get(spot))}" for spot, cell in wrong.items()]
         differences += others_changed(own, before, now)
         if not not_written:  # 還有格子沒寫好時，跟著算的數字本來就不會對，不用提醒
@@ -511,8 +521,18 @@ def done(result):
     return common.EXIT_OK
 
 
+def nothing_to_paste(batch):
+    """這一批只有不是貼上的格子：印出是哪幾格、寫完要顯示什麼。"""
+    print(NOT_PASTED)
+    for cell in filter(must_show, batch["recomputed"]):
+        print(f"\n{title(cell)}：\n{cell['value']}")
+    return done({"batch": batch["n"]})
+
+
 def do_show(a):
     batch = batch_to_write(a)
+    if not batch["runs"]:
+        return nothing_to_paste(batch)
     print(STEPS)
     for run in batch["runs"]:
         kind = "" if not run["was"] else "（換掉原本的內容）\n" if any(map(any, run["values"])) else "（清空原本的內容）\n"
@@ -522,6 +542,8 @@ def do_show(a):
 
 def do_paste_text(a):
     batch = batch_to_write(a)
+    if not batch["runs"]:
+        return nothing_to_paste(batch)
     print(BY_HAND)
     for run in batch["runs"]:
         first, now = run["range"].split(":")[0], run["was"] and as_pasted(run["was"])

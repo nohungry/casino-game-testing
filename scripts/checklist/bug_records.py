@@ -4,7 +4,7 @@
 
 紀錄（只增加，不改寫）：
   findings.jsonl      每一站各自的：不屬於任何項目的問題。
-  bugs.jsonl          放在第一站的資料夾：written 寫好的說明、decided 測試人員的決定、batch 哪幾筆做成了一批。
+  bugs.jsonl          放在第一站的資料夾：written 寫好的說明（或替登記過的補的截圖）、decided 測試人員的決定、batch 哪幾筆做成了一批。
                       那一批核對過（sheet_batch.py check），寫成的就是已經登記，不另外記。
   declined-bugs.json  放在共用資料夾：測試人員決定過不登記的，以後的測試也算。
 
@@ -72,7 +72,7 @@ class Log:
         self.read()
 
     def read(self):
-        """每個問題最新的說明（written）、另一站的截圖（added）與決定（decided）；已經登記的（registered），還沒核對的批次（pending）。"""
+        """每個問題最新的說明（written）、替登記過的補的截圖（added）與決定（decided）；已經登記的（registered），還沒核對的批次（pending）。"""
         self.written, self.added, self.decided, self.batches = {}, {}, {}, {}
         for record in read_log(self.session, BUGS):
             key = record.get("key")
@@ -127,7 +127,9 @@ class Run:
         return [provider, *(game["name"] for plan in plans for each in plan if each["name"] == provider for game in each["games"])]
 
     def in_order(self, labels):
-        return [site.label for site in self.sites if site.label in labels]
+        """照這次測試的順序；這次沒有的站（補了另一次測試的截圖才會有）排在後面。"""
+        known = [site.label for site in self.sites if site.label in labels]
+        return [*known, *sorted(set(labels) - set(known))]
 
     def candidates(self, provider):
         """這間遊戲商看到的每一個問題 {key: 內容}。"""
@@ -159,12 +161,13 @@ class Run:
         raise Refused(f"沒有「{key}」這個問題；key 要照抄 propose 印的")
 
     def candidate(self, provider, key, seen):
-        """一個問題。counted 是確定的，加上測試人員看過、同意登記的。games、sites、shots 是登記時要寫的。"""
+        """一個問題。counted 是確定的，加上測試人員看過、同意登記的。games、sites、shots 是登記時要寫的；補了另一次測試的截圖（有 device），那一站也算。"""
         decided = self.log.decided.get(key)
         approved = decided["covers"] if decided and decided["register"] else []
         counted = [entry for entry in seen if entry["why"] is None or place_of(entry) in approved]
         bug, written, added = self.log.registered.get(key), self.log.written.get(key), self.log.added.get(key)
         shots = bug["shots"] if bug else written["shots"] if written else []
+        shots = [*shots, *(shot for shot in (added["shots"] if added else []) if shot not in shots)]
         is_item, item_id = all(entry["item_hash"] for entry in seen), key.removeprefix(provider + ":")
         return {
             "key": key,
@@ -174,8 +177,8 @@ class Run:
             "counted": counted,
             "games": list(dict.fromkeys(entry["game"] for entry in counted if entry["game"])),
             "every_game": self.names(provider)[1:],
-            "sites": self.in_order({entry["site"] for entry in counted}),
-            "shots": [*shots, *(shot for shot in (added["shots"] if added else []) if shot not in shots)],
+            "sites": self.in_order({*(entry["site"] for entry in counted), *(shot["site"] for shot in shots if "device" in shot)}),
+            "shots": shots,
             "other_sites": {site.label: self.about_other_site(site, provider, item_id, seen) for site in self.sites} if is_item else {},
         }
 
@@ -224,11 +227,13 @@ class Run:
         return "same_as", f"併到 {same_as}"
 
     def state_of_registered(self, one, bug):
-        more = [label for label in one["sites"] if label not in bug["sites"]]
-        lacking = "、".join(label for label in more if label not in {shot["site"] for shot in self.new_shots(one)})
+        more, new = [label for label in one["sites"] if label not in bug["sites"]], self.new_shots(one)
+        lacking = "、".join(label for label in more if label not in {shot["site"] for shot in new})
         if lacking:
             return "add_site", f"已經登記成第 {bug['no']} 號，{lacking}後來也看到，還沒有{lacking}的截圖"
-        return ("written", f"第 {bug['no']} 號要加上{'、'.join(more)}") if more else ("registered", f"第 {bug['no']} 號")
+        devices = {shot.get("device") for shot in new}
+        adding = [*([f"加上{'、'.join(more)}"] if more else []), *(f"補上{name}的截圖" for device, name in common.PLATFORMS.items() if device in devices)]
+        return ("written", f"第 {bug['no']} 號要{'、'.join(adding)}") if adding else ("registered", f"第 {bug['no']} 號")
 
     def new_shots(self, one):
         """還沒放進表單的截圖。"""
