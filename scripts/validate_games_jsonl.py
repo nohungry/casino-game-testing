@@ -317,7 +317,8 @@ def run_checks(items, bad, truncated_tail, nonblank, meta=None, report_dir=None,
                     elif listed is not None and not (code and listed.get(place) == code
                                                      and all(listed.get(q) == code == other for q, other in places.items())):
                         c.viol(lines[p], idx_of(p), f"同款 {label!r} 的 round={r} 記在不同的清單編號（list_idx），清單證明不了大廳把這款列了兩次"
-                               "（清單兩項的 code 要相同、也等於列的 code）：list_idx 填錯就改正；真的重測就帶 retest_of")
+                               "（清單兩項的 code 要相同、也等於列的 code）：list_idx 填錯就改正；大廳真的列了兩次就在清單那兩項補上相同的 code；"
+                               "真的重測就帶 retest_of")
                 places[place] = code
 
     # idx_order（依檔案順序）
@@ -730,13 +731,16 @@ def lowest_lines(rows, meta):
 
 def _from_before_sampling(rows):
     """看得出整個 run 是抽測上線前測的（那時都只下最低的）：有下注金額的列，spin_time 全部讀得出來且早於上線日；
-    一列下注金額都沒有的，看其他列讀得出來的時間。日期照寫的值比，不換時區。"""
+    一列下注金額都沒有的，看其他列讀得出來的時間。任何一列（不論有沒有金額）讀得出來的時間不早於上線日，就不是。
+    日期照寫的值比，不換時區。"""
     def day(g):
         return g["spin_time"].strip()[:10] if parse_ts(g.get("spin_time")) else None
 
+    if any(d and d >= SAMPLING_SINCE for d in map(day, rows)):
+        return False
     bets = [day(g) for g in rows if _isnum(g.get("bet")) and g["bet"] > 0]
     days = bets or [d for d in map(day, rows) if d]
-    return bool(days) and all(d and d < SAMPLING_SINCE for d in days)
+    return bool(days) and all(days)
 
 
 def stake_result(report_dir, meta, rows=()):
@@ -754,11 +758,15 @@ def stake_result(report_dir, meta, rows=()):
     if mode is None and _from_before_sampling(rows):
         return None
     if "stake_mode" not in meta:      # 缺這個鍵 init 會補；鍵在但值不對的它不覆蓋，只能直接改檔
-        kind = meta.get("flow_kind") if meta.get("flow_kind") in FLOW_KINDS else "<spin|live|fishing|other>"
+        missing = "run-meta.json 沒有寫 stake_mode，看不出投注額是抽測還是只下最低的"
+        kind = meta.get("flow_kind")
+        if kind not in FLOW_KINDS:      # init 要帶跟檔內相同的 --flow-kind，這裡沒有可以照抄的值
+            return {"ok": False, "lines": [missing, f"先修好 run-meta.json 的 flow_kind（{'／'.join(FLOW_KINDS)}），"
+                                           "再重新產生報告，照那時的指示補 stake_mode"]}
         command = (f"python3 scripts/init_run_meta.py --report-dir {shlex.quote(report_dir)} --flow-kind {kind} "
-                   "--extra '{\"stake_mode\": \"lowest\"}'")
-        return {"ok": False, "lines": ["run-meta.json 沒有寫 stake_mode，看不出投注額是抽測還是只下最低的",
-                                       f"照實際的做法補寫，再重新產生報告（實際是抽測的，把 lowest 改成 sample）：{command}"]}
+                   "--extra '{\"stake_mode\": \"sample或lowest擇一\"}'")
+        return {"ok": False, "lines": [missing, "照實際的做法選一個（抽測填 sample，只下最低注填 lowest），補寫後重新產生報告。"
+                                       f"在 repo 根執行：{command}；或直接在 run-meta.json 加上 \"stake_mode\""]}
     return {"ok": False, "lines": ["看不出投注額是抽測還是只下最低的：run-meta.json 的 stake_mode 沒有寫或寫錯。"
                                    "照實際的做法寫成 sample（抽測）或 lowest（只下最低），再重新產生報告"]}
 

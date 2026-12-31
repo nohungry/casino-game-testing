@@ -783,6 +783,15 @@ class Reports(unittest.TestCase):
                     self.assertFalse(found["ok"])
                     self.assertIn("沒有寫 stake_mode", found["lines"][0])
 
+    def test_a_new_row_without_an_amount_is_not_old(self):
+        """下注列都是舊的，但有一列（沒記注額的通過列）是上線後測的：不豁免。"""
+        for kind in ("spin", "fishing"):
+            with self.subTest(kind):
+                run_ = Run(self, stake_mode=None, flow_kind=kind)
+                run_.bet(1, "1", spin_time="2026-12-20 10:00:00")
+                run_.bet(2, "1", bet=None, spin_time="2026-12-30 10:00:00")
+                self.assertFalse((vg.validate(run_.dir)["stakes"] or {"ok": True})["ok"])
+
     def test_no_stake_mode_and_nothing_bet(self):
         """全部載入失敗、沒有任何下注列：看其他列的時間。"""
         for name, spin_time, old in (("old", "2026-12-28 10:00:00", True), ("new", "2026-12-30 10:00:00", False), ("no time", None, False)):
@@ -797,10 +806,36 @@ class Reports(unittest.TestCase):
         """訊息裡的補寫指令照抄就能用。"""
         run_ = self.played("1", stake_mode=None)
         line = vg.validate(run_.dir)["stakes"]["lines"][1]
-        command = shlex.split(line[line.index("python3 "):])
+        self.assertIn("sample或lowest擇一", line)     # 沒有預設值：照抄不改會被 init 擋下
+        command = shlex.split(line[line.index("python3 "):].split("；或直接")[0].replace("sample或lowest擇一", "lowest"))
         done = subprocess.run([sys.executable, *command[1:]], capture_output=True, text=True, encoding="utf-8", cwd=ROOT)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.expect(run_, True, "看不出是不是最低注")
+
+    def test_the_command_keeps_the_path_and_flow_kind(self):
+        """路徑有空白與引號、型態不是 spin：指令照樣能用。"""
+        folder = tempfile.TemporaryDirectory(prefix="run dir 'q\" ")
+        self.addCleanup(folder.cleanup)
+        meta_path = os.path.join(folder.name, "run-meta.json")
+        meta = {"schema_version": 2, "flow_kind": "fishing"}
+        with open(meta_path, "w", encoding="utf-8") as f:
+            json.dump(meta, f)
+        line = vg.stake_result(folder.name, meta, [])["lines"][1]
+        for text in ("repo 根", '直接在 run-meta.json 加上 "stake_mode"'):
+            self.assertIn(text, line)
+        command = shlex.split(line[line.index("python3 "):].split("；或直接")[0].replace("sample或lowest擇一", "sample"))
+        done = subprocess.run([sys.executable, *command[1:]], capture_output=True, text=True, encoding="utf-8", cwd=ROOT)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        with open(meta_path, encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {**meta, "stake_mode": "sample"})
+
+    def test_no_command_until_flow_kind_is_fixed(self):
+        for meta in ({}, {"flow_kind": "slot"}, {"flow_kind": ["spin"]}):
+            with self.subTest(meta=meta):
+                lines = vg.stake_result("x", meta, [])["lines"]
+                self.assertNotIn("init_run_meta", "".join(lines))
+                self.assertIn("先修好", lines[1])
+                self.assertIn("flow_kind", lines[1])
 
     def test_a_wrong_value_is_not_sent_to_init(self):
         """寫錯的值 init 不會覆蓋，不能叫人跑 init。"""

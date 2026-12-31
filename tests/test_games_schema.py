@@ -245,7 +245,10 @@ class ValidatorChecks(Base):
                 self.assertRed(res, "shape_mix")
                 msg = res["checks"]["shape_mix"]["examples"][0]["msg"]
                 self.assertIn("list_idx 填錯就改正", msg)
+                self.assertIn("清單那兩項補上相同的 code", msg)
                 self.assertIn("retest_of", msg)
+        # 第一列填錯、第二列填對：兩邊都要對得上，只看後面那一列不夠
+        self.assertRed(self.v([pr(1, 2), pr(2, 1)], glist=[a, b]), "shape_mix")
         # 必綠：清單真的把 A 列了兩次（型別與前後空白不同也算同一個 code）
         self.assertClean(self.v(rows, glist=[a, {"idx": "2", "code": " KA "}]))
         # 必綠：真的重測就帶 retest_of（沒有清單也一樣）

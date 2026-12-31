@@ -860,6 +860,20 @@ class CodeCheck(Gate):
         for glist in (None, []):
             self.assertEqual(self.codes(rows_of(1), glist), [])
 
+    def test_duplicate_list_idx_is_not_compared(self):
+        twice = [{"idx": 1, "code": "KX"}, {"idx": 1, "code": "KY"}, {"idx": 2, "code": "C2"}]
+        note, = self.codes(rows_of(1, 2), twice)
+        self.assertIn("1／2 列可比，沒有不一致", note)
+
+    def test_unenumerable_is_not_compared(self):
+        cov = rc.coverage_check(rows_of(1), [{"idx": 1, "code": "KX"}], NEW, unenumerable=True)
+        self.assertEqual([n for n in cov["notes"] if n.startswith("遊戲代碼")], [])
+
+    def test_shows_ten_groups_and_the_total(self):
+        note, = self.codes(rows_of(*range(1, 13)), [{"idx": i, "code": f"X{i}"} for i in range(1, 13)])
+        self.assertEqual(note.count("≠紀錄"), 10)
+        self.assertIn("…（共 12 組）", note)
+
     def test_all_three_generators_show_it_and_stay_green(self):
         rows = rows_of(1, 2)
         rows[1]["code"] = "C9"

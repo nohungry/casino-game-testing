@@ -74,7 +74,8 @@ def run_problems(report_dir):
         return [f"這次只下最低的投注額（run-meta.json 的 stake_mode 是 {LOWEST}），不用抽"]
     if mode != SAMPLE:
         return [f"run-meta.json 的 stake_mode {f'是 {mode}' if mode else '沒有寫（沒有這個檔、讀不出來也算）'}，看不出要不要抽投注額。"
-                f"先執行 environment 查出是 {SAMPLE} 還是 {LOWEST}，開跑前用 scripts/init_run_meta.py 的 --extra 寫入"]
+                f"不要自己判斷：問使用者用 {SAMPLE} 還是 {LOWEST}（接著跑的舊 run 問上次用哪一種；非測試站、模擬正式環境、捕魚一律 {LOWEST}），"
+                "照回答寫進 run-meta.json（沒有這一欄用 scripts/init_run_meta.py 的 --extra 寫，寫錯的直接改檔）再續跑；要換另一種就開新的 run 資料夾"]
     problems = []
     try:
         host = urlsplit(str(meta.get("lobby_url") or "")).hostname or ""
