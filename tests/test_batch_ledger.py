@@ -119,6 +119,17 @@ def row(k, status="PASS", idx=None, **kw):
 
 
 class Ledger(Base):
+    def test_cp950_console_can_print_red_marks(self):
+        """繁中 Windows 預設編碼印不出 🔴：不得因此以退出碼 1 收場。"""
+        d = self.run_dir()
+        self.assertEqual(d.mk(n="3").returncode, 0)
+        r = subprocess.run([sys.executable, MAKE, "--list", d.list, "--results", d.games, "--template", d.tpl,
+                            "--out", d.out, "-n", "3"], capture_output=True,
+                           env={**os.environ, "PYTHONIOENCODING": "cp950"})
+        self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+        self.assertIn("🔴 結果檔不存在", r.stdout.decode("utf-8"))
+        self.assertEqual(d.batch(), [4, 5, 6])
+
     def test_first_batch_takes_list_order_and_records_issued(self):
         d = self.run_dir()
         r = d.mk(n="3")

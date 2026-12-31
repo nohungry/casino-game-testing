@@ -152,7 +152,7 @@ flowchart TD
     ├── games.jsonl / games.csv / full-game-list.json / run-meta.json
     ├── stake-plan.json                     # 抽測投注額時：每款遊戲可以選的、抽到的
     ├── reconcile.md / qa-report.html / qa-report-simple.html
-    ├── screenshots/g{NNN}-{loaded|bal-before|spin|bal-after}.png
+    ├── screenshots/g{idx}-*.png                 # 實際存下的截圖，由各列 screenshots 欄列出（張數與命名不固定）
     └── backoffice/
 ```
 

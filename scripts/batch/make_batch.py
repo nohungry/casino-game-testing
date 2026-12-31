@@ -155,7 +155,16 @@ def parse_idx_list(text, what):
     return out
 
 
+def setup_io():
+    """輸出改用 UTF-8：繁中 Windows 預設的 cp950 印不出警告符號，會在資料寫入後以退出碼 1 收場。被測試換掉、沒有 reconfigure 的串流略過。"""
+    for stream, kw in ((sys.stdout, {}), (sys.stderr, {"errors": "backslashreplace"})):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure:
+            reconfigure(encoding="utf-8", **kw)
+
+
 def main(argv=None):
+    setup_io()
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--list", required=True, help="清單檔 full-game-list.json")
     ap.add_argument("--results", required=True, help="結果檔 games.jsonl（必須在 --report-dir 內）")

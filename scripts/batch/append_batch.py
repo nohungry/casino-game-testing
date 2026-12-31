@@ -49,6 +49,8 @@
   run-meta 的 flow_kind 不是 spin，或批次內任一列的 flow_kind 不是 spin（含 spin 批次混入一列 live），一律整批拒收（退出 2、不建 run-meta、不動結果檔）。
   抽測投注額（run-meta 的 stake_mode 是 sample）時一款遊戲下好幾注、一注記一列，也不適用，同樣整批拒收；有寫 stake_mode 就只收 lowest。
   runner 有回傳而命令列沒給的 gid、game_type 原樣保留；命令列給了則以命令列為準。
+  截圖（只警告、照常寫入、不改退出碼）：寫入當下用與驗證器同一份 resolve_shots 逐列檢查；本批某列的檔名已被檔內同款舊列
+     使用也警告（重跑可能覆蓋了上一次的圖）。
   9. 寫檔用暫存檔＋rename（校正會改寫既有最後一列，半途失敗不得留下半份檔）。
 退出碼：0 成功；2 輸入或前置條件錯誤（沒寫任何東西）。
 """
@@ -63,12 +65,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "..", ".claude", "skills", "qa-report"))
 sys.path.insert(0, HERE)
 from _rerun import rerun_problem  # noqa: E402
-from report_common import (CLEAN_PASS, RETEST_STATUSES, UNKNOWN, classify_status, is_passing_family, lkey,  # noqa: E402
-                           load_jsonl_ex)
+from report_common import (CLEAN_PASS, RETEST_STATUSES, SHOT_EXTS, SHOT_STATE_TEXT, UNKNOWN, classify_status,  # noqa: E402
+                           is_passing_family, lkey, load_jsonl_ex, resolve_shots, shot_listing)
 
 SCHEMA_VERSION = 2
 FLOW_KINDS = ("spin", "live", "fishing", "other")
 LATE_OK = ("PASS", "PASS_ON_RETEST")   # 晚入帳校正只認這兩種（重測後通過是已結算的乾淨回合）
+# 截圖警告的共同結尾：不得引導人拿別的圖頂替
+SHOT_FIX_RULE = "只能補列當時已存下的圖；當時沒存就維持不通過，不得拿別款、別列或事後重截的圖頂替"
 LATE_TOL = 0.001          # 晚入帳校正的差額門檻（沿用舊工具）
 EQ_TOL = 0.01             # win_equals_bet 的容差（與驗證器一致）
 
@@ -291,6 +295,52 @@ def _view(row):
     return {**row.get("_raw", {}), **own}      # runner 原始鍵（含本工具會丟掉的 rounds／est_win 等）也要被述詞看到
 
 
+def _shot_reason(name, state):
+    """截圖不合格的原因文字（判定是 resolve_shots 的 state，這裡只把 bad_name 說細一點）。"""
+    if state == "bad_name":
+        if "/" in name or "\\" in name:
+            return "檔名不合規則：帶路徑（只收 screenshots/ 下的純檔名）"
+        if name == name.strip() and ".." not in name and os.path.splitext(name)[1].lower() not in SHOT_EXTS:
+            return "檔名不合規則：副檔名須為 png／jpg／jpeg"
+    return SHOT_STATE_TEXT[state]
+
+
+def check_shots(row, report_dir, listing, warnings):
+    """寫入當下逐列檢查截圖（與驗證器同一份 resolve_shots）。只警告：款已下注，拒收會讓下注失去紀錄。"""
+    where = f"list_idx={row['list_idx']}"
+    shots = row.get("screenshots")
+    if not (isinstance(shots, list) and shots and all(isinstance(x, str) and x.strip() for x in shots)):
+        if isinstance(shots, list) and any(not isinstance(x, str) for x in shots):
+            problem = "screenshots 陣列含非字串元素（每個元素都要是檔名字串）"
+        else:
+            problem = "runner 沒有回傳 screenshots（缺欄位、非陣列、空陣列，或含空字串元素）"
+        warnings.append(f"{where}：{problem}；每列至少要列 1 張實際存下的截圖，"
+                        f"否則驗證器的截圖證據檢查會擋全綠（已照常寫入；{SHOT_FIX_RULE}）")
+    for raw, (name, state) in zip(shots if isinstance(shots, list) else [], resolve_shots(report_dir, row, listing)[1]):
+        if state != "ok" and isinstance(raw, str) and raw.strip():      # 非字串／空白元素已由上面那一條講過
+            warnings.append(f"{where}：截圖 {name!r} 不合格（{_shot_reason(name, state)}），驗證器會擋全綠、報告不計入通過"
+                            f"（已照常寫入；{SHOT_FIX_RULE}）")
+
+
+def check_reused_shots(existing, new, warnings):
+    """本批某列的截圖檔名已被檔內同款舊列使用＝多半是重跑覆蓋了上一次的圖（本工具只服務 spin：一款一輪一列，沒有合法共用）。
+    只比同一個 list_idx；不同款共用一張（例如紀錄頁）不在此列。"""
+    def names(r):
+        v = r.get("screenshots")
+        return {x for x in v if isinstance(x, str) and x} if isinstance(v, list) else set()
+
+    used = {}
+    for r in existing:
+        for n in names(r):
+            used.setdefault((lkey(r.get("list_idx")), n), r.get("idx"))
+    for row in new:
+        for n in sorted(names(row)):
+            prev = used.get((row["list_idx"], n))
+            if prev is not None:
+                warnings.append(f"list_idx={row['list_idx']}：截圖檔名 {n!r} 已被同款舊列 idx={prev} 使用；重跑可能已覆蓋上一次的圖，或同一批被重複併入；"
+                                f"批次腳本的截圖檔名每次嘗試都要唯一（見 docs/batch-script-skeleton.md）")
+
+
 def finalize(row, warnings, downgraded, other_downgrades):
     """降級、win／est_win／win_equals_bet、rounds、note。"""
     where = f"list_idx={row['list_idx']}"
@@ -459,7 +509,16 @@ def assign_retest_of(existing, new, warnings, pass_retries):
         last[k] = r
 
 
+def setup_io():
+    """輸出改用 UTF-8：繁中 Windows 預設的 cp950 印不出警告符號，會在資料寫入後以退出碼 1 收場。被測試換掉、沒有 reconfigure 的串流略過。"""
+    for stream, kw in ((sys.stdout, {}), (sys.stderr, {"errors": "backslashreplace"})):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure:
+            reconfigure(encoding="utf-8", **kw)
+
+
 def main(argv=None):
+    setup_io()
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--report-dir", required=True, help="run 目錄（run-meta.json 所在）")
     ap.add_argument("--results", help="結果檔路徑（預設 <report-dir>/games.jsonl）")
@@ -487,11 +546,14 @@ def main(argv=None):
         base = max((r["idx"] for r in existing), default=0)
         warnings, downgraded, other_dg, fixes, pass_retries = [], [], [], [], []
         new = []
+        listing = shot_listing(a.report_dir)      # 本次執行只 listdir 一次
         for i, r in enumerate(data):
             row = build_row(r, i, base + i + 1, a.gid_prefix, a.game_type, warnings)
             finalize(row, warnings, downgraded, other_dg)
+            check_shots(row, a.report_dir, listing, warnings)
             new.append(row)
         check_duplicates(existing, new)
+        check_reused_shots(existing, new, warnings)
         assign_retest_of(existing, new, warnings, pass_retries)
         seen = {}
         for row in new:

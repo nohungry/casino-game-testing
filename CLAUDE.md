@@ -12,6 +12,7 @@
 - **驗餘額才能 PASS（debit-then-credit 協定）** — 只 click SPIN 不驗餘額＝假 PASS（先前 65 款翻車根因）。PASS ⇔ 下注成立（證據二擇一：① 點下注後、結算前觀測到餘額先扣款 `immediate_bal ≈ before_bal − bet`，`bet_debited` 為真；② 觀測到遊戲內投注紀錄或注單筆數多一筆，`bet_record_seen` 為真）∧ 結算讀值穩定（讀兩次一致）∧ `after_bal == before_bal − bet + win`。
   - **保本局**：`win == bet`、淨 `delta` 為 0 是合法的乾淨 PASS，但必須用結構化欄位標記（`win_equals_bet`，不是只寫 note）；欄位定義見 `docs/games-jsonl-schema.md`。
   - **兩項證據都沒觀測到**（含讀不到、不確定、沒去看）一律不准 PASS：標 `BET_UNCONFIRMED`（下注未確認，非通過類，不等於未下注）；只有**正面證據沒下注**（餘額沒動且紀錄沒多一筆，兩欄皆 `false`）才標 `BET_NOT_PLACED`；讀不到餘額標 `BAL_UNREADABLE`。淨額為 0 本身不是判準，要看下注有沒有成立。
+  - **沒有有效截圖的列不計入通過**：`games.jsonl` 的列沒有有效截圖時 `status` 照實保留（不改寫），報告不計入通過、另列「缺截圖」。
   - **讀不到 win**：下注成立證據已有＋結算讀值穩定 → 仍是乾淨 `PASS`；`win` 與 `win_equals_bet` 留 null，推算值（`after − before + bet`）寫進 `est_win` 並在報告標「推估」。`PASS_WITH_ANOMALY` 只用於「觀測到的 win」代入公式對不上。
   - 真人／捕魚等以遊戲內或平台紀錄為閘門的型態，`delta` 可為 null 的既有規則照舊（見 `docs/games-jsonl-schema.md`），本協定不改它。
 - **注額規則** — 依站點分兩種，主機名有沒有測試標記由程式判斷（`python3 scripts/pick_stakes.py environment --host <主機名>`；`/test-checklist` 另見「按清單測試的額外授權」）：
@@ -78,4 +79,4 @@
 - SPIN 後要**等中獎動畫結算完**再讀 `after_bal`（讀兩次一致才算；立即扣款的觀測另在點下注後、結算前讀一次 `immediate_bal`，見上方協定）；大廳錢包是快取，delta 以**遊戲內餘額**為準。
 - **遊戲分頁不在視窗最前面時，AI 自己切回來**（`browser_tabs` 的 `select`），不用問使用者：不在最前面的分頁會被瀏覽器放慢，載入、轉動、結算都變慢。
 - canvas/iframe 遊戲沒有可選元素，SPIN 等按鈕用座標點 `page.mouse.click(x,y)`（`browser_run_code_unsafe`），`browser_click` 對 canvas 無效。
-- 🔴 **測試產物一律歸位到 `report_dir/`，不准落在 repo 根**：`browser_take_screenshot` 的 `filename` 一律給**完整路徑** `report_dir/screenshots/<名稱>.png`（對帳頁截圖給 `report_dir/backoffice/`）。**裸檔名（如 `x.png`）會被寫到 MCP 的 cwd＝repo 根、到處散落**。無 report_dir 的一次性探測，截到暫存目錄或 calib_dir，也**不要落在 repo 根**。截圖、CSV、TSV、暫存 HTML 等所有中繼檔同理。（`reports/` 與根層影像已 gitignore，但仍要主動歸位，別靠 ignore 兜底。）（`/test-checklist` 另見「按清單測試的額外授權」）
+- 🔴 **測試產物一律歸位到 `report_dir/`，不准落在 repo 根**：`browser_take_screenshot` 的 `filename` 一律給**完整路徑** `report_dir/screenshots/<名稱>.png`（對帳頁截圖給 `report_dir/backoffice/`；例外：當作某一列證據的注單截圖存 `screenshots/`）。**裸檔名（如 `x.png`）會被寫到 MCP 的 cwd＝repo 根、到處散落**。無 report_dir 的一次性探測，截到暫存目錄或 calib_dir，也**不要落在 repo 根**。截圖、CSV、TSV、暫存 HTML 等所有中繼檔同理。（`reports/` 與根層影像已 gitignore，但仍要主動歸位，別靠 ignore 兜底。）（`/test-checklist` 另見「按清單測試的額外授權」）

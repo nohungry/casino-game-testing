@@ -15,6 +15,8 @@ import unittest
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 sys.path.insert(0, os.path.join(ROOT, ".claude", "skills", "qa-report"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _shots import give_shots  # noqa: E402
 import validate_games_jsonl as vg  # noqa: E402
 
 APPEND = os.path.join(ROOT, "scripts", "batch", "append_batch.py")
@@ -128,7 +130,7 @@ class Tmp:
         self.tmp = tempfile.TemporaryDirectory()
         self.rd = self.tmp.name
         with open(os.path.join(self.rd, "games.jsonl"), "w", encoding="utf-8") as f:
-            for r in rows:
+            for r in give_shots(self.rd, list(rows)):
                 f.write(json.dumps(r) + "\n")
         if meta is not None:
             with open(os.path.join(self.rd, "run-meta.json"), "w", encoding="utf-8") as f:
@@ -316,7 +318,7 @@ class QaReportConsumes(unittest.TestCase):
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
         with open(os.path.join(t.name, "games.jsonl"), "w", encoding="utf-8") as f:
-            f.write("".join(json.dumps(r) + "\n" for r in rows))
+            f.write("".join(json.dumps(r) + "\n" for r in give_shots(t.name, list(rows))))
         with open(os.path.join(t.name, "run-meta.json"), "w", encoding="utf-8") as f:
             json.dump(meta, f)
         with open(os.path.join(t.name, "full-game-list.json"), "w", encoding="utf-8") as f:
@@ -438,7 +440,7 @@ class InitRunMeta(unittest.TestCase):
         d = self.mk()
         run(INIT, "--report-dir", d, "--flow-kind", "spin")
         with open(os.path.join(d, "games.jsonl"), "w", encoding="utf-8") as f:
-            f.write(json.dumps(srow(1)) + "\n")
+            f.write(json.dumps(give_shots(d, [srow(1)])[0]) + "\n")
         res = vg.validate(d)
         self.assertEqual(res["profile"], "new")
         self.assertEqual(res["rc"], 0, res["checks"])

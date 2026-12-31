@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import unicodedata
+import urllib.parse
 
 MINUS = "−"
 
@@ -103,6 +104,9 @@ CLEAN_PASS = "CLEAN_PASS"
 CONDITIONAL_PASS = "CONDITIONAL_PASS"
 FAIL = "FAIL"
 UNKNOWN = "UNKNOWN"
+# 第五種「款分級」（不是 status，不寫回 games.jsonl）：下注成立但沒有有效截圖的通過類列，不計入通過。
+NO_SHOT = "NO_SHOT"
+NO_SHOT_MARK = "缺截圖，不計入通過"
 
 CLEAN_PASS_STATUSES = frozenset({"PASS"})
 CONDITIONAL_PASS_STATUSES = frozenset({
@@ -388,7 +392,7 @@ def summarize_statuses(games, bad_lines=0):
     return out
 
 
-_RANK = {CLEAN_PASS: 0, CONDITIONAL_PASS: 1, FAIL: 2, UNKNOWN: 3}
+_RANK = {CLEAN_PASS: 0, CONDITIONAL_PASS: 1, NO_SHOT: 2, FAIL: 3, UNKNOWN: 4}
 
 
 def _last(eff, ps):
@@ -396,11 +400,20 @@ def _last(eff, ps):
     return max(ps, key=lambda p: (is_int(eff[p].get("idx")), eff[p].get("idx") if is_int(eff[p].get("idx")) else 0, p))
 
 
-def game_grades(eff):
+def lacks_shot(report_dir, row, listing=None):
+    """通過類列且沒有有效截圖（欄位不是 ok，或任一張不是 ok）。判定與驗證器同一份（resolve_shots）。
+    非通過類列一律 False：它們維持原分類，不重複計數。"""
+    if not is_passing_family(row.get("status")):
+        return False
+    field, items = resolve_shots(report_dir, row, listing)
+    return field != "ok" or any(st != "ok" for _, st in items)
+
+
+def game_grades(eff, noshot=frozenset()):
     """每款一個分級（依首次出現順序）。已先套 retest_of 取代；再依「以最後一行為準」：
     - 非逐輪的同款多列（無 retest_of 的重複執行）→ 取 idx 最大的那一行（舊規範「以新行為準」）；
     - 一輪一行（各列有不同 round）→ 同 round 多列先取最後一行，再對各輪取最差。
-    未知＞非通過＞附條件通過＞乾淨通過。四支工具的「N 款」都來自這裡；all_green 仍逐列判（見 summarize_games）。
+    未知＞非通過＞缺截圖＞附條件通過＞乾淨通過。noshot＝缺截圖的列位置（見 lacks_shot）。四支工具的「N 款」都來自這裡；all_green 仍逐列判（見 summarize_games）。
     """
     out = []
     for ps in game_groups(eff):
@@ -410,7 +423,8 @@ def game_grades(eff):
             if is_int(eff[p].get("round")):
                 by_round.setdefault(eff[p]["round"], []).append(p)
         chosen = ([_last(eff, plain)] if plain else []) + [_last(eff, v) for v in by_round.values()]
-        out.append(max((classify_status(eff[p].get("status")) for p in chosen), key=lambda c: _RANK[c]))
+        out.append(max((NO_SHOT if p in noshot else classify_status(eff[p].get("status")) for p in chosen),
+                       key=lambda c: _RANK[c]))
     return out
 
 
@@ -424,16 +438,27 @@ def dup_rows(eff):
     return n
 
 
-def summarize_games(games, bad_lines=0):
+def summarize_games(games, bad_lines=0, report_dir=None, listing=None):
     """四支工具共用的統計口徑：先套 retest_of 取代（effective_rows），再逐款「以最後一行為準」分級（見 game_grades）。
 
     回傳 summarize_statuses 同形的 dict，但 CLEAN_PASS／CONDITIONAL_PASS／FAIL／UNKNOWN 是「款數」，
     另附：row_<級別>（列數，警示文字用）、games（不重複款數）、grades、eff、superseded（被取代列數＝採用的重測連結數）、
     broken（斷鏈數）。all_green 與逐列算法等價（任何一列非乾淨 → 該款非乾淨）。
+
+    給了 report_dir 才評估截圖：NO_SHOT＝缺截圖的款數（不計入乾淨／附條件通過），row_NO_SHOT＝缺截圖列數
+    （不含被重測取代的列），noshot_idx＝那些列的 idx，noshot_ids＝全部列（含被取代）中缺截圖者的 id()，
+    noshot_game_ids＝分級為缺截圖的款其所有列的 id()。沒給 report_dir＝沒評估，NO_SHOT／row_NO_SHOT 為 None（不是 0）。
+    all_green 不含缺截圖（擋全綠由驗證器的 screenshot_evidence 負責）。
     """
     eff, info = effective_rows(games)
     summ = summarize_statuses(eff, bad_lines)
-    grades = game_grades(eff)
+    noshot, noshot_ids = frozenset(), set()
+    if report_dir is not None:
+        if listing is None:
+            listing = shot_listing(report_dir)
+        noshot = frozenset(p for p, g in enumerate(eff) if lacks_shot(report_dir, g, listing))
+        noshot_ids = {id(g) for g in games if lacks_shot(report_dir, g, listing)}
+    grades = game_grades(eff, noshot)
     summ["ambiguous_rows"] = game_groups_ex(eff)[1]
     # 「以最後一次計為通過」的款裡，仍有幾列本身非乾淨（全綠逐列判，這些列會讓報告非全綠，需要明說）
     summ["nonclean_in_clean_games"] = sum(
@@ -442,6 +467,12 @@ def summarize_games(games, bad_lines=0):
     for k in (CLEAN_PASS, CONDITIONAL_PASS, FAIL, UNKNOWN):
         summ["row_" + k] = summ[k]
         summ[k] = sum(1 for v in grades if v == k)
+    evaluated = report_dir is not None
+    summ[NO_SHOT] = sum(1 for v in grades if v == NO_SHOT) if evaluated else None
+    summ["row_" + NO_SHOT] = len(noshot) if evaluated else None
+    summ["noshot_idx"] = [eff[p].get("idx") for p in sorted(noshot)]
+    summ["noshot_ids"] = noshot_ids
+    summ["noshot_game_ids"] = {id(eff[p]) for ps, gr in zip(game_groups(eff), grades) if gr == NO_SHOT for p in ps}
     summ.update(games=len(grades), grades=grades, dup_rows=dup_rows(eff), eff=eff, superseded=info["superseded"], broken=info["broken"],
                 rows_all=len(games))
     summ["total"] = len(games)
@@ -451,6 +482,16 @@ def summarize_games(games, bad_lines=0):
 def _rc(summ, k):
     """警示文字用的『列數』：summarize_games 的 row_<級別>；舊式 summarize_statuses 結果直接用本身計數。"""
     return summ.get("row_" + k, summ[k])
+
+
+def _noshot_text(summ):
+    """缺截圖警示內文（沒有缺截圖列、或沒評估 → 空字串）。"""
+    n = summ.get("row_" + NO_SHOT)
+    if not n:
+        return ""
+    # 列數與款數分開講：缺圖列不一定落在被計入的列（同款重複執行較早的列、非通過款的其他輪），兩個數字不是同一批
+    return (f"缺截圖列 {n} 列（下注成立但沒有有效截圖，status 照實保留）：{_fmt_rows(summ['noshot_idx'])}；"
+            f"因此不計入通過 {summ[NO_SHOT]} 款")
 
 
 def status_warnings_html(summ, bad_lines=0):
@@ -478,6 +519,11 @@ def status_warnings_html(summ, bad_lines=0):
             '<div style="background:#FBF0DC;border:1px solid #EBCF92;border-left:4px solid #A8650A;'
             'color:#6e430a;padding:10px 14px;margin:10px 0;border-radius:4px;font-size:13.5px">'
             f'<b>附條件通過 {_rc(summ, CONDITIONAL_PASS)} 列（有成立下注但帶保留條件，不計入乾淨通過、不算全綠）</b>：{vals}。</div>')
+    if _noshot_text(summ):
+        parts.append(
+            '<div style="background:#FBF0DC;border:1px solid #EBCF92;border-left:4px solid #A8650A;'
+            'color:#6e430a;padding:10px 14px;margin:10px 0;border-radius:4px;font-size:13.5px">'
+            f'<b>{esc(_noshot_text(summ))}</b></div>')
     return "".join(parts)
 
 
@@ -492,6 +538,8 @@ def status_warnings_md(summ, bad_lines=0):
     if _rc(summ, CONDITIONAL_PASS):
         vals = "、".join(f"`{k}` × {v}" for k, v in summ["conditional_values"].items())
         L.append(f"- **附條件通過 {_rc(summ, CONDITIONAL_PASS)} 列**（不算全綠）：{vals}")
+    if _noshot_text(summ):
+        L.append(f"- **[警示] {_noshot_text(summ)}**")
     return L
 
 
@@ -705,6 +753,137 @@ def coverage_text(cov, level):
     return t
 
 
+# ---------- 截圖證據（驗證器與三支產生器共用的唯一解析器）----------
+SHOT_EXTS = (".png", ".jpg", ".jpeg")
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_JPEG_MAGIC = b"\xff\xd8\xff"
+SHOT_STATE_TEXT = {"ok": "有效", "missing": "檔案不存在", "empty": "檔案為 0 byte",
+                   "not_image": "內容不是圖檔（magic bytes 不符）", "bad_name": "檔名不合規則"}
+
+
+def shot_listing(report_dir):
+    """screenshots/ 目錄清單 {NFC 正規化名: [實際檔名…]}（同一 NFC 鍵可有多個實體檔，不互相覆蓋）；
+    一次 listdir，呼叫端存起來共用（驗證器、產生器各一次）。screenshots 不存在或讀不到＝空 dict。
+    NFC 對照是為了 macOS（檔名常為 NFD）上中文檔名不誤判 missing；大小寫不做任何折疊。"""
+    out = {}
+    try:
+        for n in sorted(os.listdir(os.path.join(report_dir, "screenshots"))):
+            out.setdefault(unicodedata.normalize("NFC", n), []).append(n)
+    except OSError:
+        return {}
+    return out
+
+
+def shot_pick(listing, name):
+    """列上檔名 → (實體檔名或 None, 是否 NFC 撞名無法決定)。精確名優先；沒有精確名才走 NFC 對照；
+    NFC 對到多個實體檔而沒有精確名＝撞名（不任選，呼叫端判 bad_name）。"""
+    cands = listing.get(unicodedata.normalize("NFC", name), [])
+    if name in cands:
+        return name, False
+    if len(cands) == 1:
+        return cands[0], False
+    return None, len(cands) > 1
+
+
+def shot_state(report_dir, name, listing=None):
+    """單一截圖檔名的狀態：ok／missing／empty／not_image／bad_name。
+    name 只做字串規則（非字串、空、含斜線或反斜線、含 ..、絕對路徑、副檔名非 png/jpg/jpeg ＝ bad_name）；
+    之後所有安全與內容檢查（非 symlink、realpath 為 screenshots 內的直接子檔、isfile、大小、magic bytes）
+    一律以「最終要開的實體檔名 actual」為對象，不信 name。
+    listing＝shot_listing() 的結果（不給就現列一次）；檔名須在清單內且大小寫完全一致（精確優先，其次 NFC 對照；
+    NFC 撞名多檔且無精確名＝bad_name）。"""
+    if not isinstance(name, str) or not name or name != name.strip():
+        return "bad_name"
+    if "/" in name or "\\" in name or ".." in name or "\x00" in name or os.path.isabs(name) or os.path.basename(name) != name:
+        return "bad_name"
+    if os.path.splitext(name)[1].lower() not in SHOT_EXTS:
+        return "bad_name"
+    sdir = os.path.join(report_dir, "screenshots")
+    if os.path.islink(sdir):          # screenshots 目錄本身是 symlink：可借別場目錄的證據，一律不認
+        return "bad_name"
+    base = os.path.realpath(sdir)
+    try:
+        # 大小寫完全一致才算存在：不分大小寫的檔案系統（Windows／macOS）上 G1.PNG 也開得到 g1.png，但換到別台就斷
+        if listing is None:
+            listing = shot_listing(report_dir)
+        actual, ambiguous = shot_pick(listing, name)
+        if ambiguous:
+            return "bad_name"
+        if actual is None:
+            return "missing"
+        path = os.path.join(base, actual)
+        if os.path.islink(path) or os.path.dirname(os.path.realpath(path)) != base:
+            return "bad_name"
+        if not os.path.isfile(path):
+            return "missing"
+        if os.path.getsize(path) <= 0:
+            return "empty"
+        with open(path, "rb") as f:
+            head = f.read(8)
+    except OSError:
+        return "missing"
+    if head.startswith(_PNG_MAGIC) or head.startswith(_JPEG_MAGIC):
+        return "ok"
+    return "not_image"
+
+
+def resolve_shots(report_dir, row, listing=None):
+    """列的截圖解析：回 (field, [(name, state)…])。field＝"missing"（無此欄／null）｜"not_list"｜"empty"｜"ok"（非空陣列）。
+    非字串元素以 repr 當名、state=bad_name。絕不從 idx 推檔名、不掃目錄。"""
+    if not isinstance(row, dict) or "screenshots" not in row or row.get("screenshots") is None:
+        return "missing", []
+    v = row["screenshots"]
+    if not isinstance(v, list):
+        return "not_list", []
+    if not v:
+        return "empty", []
+    if listing is None:
+        listing = shot_listing(report_dir)
+    return "ok", [((n if isinstance(n, str) else repr(n)), shot_state(report_dir, n, listing)) for n in v]
+
+
+def shot_links_html(report_dir, row, listing=None):
+    """明細表「截圖」欄：每檔相對連結 screenshots/<quote(name)>；缺檔標「缺」、無欄位標「無截圖」。
+    只有檔名規則合格（state 非 bad_name）的才給連結，bad_name 轉義後純文字。"""
+    field, items = resolve_shots(report_dir, row, listing)
+    if field != "ok":
+        return '<span style="color:#BC392C">無截圖</span>'
+    if listing is None:
+        listing = shot_listing(report_dir)
+    parts = []
+    for name, st in items:
+        if st == "bad_name":
+            parts.append(f'<span style="color:#BC392C">{esc(name)}（檔名不合規則）</span>')
+            continue
+        actual = shot_pick(listing, name)[0] or name       # href 指向實際被驗證的實體檔名（NFD 實體檔＋NFC 列名時才不會斷）；顯示文字仍是列上的 name
+        a = f'<a href="screenshots/{urllib.parse.quote(actual)}" target="_blank" rel="noopener">{esc(name)}</a>'
+        parts.append(a if st == "ok" else a + f'<span style="color:#BC392C">（缺：{esc(SHOT_STATE_TEXT[st])}）</span>')
+    return "<br>".join(parts)
+
+
+SHOT_COL_NOTE = "連結需與 screenshots 資料夾放在一起才能開啟"
+
+
+def shot_counts(report_dir, games):
+    """KPI：(列上引用且有效的不重複實體檔數, 目錄內未被引用的圖檔數)。未引用只數 screenshots/ 內副檔名為 png/jpg/jpeg 的一般檔。
+    NFC 撞名而無法決定指哪個檔時，兩個實體檔都不算被引用（都算未引用）。"""
+    listing = shot_listing(report_dir)
+    ref_ok, ref_files = set(), set()
+    for g in games:
+        _, items = resolve_shots(report_dir, g, listing)
+        for n, st in items:
+            actual, _amb = shot_pick(listing, n) if isinstance(n, str) else (None, False)
+            if actual is not None:
+                ref_files.add(actual)
+                if st == "ok":
+                    ref_ok.add(actual)
+    d = os.path.join(report_dir, "screenshots")
+    # 只數圖檔（png/jpg/jpeg 一般檔）：.DS_Store／Thumbs.db／txt 等雜檔不算「未被引用的截圖」
+    present = [f for fs in listing.values() for f in fs
+               if os.path.splitext(f)[1].lower() in SHOT_EXTS and os.path.isfile(os.path.join(d, f))]
+    return len(ref_ok), len([f for f in present if f not in ref_files])
+
+
 def present_level(all_green, vres):
     if all_green:
         return "ok"
@@ -718,7 +897,13 @@ def not_green_reason(vres, cov, limit=110):
     elif cov.get("reasons"):
         t = str(cov["reasons"][0])
     elif vres.get("error_count"):
-        t = f"格式驗證 {vres['error_count']} 項錯誤"
+        n_shot = ((vres.get("checks") or {}).get("screenshot_evidence") or {}).get("errors", 0)
+        if n_shot and n_shot == vres["error_count"]:
+            t = f"截圖證據不合格 {n_shot} 項（列上 screenshots 缺欄位、空陣列、檔案不存在、0 byte、非圖檔或檔名不合規則）"
+        elif n_shot:
+            t = f"格式驗證 {vres['error_count']} 項錯誤（含截圖證據不合格 {n_shot} 項）"
+        else:
+            t = f"格式驗證 {vres['error_count']} 項錯誤"
     elif vres.get("stakes") and not vres["stakes"]["ok"]:
         t = vres["stakes"]["lines"][0]
     else:

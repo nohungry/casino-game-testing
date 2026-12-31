@@ -19,12 +19,14 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), 
 SCRIPTS = os.path.join(ROOT, "scripts")
 QA = os.path.join(ROOT, ".claude", "skills", "qa-report")
 SKILL = os.path.join(ROOT, ".claude", "skills", "test-game-brand")
-for folder in (SCRIPTS, os.path.join(SCRIPTS, "checklist"), QA):
+for folder in (SCRIPTS, os.path.join(SCRIPTS, "checklist"), QA, os.path.join(ROOT, "tests")):
     sys.path.insert(0, folder)
 
 import common  # noqa: E402
 import pick_stakes  # noqa: E402
+import report_common  # noqa: E402
 import validate_games_jsonl as vg  # noqa: E402
+from _shots import give_shots  # noqa: E402
 
 PROGRAM = os.path.join(SCRIPTS, "pick_stakes.py")
 LOBBY = "https://dev-demo.example.com/lobby"
@@ -594,8 +596,15 @@ class BatchTools(unittest.TestCase):
 class Reports(unittest.TestCase):
     """四種報告的開頭都看得到投注額測到哪裡；還有沒下的就不算全綠。"""
 
-    def reports(self, run_):
+    def shoot(self, run_):
+        """還沒有 screenshots 的列補上有效截圖（每列必附截圖才能全綠）。"""
+        run_.rows = give_shots(run_.dir, run_.rows)
+        run_.save()
+
+    def reports(self, run_, shoot=True):
         """{報告: (all_green, 內容)}"""
+        if shoot:
+            self.shoot(run_)
         found = {}
         for name, script, *args in (("summary", os.path.join(SKILL, "gen_run_artifacts.py")),
                                     ("detail", os.path.join(QA, "gen_detail_only.py"), "--out", run_.path("detail.html")),
@@ -624,8 +633,28 @@ class Reports(unittest.TestCase):
 
     def test_all_stakes_bet(self):
         run_ = self.played(*SMALL)
+        self.shoot(run_)
         self.assertEqual(vg.validate(run_.dir)["rc"], 0)
         self.expect(run_, True, "可以選的有 4 種，下過 4 種")
+
+    def test_sampled_rows_need_screenshots(self):
+        """抽到的都下了，但有一注沒附截圖：只被截圖證據擋下；附齊就全綠。"""
+        run_ = self.played(*SMALL)
+        self.shoot(run_)
+        kept = run_.rows[2].pop("screenshots")
+        run_.save()
+        found = vg.validate(run_.dir)
+        self.assertTrue(found["stakes"]["ok"], found["stakes"])
+        self.assertEqual((found["error_count"], found["checks"]["screenshot_evidence"]["errors"]), (1, 1))
+        self.assertTrue(report_common.not_green_reason(found, {}).startswith("截圖證據不合格 1 項"))
+        for name, (all_green, _) in self.reports(run_, shoot=False).items():
+            with self.subTest(name):
+                self.assertFalse(all_green)
+        run_.rows[2]["screenshots"] = kept
+        run_.save()
+        for name, (all_green, _) in self.reports(run_, shoot=False).items():
+            with self.subTest(name):
+                self.assertTrue(all_green)
 
     def test_a_stake_is_left(self):
         run_ = self.played("1", "2", "5")

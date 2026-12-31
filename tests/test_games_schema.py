@@ -25,6 +25,8 @@ SCHEMA_MD = os.path.join(ROOT, "docs", "games-jsonl-schema.md")
 SKILL_MD = os.path.join(ROOT, ".claude", "skills", "test-game-brand", "SKILL.md")
 sys.path.insert(0, QA)
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _shots import give_shots, materialize_shots  # noqa: E402
 import report_common as rc  # noqa: E402
 import validate_games_jsonl as vg  # noqa: E402
 
@@ -59,9 +61,14 @@ def nrow(idx, status="PASS", **kw):
 class D:
     """暫存 report_dir。meta=None 不寫 run-meta；meta=dict 寫 JSON；meta=str 原樣寫入（造壞檔）。"""
 
-    def __init__(self, rows=(), meta=None, raw=(), glist=None, games_text=None):
+    def __init__(self, rows=(), meta=None, raw=(), glist=None, games_text=None, shots=True):
         self.tmp = tempfile.TemporaryDirectory()
         self.rd = self.tmp.name
+        rows = list(rows)
+        if shots == "materialize":
+            materialize_shots(self.rd, rows)
+        elif shots:     # 既有 fixture 一律補上有效截圖（不放寬檢查）；紅燈測試傳 shots=False 並自己寫 screenshots
+            rows = give_shots(self.rd, rows)
         if games_text is None:
             games_text = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows) + "".join(x + "\n" for x in raw)
         if games_text is not False:
@@ -916,15 +923,15 @@ class DocDrift(Base):
     def test_runner_examples_pass_new_rules(self):
         ex = _runner_examples()
         self.assertGreaterEqual(len(ex), 2)
-        res = self.v(ex)
+        res = self.v(ex, shots="materialize")
         self.assertClean(res)
         self.assertEqual(res["warning_count"], 0, res["checks"])
         # 範例列單獨每一列也要過（只含第一列）
-        self.assertClean(self.v(ex[:1]))
+        self.assertClean(self.v(ex[:1], shots="materialize"))
         # 必紅對照：拿掉範例的 rounds → 驗證器必須抓到（證明這個測試有鑑別力）
         broken = [dict(ex[0])] + ex[1:]
         del broken[0]["rounds"]
-        self.assertRed(self.v(broken), "row_shape")
+        self.assertRed(self.v(broken, shots="materialize"), "row_shape")
 
     def test_schema_doc_lists_validator_fields(self):
         txt = open(SCHEMA_MD, encoding="utf-8").read()
@@ -1304,7 +1311,7 @@ class DocsMatchCode(Base):
         txt = open(RUNNER_MD, encoding="utf-8").read()
         self.assertIn("寫入該列時", txt)
         self.assertNotIn("每款開跑前先讀 `games.jsonl` 現有最大", txt)
-        res = self.v(ex)
+        res = self.v(ex, shots="materialize")
         self.assertClean(res)
         self.assertEqual(res["warning_count"], 0, res["checks"])
 

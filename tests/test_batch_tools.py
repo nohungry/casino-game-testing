@@ -23,6 +23,8 @@ APPEND = os.path.join(ROOT, "scripts", "batch", "append_batch.py")
 MAKE = os.path.join(ROOT, "scripts", "batch", "make_batch.py")
 VALIDATOR = os.path.join(ROOT, "scripts", "validate_games_jsonl.py")
 sys.path.insert(0, os.path.join(ROOT, ".claude", "skills", "qa-report"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _shots import give_shots, materialize_shots  # noqa: E402
 import report_common as rc  # noqa: E402
 
 
@@ -34,7 +36,8 @@ def res(list_idx, status="PASS", **kw):
     """runner 回傳的一款結果（合成）。預設：注額 10、扣款觀測到、輸局。"""
     r = {"list_idx": list_idx, "code": f"C{list_idx}", "list_name": f"Game{list_idx}", "status": status,
          "before_bal": 1000.0 - 10 * list_idx, "after_bal": 990.0 - 10 * list_idx, "bet": 10.0, "win": 0.0,
-         "bet_debited": True, "bet_record_seen": None, "spin_time": f"2026-01-01 00:00:{list_idx:02d}"}
+         "bet_debited": True, "bet_record_seen": None, "spin_time": f"2026-01-01 00:00:{list_idx:02d}",
+         "screenshots": [f"g{list_idx}.png"]}
     r.update(kw)
     for k in [k for k, v in r.items() if v is _DROP]:
         del r[k]
@@ -49,10 +52,11 @@ class Dir:
         self.tmp = tempfile.TemporaryDirectory()
         self.rd = self.tmp.name
         self.games = os.path.join(self.rd, "games.jsonl")
+        self.helper_shots = set()
         self.meta = os.path.join(self.rd, "run-meta.json")
         if rows is not None:
             with open(self.games, "w", encoding="utf-8") as f:
-                for r in rows:
+                for r in give_shots(self.rd, list(rows)):
                     f.write(json.dumps(r) + "\n")
         if raw_results is not None:
             with open(self.games, "w", encoding="utf-8") as f:
@@ -63,6 +67,11 @@ class Dir:
 
     def batch_file(self, data, double_encode=False):
         p = os.path.join(self.rd, "batch-in.json")
+        if isinstance(data, list):
+            rows_ = [x for x in data if isinstance(x, dict)]
+            for r_ in rows_:    # runner 回傳的 screenshots 檔要真的存在；記下 helper 自己造的檔，snapshot 比對時扣掉
+                self.helper_shots.update(n for n in (r_.get("screenshots") or []) if isinstance(n, str))
+            materialize_shots(self.rd, rows_)
         with open(p, "w", encoding="utf-8") as f:
             text = json.dumps(data)
             f.write(json.dumps(text) if double_encode else text)
@@ -82,8 +91,20 @@ class Dir:
             return json.load(f)
 
     def snapshot(self):
-        return {n: open(os.path.join(self.rd, n), "rb").read() for n in sorted(os.listdir(self.rd))
-                if n != "batch-in.json"}
+        # screenshots/ 比對目錄內容清單（扣掉測試 helper 替 runner 回傳檔名現造的檔）：被測工具若偷偷寫進去仍會被抓到
+        out = {}
+        for n in sorted(os.listdir(self.rd)):
+            fp = os.path.join(self.rd, n)
+            if n == "batch-in.json":
+                continue
+            if os.path.isdir(fp):
+                left = sorted(set(os.listdir(fp)) - self.helper_shots)
+                if left or n != "screenshots":      # helper 造出的空 screenshots 目錄不算被測工具寫的
+                    out[n] = left
+            else:
+                with open(fp, "rb") as f:
+                    out[n] = f.read()
+        return out
 
     def validate(self):
         r = run(VALIDATOR, self.rd, "--json")
@@ -1114,6 +1135,24 @@ class RunMeta(Base):
         r = d.append([res(2)])
         self.assertEqual(r.returncode, 2)
         self.assertFalse(os.path.exists(d.meta))
+
+
+class ScreenshotsWarning(Base):
+    def test_runner_without_screenshots_warns_loudly_but_still_writes(self):
+        d = self.mk(meta=META2)
+        r = d.append([res(1, screenshots=_DROP), res(2, screenshots=[]), res(3, screenshots="g3.png"), res(4),
+                      res(5, screenshots=[None]), res(6, screenshots=["g6.png", ""]), res(7, screenshots=[7])])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(d.rows()), 7)                              # 不拒收：款已下注
+        for k in (1, 2, 3, 6):
+            self.assertRegex(r.stdout, rf"list_idx=%d：runner 沒有回傳 screenshots" % k)
+        for k in (5, 7):                                                # 有回傳、但元素不是字串：照實說
+            self.assertRegex(r.stdout, rf"list_idx=%d：screenshots 陣列含非字串元素" % k)
+            self.assertNotRegex(r.stdout, rf"list_idx=%d：runner 沒有回傳 screenshots" % k)
+        self.assertNotRegex(r.stdout, r"list_idx=4：runner 沒有回傳 screenshots")   # 對照：有回傳的不警告
+        rc_, rep = d.validate()                                          # 驗證器那一頭確實紅（缺的 3 列）
+        self.assertEqual(rc_, 1)
+        self.assertGreaterEqual(rep["checks"]["screenshot_evidence"]["errors"], 6)
 
 
 class ValidatorAcceptsOutput(Base):

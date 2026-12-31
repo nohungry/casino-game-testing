@@ -359,10 +359,13 @@ class SanitizeEndToEnd(Base):
         out = os.path.join(d.rd, "o.html")
         p = d.run([GEN_QA, d.rd, "--variant", variant, "--out", out, "--input", inp])
         self.assertEqual(p.returncode, 0, p.stderr)
-        return open(out, encoding="utf-8").read()
+        with open(out, encoding="utf-8") as f:
+            return f.read()
 
     EVIL = ('<script>alert(1)</script><img src=x onerror=alert(1)><b onclick="x()">t</b>'
-            '<a href="javascript:alert(1)">l</a>')
+            '<a href="javascript:alert(1)">l</a>'
+            "<a href='javascript:alert(2)'>l</a><a href=javascript:alert(3)>l</a><A HREF=\"x\">l</A>"
+            '<a onclick="alert(4)" href="screenshots/x.png">l</a><a  href="screenshots/x.png" target="_blank" rel="noopener" onclick=1>l</a>')
 
     def nar(self):
         E = self.EVIL
@@ -376,9 +379,24 @@ class SanitizeEndToEnd(Base):
     def test_no_live_markup_from_any_of_the_ten_fields(self):
         for variant in ("full", "simple"):
             h = self.gen(self.nar(), variant)
-            for live in ("<script", "<img", "<a href", '<b onclick'):
+            for live in ("<script", "<img", '<b onclick'):
                 self.assertNotIn(live, h, (variant, live))
+            # 明細表有產生器自己的截圖相對連結；每個 <a ...> 開標籤都必須完全等於產生器固定形狀，敘事欄位注入的任何變體都算違規
+            shape = re.compile(r'<a href="screenshots/[^"]*" target="_blank" rel="noopener">')
+            bad = [m.group(0) for m in re.finditer(r'<a\b[^>]*>', h, re.I) if not shape.fullmatch(m.group(0))]
+            self.assertEqual(bad, [], variant)
             self.assertIn("&lt;script&gt;", h)
+
+    def test_anchor_shape_check_goes_red_on_raw_payloads(self):
+        """正對照：同一條「每個 <a> 必須是固定形狀」的檢查，餵未跳脫的 EVIL 與各種變體一定會抓到（否則上面的綠燈沒有鑑別力）。"""
+        shape = re.compile(r'<a href="screenshots/[^"]*" target="_blank" rel="noopener">')
+        def bad(h):
+            return [m.group(0) for m in re.finditer(r'<a\b[^>]*>', h, re.I) if not shape.fullmatch(m.group(0))]
+        self.assertEqual(bad('<a href="screenshots/x.png" target="_blank" rel="noopener">x</a>'), [])
+        self.assertEqual(len(bad(self.EVIL)), 6)
+        for v in ("<a href='x'>", "<a href=x>", '<A HREF="x">', '<a onclick=1 href="screenshots/x.png" target="_blank" rel="noopener">',
+                  '<a href="screenshots/x.png" target="_blank" rel="noopener" onclick=1>'):
+            self.assertEqual(len(bad(v)), 1, v)
 
     def test_whitelisted_tags_and_generator_html_survive(self):
         h = self.gen({"verdict": {"paragraphs": ["第一段 <b>粗體</b> 與 <code>c</code>"]}}, "full")

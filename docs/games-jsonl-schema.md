@@ -64,6 +64,16 @@ run-summary「覆蓋率」：未寫 `planned_list_idx` 時＝清單內跑過的�
 - 同款（判定規則見最後一節：`code` 優先，其次 `list_idx`，其次正規化 `name`；union-find 分組）若既有 `rounds` 列又有 `round` 列＝混用，驗證器報錯；
   同款同 `round` 重複出現且後者沒有 `retest_of`＝報錯；大廳把同一款遊戲列兩次（`code` 相同、`list_idx` 不同）時，各自從 `round` 1 編起，不算重複。
 
+## 截圖（`screenshots`，必填）
+- 每列必填，值是**檔名陣列**，檔名相對 `report_dir/screenshots/`，每列至少 1 張；失敗列的失敗截圖（如 `g{idx}-fail.png`）也要列進該列。
+- 純檔名規則：不含 `/`、`\`、`..`，不是絕對路徑，副檔名限 png／jpg／jpeg（大小寫不拘）；驗證器對每個檔名驗存在、非空、magic bytes。
+- 真人（一輪一列）每輪至少 1 張、捕魚（一場一列）每場至少 1 張；同一張截圖可被多列共用（例如注單紀錄頁）。
+- 張數與命名不固定，**寫實際存檔的**；不得從 `idx` 推測檔名。
+- **缺截圖不計入通過**：通過類列（乾淨或附條件）只要 `screenshots` 欄不合格或任一張無效（判定與驗證器同一份 `resolve_shots`），`status` 照實保留、不改寫，但報告把它另列「缺截圖」，不計入乾淨通過或附條件通過。計數單位沿用「款」：被計入的列中任一列缺截圖，整款就是缺截圖（未知、非通過仍優先，維持原分類）；五類（乾淨通過／附條件通過／缺截圖／非通過／未知）加總＝款數。明細表狀態照實顯示並註記「缺截圖，不計入通過」；JSON 為 `missing_shot`（款數）、`missing_shot_rows`（列數）。
+- 批次腳本的截圖檔名格式與唯一性見 `docs/batch-script-skeleton.md`「截圖檔名」。
+- 🔴 檢查的極限：只證明「檔案存在、非空、是圖檔、路徑合規」，**不證明截圖內容與該列相關**（同一張圖被所有列共用、或貼錯款的圖，一樣會過）；內容真偽仍靠人工與後台對帳。
+- `games.csv` 的 `screenshots` 欄是該列檔名以分號相連。檔名以 `=`、`+`、`-`、`@` 開頭時，CSV 內會前置單引號（防 Excel 當公式執行）；比對檔名以 `games.jsonl` 為準。
+
 ## 重測
 - 重測＝**另補一行新紀錄**：新 `idx`、同款（`list_idx` 同原列）、`status` 為重測類（`PASS_ON_RETEST`、`PASS_MANUAL_RETEST`；
   重測仍失敗則寫該次失敗的 status；批次路徑（`append_batch.py`）重測仍失敗時會補行並帶 `retest_of`，不補行也合法；批次路徑重測成功（觀測為乾淨 PASS）時由 append 改寫為 `PASS_ON_RETEST` 並帶 `retest_of`）、**必填 `retest_of`＝原列 `idx`**。
@@ -153,7 +163,7 @@ run-summary「覆蓋率」：未寫 `planned_list_idx` 時＝清單內跑過的�
 ## 統計口徑（四支工具一致）
 先套 `retest_of` 取代（`effective_rows`），再**逐款以最後一行為準**分級（`report_common.game_grades`／`summarize_games`；款的判定見最後一節的「同款」）：
 - 非逐輪的同款多列（沒有 `retest_of` 的重複執行）→ 取 `idx` 最大的那一行（「以新行為準」）：先 LOAD_FAIL 後 PASS＝該款通過；先 PASS 後 FAIL＝該款非通過。
-- 一輪一行（各列 `round` 不同）→ 同一輪重複的列先取最後一行，再對各輪取最差（未知＞非通過＞附條件通過＞乾淨通過）：10 輪中任一輪（最後一次）失敗＝該款非通過。
+- 一輪一行（各列 `round` 不同）→ 同一輪重複的列先取最後一行，再對各輪取最差（未知＞非通過＞缺截圖＞附條件通過＞乾淨通過）：10 輪中任一輪（最後一次）失敗＝該款非通過。
 - 邊界：缺 `idx` 的列排在有 `idx` 者之前（有 `idx` 的優先當最後一行）；同 `idx` 取檔內較後者；同款若既有無 `round` 的列又有逐輪列，無 `round` 的列另取最後一行，再與各輪一起取最差。
 - `all_green` 仍逐**列**判（任何一列非乾淨就不算全綠），不受「以最後一行為準」影響；因此「款以最後一次計為通過」但同款較早列非乾淨時，報告仍非全綠，且三支工具都會註明「N 列非乾淨（同款以最後一次計為通過）」。
 「N 款」指標（乾淨通過／覆蓋率／已覆蓋款數）都用不重複款數；一輪一行的 1 款×10 輪算 1 款。重試列數＝實際被採用的 `retest_of` 連結數；沒有 `retest_of` 的重複執行另顯示「同款重複執行 N 列」（不含一輪一行的合法多列），並註明「以最後一次為準」。
@@ -161,7 +171,7 @@ run-summary「覆蓋率」：未寫 `planned_list_idx` 時＝清單內跑過的�
 
 ## 欄位清單
 <!-- fields:begin -->
-- 必填：`idx`、`name`、`status`、`rounds`（一款一行）或 `round`（一輪一行）；通過類列 `bet_debited`、`bet_record_seen` 也必填（值可 null，至少一 true，見 bet_evidence）
+- 必填：`idx`、`name`、`status`、`rounds`（一款一行）或 `round`（一輪一行）、`screenshots`（非空陣列，見 screenshot_evidence）；通過類列 `bet_debited`、`bet_record_seen` 也必填（值可 null，至少一 true，見 bet_evidence）
 - 建議：`list_idx`、`code`、`gid`
 - 型態與紀錄筆數（非 spin 列用）：`flow_kind`（列上覆寫）、`rec_count_before`、`rec_count_after`、`shots`、`shot_details`
 - 量測：`bet`、`delta`、`win`、`est_win`、`before_bal`、`immediate_bal`、`after_bal`
@@ -169,7 +179,7 @@ run-summary「覆蓋率」：未寫 `planned_list_idx` 時＝清單內跑過的�
 - 時間：`before_read_time`、`spin_time`、`after_read_time`
 - 注單號／局號：`betid`、`ingame_betid`、`ingame_bet_id`、`round_id`、`ingame_round_id`、`bo_betid`、`bo_betids`
 - 重測：`retest_of`（禁用：`retest`）
-- 其他：`id`、`nth`、`bo_gamename`、`oops_count`、`retries`、`screenshots`、`note`
+- 其他：`id`、`nth`、`bo_gamename`、`oops_count`、`retries`、`note`
 <!-- fields:end -->
 
 `spin_time`／三個時間欄格式 `YYYY-MM-DD HH:MM:SS`（與後台 `betTime` 同時區）；驗證器也接受 ISO-8601（`T` 分隔、`Z`／±hh:mm）。
@@ -205,6 +215,7 @@ runner 文件 `.claude/agents/game-batch-runner.md` 的 status 清單區塊必�
 | `flow_kind` | run-meta 必須有 `flow_kind`（`spin`／`live`／`fishing`／`other`）；缺、非枚舉＝錯誤；列上 `flow_kind` 覆寫也須在枚舉內 |
 | `record_gate` | `live`／`other` 通過類列：`bet_record_seen` 為 `true` 或筆數剛好 +1；`fishing` 場列：`bet_record_seen` 為 `true` 或筆數增加，否則只能 `PASS_PENDING_BO`；無真人／捕魚／other 列時標 `not_applicable` |
 | `rec_count` | 紀錄筆數型別與一致性（真人／other／捕魚場列）：非負整數；`seen=true` 但沒增加、`seen=false` 但增加＝錯誤；真人／other 增量 >=2＝錯誤；捕魚 `shots`／`shot_details` 型別；無真人／捕魚／other 列時標 `not_applicable` |
+| `screenshot_evidence` | 每列 `screenshots` 必須是**非空陣列**（欄位缺、null、非陣列、空陣列＝錯誤），每個檔名都要通過：純檔名（無 `/`、`\`、`..`、非絕對路徑）、副檔名 png／jpg／jpeg、真實路徑在 `report_dir/screenshots/` 內、檔案存在、非 0 byte、開頭是 PNG／JPEG magic bytes。**所有 status 與所有 flow_kind 的列都適用**（含 `LOAD_FAIL`、`BET_UNCONFIRMED` 等失敗列）；同一檔可被多列共用（真人整桌紀錄頁、捕魚場列）。違規訊息帶 idx、檔名與狀態（`missing`／`empty`／`not_image`／`bad_name`）。不從 `idx` 推檔名、不掃目錄。報告明細表「截圖」欄以相對連結呈現；全綠檢查另見擋綠原因 |
 
 所有檢查一律評估，沒有任何檢查因「舊格式」被略過。
 

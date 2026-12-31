@@ -15,7 +15,7 @@ import sys
 
 # 復用 qa-report 的共用模組（容錯載入 + 欄位正規化 + 格式化）
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "qa-report"))
-from report_common import (CLEAN_PASS, CONDITIONAL_PASS, FAIL, UNKNOWN, betid_str,  # noqa: E402
+from report_common import (CLEAN_PASS, CONDITIONAL_PASS, FAIL, NO_SHOT, NO_SHOT_MARK, UNKNOWN, betid_str,  # noqa: E402
                            classify_status, summarize_games, ambiguity_note, nonclean_note,
                            idx_sort_key, load_games_ex, num, status_warnings_md,
                            summarize_statuses, coverage_check, final_all_green, gate_md,
@@ -26,7 +26,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import validate_games_jsonl as vg  # noqa: E402
 
 CSV_COLS = ["idx", "code", "name", "before_bal", "after_bal", "delta", "bet", "win",
-            "before_read_time", "spin_time", "after_read_time", "betid", "bo_gamename", "status"]
+            "before_read_time", "spin_time", "after_read_time", "betid", "bo_gamename", "status", "screenshots"]
 
 NON_PASS_HINT = ("> 非乾淨通過款是最該人工跟進的：區分「下注不成立/載入失敗（環境問題）」與"
                  "「讀不到餘額/卡住（測試面問題）」；附條件通過款有成立下注、後台應有落單；"
@@ -34,6 +34,9 @@ NON_PASS_HINT = ("> 非乾淨通過款是最該人工跟進的：區分「下注
 
 
 def cell(v):
+    if isinstance(v, list):      # screenshots：檔名陣列 → 分號相連（原樣輸出，不驗證；驗證在 screenshot_evidence）
+        j = ";".join(str(x) for x in v)
+        return "'" + j if j[:1] in ("=", "+", "-", "@") else j      # 防 Excel 把以公式字元開頭的格子當公式執行
     return "" if v in (None, "") else v
 
 
@@ -49,7 +52,7 @@ def main():
     vres = vg.safe_validate(rd)          # 格式驗證（只認 schema_version=2，缺／錯＝致命）；例外＝紅燈
     games, bad_lines = load_games_ex(games_path)
     games = sorted(games, key=idx_sort_key)
-    summ = summarize_games(games, bad_lines)   # 統計／覆蓋率：同款取最後一次（retest_of 鏈），再逐款取最差分級；餘額鏈用全部列
+    summ = summarize_games(games, bad_lines, report_dir=rd)   # 統計／覆蓋率：同款取最後一次（retest_of 鏈），再逐款取最差分級；餘額鏈用全部列
     eff = summ["eff"]
     rt_info = {"superseded": summ["superseded"]}
     meta = load_run_meta(os.path.join(rd, "run-meta.json"))   # 壞檔／非 object → {}；驗證器已判致命，照其結果走
@@ -66,8 +69,12 @@ def main():
         by_status[g.get("status") or "?"] = by_status.get(g.get("status") or "?", 0) + 1
     # 狀態分級唯一定義處：report_common（乾淨通過／附條件通過／非通過／未知）
     all_green = final_all_green(summ, vg.blocks_green(vres), cov)   # 狀態全綠 ∧ 驗證器不擋 ∧ 覆蓋不擋 ∧ 無非整數 idx
-    passed = [g for g in eff if classify_status(g.get("status")) == CLEAN_PASS]
-    non_pass = [g for g in eff if classify_status(g.get("status")) != CLEAN_PASS]
+    noshot_ids, noshot_rows = summ["noshot_ids"], summ["row_" + NO_SHOT]
+    mark = lambda g: f"（{NO_SHOT_MARK}）" if id(g) in noshot_ids else ""   # noqa: E731
+    # 缺截圖的列、以及缺截圖款的其他列，都不算乾淨通過（不進 pass_delta）
+    passed = [g for g in eff if classify_status(g.get("status")) == CLEAN_PASS
+              and id(g) not in noshot_ids and id(g) not in summ["noshot_game_ids"]]
+    non_pass = [g for g in eff if classify_status(g.get("status")) != CLEAN_PASS or id(g) in noshot_ids]
     pass_delta = round(sum(g["delta"] for g in passed if num(g.get("delta"))), 2)
     n_betid = sum(1 for g in games if betid_str(g))
     has_bo_gn = any(g.get("bo_gamename") for g in games)
@@ -105,6 +112,8 @@ def main():
         L.append(f"- **乾淨通過（PASS）：{summ[CLEAN_PASS]} 款**{ROWSTATE_NOTE if level == 'notgreen' else ' ← 驗收看這個，不是只 click 成功的款數'}")
         L.append(f"- 附條件通過：{summ[CONDITIONAL_PASS]}　非通過：{summ[FAIL]}　未知狀態：{summ[UNKNOWN]}"
              f"　全綠：{'是' if all_green else '否'}（附條件通過／非通過／未知／壞行／格式驗證錯誤／覆蓋不足／投注額還沒下完／idx 非整數任一成立，或任一列非乾淨（含同款較早列），即非全綠）")
+        if summ[NO_SHOT]:
+            L.append(f"- 缺截圖（下注成立但沒有有效截圖，不計入通過）：{summ[NO_SHOT]} 款（{noshot_rows} 列）")
     L.extend(vg.banner_md(vres))
     L.extend(gate_md(cov))
     if nonclean_note(summ):
@@ -122,12 +131,12 @@ def main():
     L.append(f"- 注單號（bo_betid，無則遊戲端 betid）：{n_betid} 款" + ("" if n_betid else "（run 完為 0 屬正常，post 對帳後重跑本腳本帶入）"))
     L.append("")
     if non_pass:
-        L.append("## 非乾淨通過款（附條件通過／非通過／未知）")
+        L.append("## 非乾淨通過款（附條件通過／非通過／未知" + ("／缺截圖" if noshot_rows else "") + "）")
         L.append("| idx | 代碼 | 遊戲名 | 狀態 | note |")
         L.append("|---|---|---|---|---|")
         for g in non_pass:
             L.append(f"| {cell(g.get('idx'))} | {cell(g.get('code'))} | {cell(g.get('name'))} "
-                     f"| {cell(g.get('status'))} | {str(g.get('note') or '')[:80]} |")
+                     f"| {cell(g.get('status'))}{mark(g)} | {str(g.get('note') or '')[:80]} |")
         L.append("")
         L.append(NON_PASS_HINT + "\n")
     L.append("## 逐款明細表")
@@ -139,7 +148,7 @@ def main():
         L.append(f"| {cell(g.get('idx'))} | {cell(g.get('code'))} | {cell(g.get('name'))} |{gn} "
                  f"{cell(g.get('before_bal'))} | {cell(g.get('after_bal'))} | {cell(g.get('delta'))} | "
                  f"{cell(g.get('bet'))} | {cell(g.get('win'))} | {cell(g.get('spin_time'))} | "
-                 f"{betid_str(g) or '—'} | {cell(g.get('status')) + '（未驗證）' if level == 'fatal' and classify_status(g.get('status')) == CLEAN_PASS else cell(g.get('status'))} |")
+                 f"{betid_str(g) or '—'} | {cell(g.get('status')) + '（未驗證）' if level == 'fatal' and classify_status(g.get('status')) == CLEAN_PASS else cell(g.get('status'))}{mark(g)} |")
     md_path = os.path.join(rd, "run-summary.md")
     with open(md_path, "w", encoding="utf-8") as f:
         f.write("\n".join(L) + "\n")
@@ -148,6 +157,7 @@ def main():
                       "by_status": by_status, "pass_delta": pass_delta,
                       "clean_pass": summ[CLEAN_PASS], "conditional_pass": summ[CONDITIONAL_PASS],
                       "fail": summ[FAIL], "unknown": summ[UNKNOWN], "all_green": all_green, "games": summ["games"],
+                      "missing_shot": summ[NO_SHOT], "missing_shot_rows": noshot_rows,
                       "coverage": coverage_text(cov, level), "present_level": level, "coverage_blocks": cov["blocks"], "coverage_reasons": cov["reasons"], "coverage_reason_codes": cov["reason_codes"],
                       "bad_idx_rows": cov["bad_idx_rows"],
                       "bad_lines": bad_lines, "schema_profile": vres["profile"], "schema_rc": vres["rc"],
