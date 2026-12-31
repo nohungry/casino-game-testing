@@ -42,14 +42,14 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 - 🔴 **選擇型通則**（選號/選注區/選方向/選杯…所有「先選再下注」的玩法）：**選取動作＋按下注鈕必須在同一原子動作序列完成**（`browser_run_code_unsafe` 一次做完連續 `page.mouse.click`），跨回合選取會被清空、下注不成立。
 
 **🔴 確認下注真的成立（所有類型共用）**：下注鈕點下去≠下注成功。鈕狀態改變（變取消/兌現/鎖定）、出現「已下注」提示、當前投注列出現本注、即時扣款，這四種只是**操作訊號／讀 AFTER 的時機訊號**（幫你判斷何時能往下做），**不等於下注成立的證據**；成立證據只認 `bet_debited` 或 `bet_record_seen`（步驟 6、10；限 `flow_kind=spin`，live／other／fishing 只認 `bet_record_seen` 或筆數證據，單獨扣款不算，見 schema「型態分流與注單紀錄閘門」）。**沒確認成立時，重點前必須先重查投注紀錄與餘額**（扣款可能延遲到下一回合，盲重點＝第二注；與步驟 10「不要靠再點一次湊 delta」一致），確定沒下注才重點一次（crash 等下一個窗口；keno 重新選號+下注）；連續失敗且兩證據都沒觀測到記 `BET_UNCONFIRMED`（兩欄皆 `false` 的正面證據才記 `BET_NOT_PLACED`，見步驟 10）。沒成立就讀 delta 會得到假 0。下注遇「交易錯誤/window closed」多半是按晚了（窗口已關），等下一個窗口重下，不是失敗。
-- ⚠️ **「動畫會跑但餘額全程凍結」樣態**：有的款在測試環境未部署/未開放下注——按鈕會變狀態、畫面動畫照跑，但餘額永不扣、回合乘數/開獎永不啟動、玩家列表始終無本注。多試幾種觸發（不同鈕/等下一窗口/重開一次），**上限約 3-4 分鐘**仍不成立就依兩證據欄判定：兩欄皆 `false` 才記 `BET_NOT_PLACED`，沒看紀錄或讀不到記 `BET_UNCONFIRMED`（note 寫明樣態）繼續下一款，**不要卡死在單款**。
+- ⚠️ **「動畫會跑但餘額全程凍結」樣態**：有的款在測試環境未部署/未開放下注——按鈕會變狀態、畫面動畫照跑，但餘額永不扣、回合乘數/開獎永不啟動、玩家列表始終無本注。多試幾種觸發（不同鈕/等下一窗口/重開一次），**上限約 3-4 分鐘**仍不成立就依兩證據欄判定：兩欄皆 `false` 才記 `BET_NOT_PLACED`，沒看紀錄或讀不到記 `BET_UNCONFIRMED`（note 寫明樣態）先照「失敗先截圖」截圖再繼續下一款，**不要卡死在單款**。
 
 **🔴🔴 即時/快開獎遊戲：讀 AFTER 餘額一定要「等開獎結算完」**：crash/keno/sicbo/hilo/penalty 等是**下注先扣注金、中獎金在開獎那一刻才入帳**。若一下注就立刻讀餘額，只會抓到「扣注」這半段，餘額看起來像 −bet，**中獎會被當成輸**（實測 SIC BO 三注全中卻被讀成 −9，HILO 中 +30 被讀成 −6）。所以：下注後**務必等到該局開獎/崩潰/結算動畫跑完、餘額穩定（讀兩次一致）才當 AFTER**；fast-settle 遊戲尤其別搶讀。最終以**後台注單 `輸/贏` 為準**，遊戲內 delta 與後台 wl 不一致時，幾乎都是「讀太早漏了中獎金」——以後台為準並把 note 記清楚。
 
 ## 每款遊戲流程（嚴格照順序）
 對 `games` 裡每一款 `g`：
 
-🔴 **失敗先截圖**：任何提早離開該款的分支（載入失敗 `LOAD_FAIL`、`BAL_UNREADABLE`、`OOPS_UNRECOVERED`、Stuck rule、抽測投注額中途停下這款等），**離開或開新分頁前**先截 `<report_dir>/screenshots/g{idx}-fail.png` 並列進該列的 `screenshots`。
+🔴 **失敗先截圖**：任何提早離開該款的分支（載入失敗 `LOAD_FAIL`、`BAL_UNREADABLE`、`OOPS_UNRECOVERED`、Stuck rule、抽測投注額中途停下這款等），**離開或開新分頁前**先截 `<report_dir>/screenshots/g{idx}-fail.png` 並列進該列的 `screenshots`。截不到（例如分頁卡死）時不要反覆重試：維持不通過（留紅），`note` 寫明截不到；`screenshots` 只列該列已存下的圖，沒有就填 `[]`，不列別款的檔。
 
 1. **進入（自動偵測啟動模式，不預設）**：用 `brand_params.launch.selector_pattern`（`{name}` 換成 `g.name`），`use_nth` 為真時取 `.nth(g.nth)` 啟動該款（DOM 卡片用 click / 必要時 `.click()` 冒泡）。啟動後**當下判斷是哪種模式**，不要假設：
    - **頁內 iframe（覆蓋層）**：同頁冒出遊戲 iframe（常見 canvas 遊戲）。URL 不一定變；用 `browser_evaluate` 偵測有無新的遊戲 iframe。後續讀餘額/SPIN/退出都在這個 iframe 之上用**座標**操作。
@@ -60,11 +60,11 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 2. **載入**：`browser_wait_for` / 等到 `load_timeout_ms`；再靜置 `post_load_settle_ms`。
 3. **過介紹**：點 `intro.click_xy` 共 `intro.clicks` 次，每次間隔 `intro.interval_ms`。（`intro.clicks==0` 跳過。）
 4. **截圖 loaded**：`browser_take_screenshot` → `screenshots/g{idx}-loaded.png`。
-5. **🔴 BEFORE_BAL = 讀餘額**（見下方「讀餘額」）。**讀的當下**用 Bash `date '+%Y-%m-%d %H:%M:%S'` 取 `before_read_time`。讀不到 → status=`BAL_UNREADABLE`，跳到退出。
+5. **🔴 BEFORE_BAL = 讀餘額**（見下方「讀餘額」）。**讀的當下**用 Bash `date '+%Y-%m-%d %H:%M:%S'` 取 `before_read_time`。讀不到 → status=`BAL_UNREADABLE`，跳到退出（先照上面「失敗先截圖」截圖）。
 6. **下注**（依「下注動作：依遊戲類型臨場判斷」那節決定怎麼下）：🔴 **先看投注額**：遊戲一進去多半不是最低的。把投注額調到這一注要下的那一種（`lowest` 就是最低的），截圖 `screenshots/g{idx}-stake.png` 看清楚金額，再往下做。`lowest` 時點下注後才發現實際下的比最低的高：`bet` 寫實際下的金額，驗證成立標 `PASS_BET_NOT_MINIMUM`（不是 `PASS`），記完這一注就退出、停下回報，不要接著測。按下注鈕的**那一刻**先用 Bash `date '+%Y-%m-%d %H:%M:%S'` 取 `spin_time`（＝下注時刻，日後對帳要對後台 `betTime` 的關鍵時間，務必貼近點擊瞬間），再點。**確認下注成立**（見該節 🔴），然後**立刻（結算動畫前）再讀一次餘額記為 `immediate_bal`**，據此判 `bet_debited`：觀測到餘額先降了約一注（`immediate_bal ≈ before_bal − bet`）→ `true`；明確觀測到沒扣款 → `false`；讀不到或無法判斷（例如讀到時已含派彩）→ `null`。**另一條證據**：若有遊戲內投注紀錄／注單筆數可看，點下注前後各看一次，多一筆→`bet_record_seen` 為 `true`、明確沒多→`false`；沒去看或看不清→`null`。兩條證據擇一成立即可。之後才等結算（slot 等 `spin.settle_ms` 當起點、以餘額讀兩次一致為準；crash 等崩潰；keno 等該局開獎）跑完。
 7. **截圖 spin + 讀中獎**：截圖 → `screenshots/g{idx}-spin.png`；同時從畫面讀 **LAST WIN / WIN 數字**（與餘額同為 canvas，視覺判讀）記為 `win`（無中獎=0；讀不到填 `null`，見第 10 步）。
-8. **OOPS 檢查**：若 `oops.selectors` 任一命中（在 `oops.detect_in` 層）：click `oops.dismiss_button`；若 `oops.retry_after_dismiss` 且未超過 `oops.max_retry` → 回到步驟 6 重試一次（重試會更新 `spin_time`）。仍出現 → status=`OOPS_UNRECOVERED`，跳到退出。
-9. **🔴 AFTER_BAL = 再讀餘額**。**讀的當下**用 Bash `date '+%Y-%m-%d %H:%M:%S'` 取 `after_read_time`。讀不到 → `BAL_UNREADABLE`。
+8. **OOPS 檢查**：若 `oops.selectors` 任一命中（在 `oops.detect_in` 層）：click `oops.dismiss_button`；若 `oops.retry_after_dismiss` 且未超過 `oops.max_retry` → 回到步驟 6 重試一次（重試會更新 `spin_time`）。仍出現 → status=`OOPS_UNRECOVERED`，跳到退出（先照上面「失敗先截圖」截圖）。
+9. **🔴 AFTER_BAL = 再讀餘額**。**讀的當下**用 Bash `date '+%Y-%m-%d %H:%M:%S'` 取 `after_read_time`。讀不到 → `BAL_UNREADABLE`（離開前照「失敗先截圖」截圖）。
 10. **🔴 驗下注成立後派彩（debit-then-credit；判準本文在 `CLAUDE.md`，這裡只寫怎麼做）**：`delta = AFTER_BAL - BEFORE_BAL` 照記。
     - **下注成立** ⇔ `bet_debited == true` 或 `bet_record_seen == true`（擇一即可；僅限 spin。live／other／fishing 只認紀錄證據＝`bet_record_seen` 或筆數證據，單獨扣款不算，見 schema「型態分流與注單紀錄閘門」）。
     - **PASS ⇔** 下注成立 ∧ AFTER 讀值穩定（讀兩次一致）∧ 公式成立：`win` 有讀到 → `after_bal == before_bal − bet + win`（容差 0.01）。

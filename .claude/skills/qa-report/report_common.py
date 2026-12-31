@@ -489,7 +489,9 @@ def _noshot_text(summ):
     n = summ.get("row_" + NO_SHOT)
     if not n:
         return ""
-    return f"缺截圖 {summ[NO_SHOT]} 款（{n} 列），下注成立但沒有有效截圖，不計入通過（status 照實保留）：{_fmt_rows(summ['noshot_idx'])}"
+    # 列數與款數分開講：缺圖列不一定落在被計入的列（同款重複執行較早的列、非通過款的其他輪），兩個數字不是同一批
+    return (f"缺截圖列 {n} 列（下注成立但沒有有效截圖，status 照實保留）：{_fmt_rows(summ['noshot_idx'])}；"
+            f"因此不計入通過 {summ[NO_SHOT]} 款")
 
 
 def status_warnings_html(summ, bad_lines=0):

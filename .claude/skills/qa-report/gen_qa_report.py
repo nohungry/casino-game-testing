@@ -578,7 +578,7 @@ def main():
             ("乾淨通過" + sup_note + (ROWSTATE_NOTE if level == "notgreen" else ""), f"{npass}/{n_eff}", "pos" if sok else ""),
             ("附條件通過", str(ncond), "neg" if ncond else ("pos" if sok else "")),
             ("異常（非通過＋未知）", str(abnormal), "neg" if abnormal else ("pos" if sok else "")),
-        ] + ([("缺截圖（不計入通過）", str(nnoshot), "neg")] if nnoshot_rows else [])) + [
+        ] + ([("缺截圖（不計入通過）", str(nnoshot), "neg")] if nnoshot else [])) + [
             ("投注合計", money(total_bet), ""),
             ("淨輸贏 delta", signed(net) if num(net) else "—",
              "neg" if (num(net) and net < 0) else ("pos" if sok else "")),
@@ -688,7 +688,7 @@ def main():
         chips = [f"乾淨通過 {npass}/{n_eff}" + (f"（{npass/n_eff*100:.0f}%）" if n_eff else "") + sup_note
                  + (ROWSTATE_NOTE if level == "notgreen" else ""),
                  f"附條件通過 {ncond} · 異常款 {abnormal} · 餘額鏈斷點 {nbreak}"
-                 + (f" · 缺截圖 {nnoshot} 款（不計入通過）" if nnoshot_rows else "")]
+                 + (f" · 缺截圖 {nnoshot} 款（不計入通過）" if nnoshot else "")]
         if level == "ok":
             chips += [c for c in (nar.get("verdict", {}).get("chips") or []) if isinstance(c, str) and c.strip()]
     chip_cls = "pass" if all_pass else ("fail" if level == "fatal" else "warn")
@@ -739,7 +739,7 @@ def main():
     ] + ([("", (f"{covered_show}<small>/{lib_show}</small>" if (lib_show and den_ok) else covered_txt),
            (("通過類款數（含附條件）· 全庫" if den_ok else "通過類款數（含附條件）") + ("" if all_pass else ROWSTATE_NOTE)))]
          if games_covered is not None else []) + (
-        [("warn", str(nnoshot), "缺截圖款（下注成立但沒有有效截圖，不計入通過）")] if nnoshot_rows else [])
+        [("warn", str(nnoshot), "缺截圖款（下注成立但沒有有效截圖，不計入通過）")] if nnoshot else [])
     if level == "fatal":      # 致命：通過類指標一律改為「不顯示」，不留任何通過數字
         metrics = [("neg", "—", "通過統計：致命，資料無法驗證，不顯示"),
                    ("neg", "—", "附條件／異常統計：致命，不顯示")] + [

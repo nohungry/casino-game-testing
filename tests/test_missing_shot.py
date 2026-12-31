@@ -76,7 +76,8 @@ class Reports(Base):
                 self.assertEqual(sum(got), 10)
                 self.assertEqual(j.get("missing_shot_rows"), 5)
                 self.assertFalse(j["all_green"])
-                self.assertIn("缺截圖 4 款（5 列）", text[k])
+                self.assertIn("缺截圖列 5 列", text[k])
+                self.assertIn("因此不計入通過 4 款", text[k])
 
     def test_status_is_shown_as_is_and_each_missing_row_is_marked(self):
         out, text = self.run_all(scenario())
@@ -102,6 +103,22 @@ class Reports(Base):
         self.assertIn("缺截圖（下注成立但沒有有效截圖，不計入通過）：4 款（5 列）", text["art"])
         non_clean = text["art"].split("## 非乾淨通過款")[1].split("## 逐款明細表")[0]
         self.assertIn("| 2 | C2 |", non_clean)
+
+    def test_earlier_duplicate_without_shot_follows_last_row_and_says_rows_and_games_apart(self):
+        """同款重複執行（沒有 retest_of）：款以最後一行為準；較早的缺圖列照列照標，但沒有任何款因此不算通過。"""
+        same = dict(code="D", name="D")
+        out, text = self.run_all([nrow(1, **same), nrow(2, screenshots=["ok2.png"], **same)])
+        for k, j in out.items():
+            with self.subTest(out=k):
+                self.assertEqual(j["clean_pass"] if k == "art" else j["pass"], 1)
+                self.assertEqual([j[x] for x in COUNT_KEYS], [0, 1])
+                self.assertFalse(j["all_green"])                          # 驗證器仍逐列擋全綠
+                self.assertIn("缺截圖列 1 列", text[k])
+                self.assertIn("因此不計入通過 0 款", text[k])
+                self.assertNotIn("缺截圖 0 款", text[k])
+                self.assertNotIn("缺截圖款（", text[k])
+                self.assertNotIn("缺截圖（不計入通過）", text[k])
+                self.assertNotIn("不計入通過）：0 款", text[k])
 
     def test_status_is_not_rewritten(self):
         d = self.mk([nrow(1)], shots=False)
@@ -172,6 +189,19 @@ class AppendShotCheck(unittest.TestCase):
                 self.assertRegex(r.stdout, rf"list_idx={i}：截圖 '{name}' 不合格（[^）]*{why}")
         self.assertIn("只能補列當時已存下的圖；當時沒存就維持不通過，不得拿別款、別列或事後重截的圖頂替", r.stdout)
         self.assertNotIn("請補截圖檔名", r.stdout)
+
+    def test_non_string_and_blank_elements_get_one_warning_without_a_wrong_reason(self):
+        d = self.mk(meta=META2)
+        write_shot(d.rd, "a.png")
+        r = self.append_raw(d, [res(1, screenshots=[None]), res(2, screenshots=[7]), res(3, screenshots=["a.png", ""]),
+                                res(4, screenshots=["a.png "]), res(5, screenshots=[".."])])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for i in (1, 2, 3):
+            with self.subTest(i):
+                self.assertEqual(r.stdout.count(f"list_idx={i}："), 1)
+        self.assertNotIn("副檔名須為", r.stdout)
+        for i in (4, 5):
+            self.assertRegex(r.stdout, rf"list_idx={i}：截圖 .* 不合格（檔名不合規則）")
 
     def test_missing_field_warning_does_not_ask_for_a_substitute(self):
         d = self.mk(meta=META2)

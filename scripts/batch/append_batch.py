@@ -300,7 +300,7 @@ def _shot_reason(name, state):
     if state == "bad_name":
         if "/" in name or "\\" in name:
             return "檔名不合規則：帶路徑（只收 screenshots/ 下的純檔名）"
-        if os.path.splitext(name)[1].lower() not in SHOT_EXTS:
+        if name == name.strip() and ".." not in name and os.path.splitext(name)[1].lower() not in SHOT_EXTS:
             return "檔名不合規則：副檔名須為 png／jpg／jpeg"
     return SHOT_STATE_TEXT[state]
 
@@ -312,8 +312,8 @@ def check_shots(row, report_dir, listing, warnings):
     if not (isinstance(shots, list) and shots and all(isinstance(x, str) and x.strip() for x in shots)):
         warnings.append(f"{where}：runner 沒有回傳 screenshots（缺欄位、非陣列、空陣列，或含非字串／空字串元素）；每列至少要列 1 張實際存下的截圖，"
                         f"否則驗證器的截圖證據檢查會擋全綠（已照常寫入；{SHOT_FIX_RULE}）")
-    for name, state in resolve_shots(report_dir, row, listing)[1]:
-        if state != "ok":
+    for raw, (name, state) in zip(shots if isinstance(shots, list) else [], resolve_shots(report_dir, row, listing)[1]):
+        if state != "ok" and isinstance(raw, str) and raw.strip():      # 非字串／空白元素已由上面那一條講過
             warnings.append(f"{where}：截圖 {name!r} 不合格（{_shot_reason(name, state)}），驗證器會擋全綠、報告不計入通過"
                             f"（已照常寫入；{SHOT_FIX_RULE}）")
 
@@ -333,7 +333,7 @@ def check_reused_shots(existing, new, warnings):
         for n in sorted(names(row)):
             prev = used.get((row["list_idx"], n))
             if prev is not None:
-                warnings.append(f"list_idx={row['list_idx']}：截圖檔名 {n!r} 已被同款舊列 idx={prev} 使用；重跑可能已覆蓋上一次的圖，"
+                warnings.append(f"list_idx={row['list_idx']}：截圖檔名 {n!r} 已被同款舊列 idx={prev} 使用；重跑可能已覆蓋上一次的圖，或同一批被重複併入；"
                                 f"批次腳本的截圖檔名每次嘗試都要唯一（見 docs/batch-script-skeleton.md）")
 
 

@@ -120,7 +120,7 @@ else:
     pass_kpis = (f"<span>乾淨通過{_sfx} <b>{n_pass}</b></span>\n  <span>附條件通過 <b>{summ[CONDITIONAL_PASS]}</b></span>\n"
                  f"  <span>非通過 <b>{summ[FAIL]}</b></span>\n"
                  f"  <span>未知狀態 <b class=\"{'neg' if summ[UNKNOWN] else ''}\">{summ[UNKNOWN]}</b></span>")
-    if summ["row_" + NO_SHOT]:
+    if summ[NO_SHOT]:
         pass_kpis += f"\n  <span>缺截圖（不計入通過） <b class=\"neg\">{summ[NO_SHOT]}</b></span>"
 doc = f"""<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">

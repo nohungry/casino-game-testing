@@ -112,7 +112,7 @@ def main():
         L.append(f"- **乾淨通過（PASS）：{summ[CLEAN_PASS]} 款**{ROWSTATE_NOTE if level == 'notgreen' else ' ← 驗收看這個，不是只 click 成功的款數'}")
         L.append(f"- 附條件通過：{summ[CONDITIONAL_PASS]}　非通過：{summ[FAIL]}　未知狀態：{summ[UNKNOWN]}"
              f"　全綠：{'是' if all_green else '否'}（附條件通過／非通過／未知／壞行／格式驗證錯誤／覆蓋不足／投注額還沒下完／idx 非整數任一成立，或任一列非乾淨（含同款較早列），即非全綠）")
-        if noshot_rows:
+        if summ[NO_SHOT]:
             L.append(f"- 缺截圖（下注成立但沒有有效截圖，不計入通過）：{summ[NO_SHOT]} 款（{noshot_rows} 列）")
     L.extend(vg.banner_md(vres))
     L.extend(gate_md(cov))
