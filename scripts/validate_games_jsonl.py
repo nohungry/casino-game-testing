@@ -11,7 +11,7 @@ run-meta 壞掉＝致命（rc 2），不降級、不提供強制選項；沒有�
 rc：0 無錯、1 有錯、2 致命（讀不到 games.jsonl／run-meta 缺或壞或版本不是 2／目錄不存在）。
 
 提醒類檢查（arith_settle／immediate_debit）只產生 warning：不改 rc、不擋全綠，報告以黃色提醒框列出 idx。
-投注額測到哪裡（輸出的 stakes，內容見 stake_result）不改 rc：還有沒下的、只下最低的時候下過較高的、或看不出是哪一種，不算全綠。
+投注額測到哪裡（輸出的 stakes，內容見 stake_result）不改 rc：還有沒下的、只下最低的時候下過較高的、或沒寫／寫錯 stake_mode（抽測上線前的舊 run 除外），不算全綠。
 防假通過：每條檢查都輸出 evaluated／skipped／violations 三個數；evaluated==0 標「未評估」而不是通過；
 壞行／疑似截斷／無任何有效列都是明確錯誤；範例清單被截斷時標 examples_truncated 並給總數。
 """
@@ -687,8 +687,10 @@ def load_required_meta(report_dir):
 def why_not_compared(g, meta):
     """這一列的投注額不能拿來比的原因；可以比就是 None。
     捕魚一列是整場合計，其他型態（體育、彩票）每種玩法的最低注不同，都不比。"""
-    if not (_isnum(g.get("bet")) and g["bet"] > 0) or g.get("status") == "BET_NOT_PLACED":
+    if g.get("status") == "BET_NOT_PLACED":
         return "沒有下成"
+    if not (_isnum(g.get("bet")) and g["bet"] > 0):
+        return "沒有記下注金額"
     kind = g.get("flow_kind", meta.get("flow_kind"))
     if kind == "fishing":
         return "捕魚一列是整場合計"
@@ -699,7 +701,7 @@ def why_not_compared(g, meta):
         return None
     if isinstance(rounds, list) or (_isnum(rounds) and rounds > 1):
         return "一列合併多輪"
-    return "沒有下成" if rounds == 0 else "沒有記是幾輪"
+    return "記的是 0 輪" if rounds == 0 else "沒有記是幾輪"
 
 
 def not_only_lowest(rows, meta):

@@ -221,7 +221,7 @@ runner 文件 `.claude/agents/game-batch-runner.md` 的 status 清單區塊必�
 所有檢查一律評估，沒有任何檢查因「舊格式」被略過。
 
 **提醒類檢查（`arith_settle`、`immediate_debit`）一律只產生 warning**：不改 rc、不改 status、不進全綠的阻擋條件
-（全綠只看 `blocks_green` ＝ rc 為 1／2，或投注額還沒下完、應該只下最低的卻下過較高的、看不出是哪一種，見 `stake_mode`）。報告頂端另有**黃色提醒框**列出對不上的 `idx`（超過 30 筆標「顯示 N/M」）。
+（全綠只看 `blocks_green` ＝ rc 為 1／2，或投注額還沒下完、應該只下最低的卻下過較高的、沒寫或寫錯 `stake_mode`（抽測上線前的舊 run 除外），見 `stake_mode`）。報告頂端另有**黃色提醒框**列出對不上的 `idx`（超過 30 筆標「顯示 N/M」）。
 容差 0.01 沿用「`win_equals_bet`／PASS 公式」的既有定義；比較前先取 6 位小數，避免浮點雜訊誤報。`arith_settle` 與 `immediate_debit`
 的「略過」要計入 `skipped`，沒有任何可驗列時標「未評估」而不是通過。
 **產出必標 `schema_version` 與 `flow_kind`**（`scripts/init_run_meta.py` 每段開跑前寫入；批次工具 `append_batch` 自動建 run-meta 時須帶 `--flow-kind spin`，且只接受 spin，`make_batch`／`append_batch` 遇 `live`／`fishing`／`other`（run 或列層級）、或 v2 缺 `flow_kind`，以及 `stake_mode` 是 `sample`（一款遊戲要記好幾列）一律退出 2、不寫任何檔）。`make_batch` 對「沒有 run-meta／壞檔／缺版本」的目錄（含已有結果列的舊目錄）一律退出 2、不寫帳本、不寫 `--out`，提示「舊資料請開新目錄」。`stake_mode` 沒有寫時兩支工具照收、只在 stderr 提醒補寫（不代填）。缺版本不會被默默當成 2：整份報告致命、不算全綠。

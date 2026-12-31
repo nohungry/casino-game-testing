@@ -743,6 +743,14 @@ class Reports(unittest.TestCase):
         run_.bet(1, "5")
         self.assertFalse(vg.validate(run_.dir)["stakes"]["ok"])
 
+    def test_lowest_only_says_what_was_recorded_when_there_is_no_amount(self):
+        """沒記下注金額不等於沒下成：照觀測到的說。"""
+        run_ = Run(self, stake_mode="lowest")
+        run_.bet(1, "1")
+        run_.bet(2, "1", bet=None)
+        run_.bet(3, "1", bet=0)
+        self.assertEqual(vg.validate(run_.dir)["stakes"]["lines"][1], "另有 2 列不比投注額：沒有記下注金額 2 列")
+
     def test_unclear_way_of_betting_is_not_green(self):
         """忘了寫、或寫錯 stake_mode：可能只測了最低的，不能算全綠。"""
         for mode in (None, "Sample"):
