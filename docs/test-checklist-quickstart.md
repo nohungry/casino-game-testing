@@ -137,17 +137,13 @@ git clone https://github.com/nohungry/casino-game-testing.git
 cd casino-game-testing
 ```
 
-```powershell
-git switch feat/test-checklist
-```
-
 確認：
 
 ```powershell
 git branch --show-current
 ```
 
-要印出 `feat/test-checklist`。repo 是公開的，下載不用登入 GitHub。
+要印出 `main`。repo 是公開的，下載不用登入 GitHub。以後有新的版本，開測時工具會問你要不要更新，不用重新下載。
 
 **W8　檢查安裝（第一次）**
 
@@ -346,10 +342,6 @@ git clone https://github.com/nohungry/casino-game-testing.git
 cd casino-game-testing
 ```
 
-```zsh
-git switch feat/test-checklist
-```
-
 確認：
 
 ```zsh
@@ -476,8 +468,11 @@ claude mcp reset-project-choices
 |---|---|
 | 工具說看不到瀏覽器視窗、沒有瀏覽器工具 | 執行 `python3 scripts/check_setup.py --fix`，關掉 Claude Code 再開。 |
 | 說找不到瀏覽器 | 再執行一次 W9／M10 那一行。工具更新以後偶爾要重裝。 |
-| 輸入 `/test-checklist` 沒有這個指令 | 確認開的是最上層資料夾，分支是 `feat/test-checklist`。 |
+| 輸入 `/test-checklist` 沒有這個指令 | 確認開的是最上層資料夾，而且工具是最新的：執行 `python3 scripts/check_version.py`。 |
 | 工具說派不出測試員（沒有 `checklist-site-tester`） | 關掉 Claude Code 再開。 |
+| 工具說有新的版本 | 回答「先更新」，它更新好會請你關掉 Claude Code 再開一次，再輸入同一個指令。回答「用現在的版本」就直接開始測。 |
+| 工具說有新的版本，但不能直接更新 | 這台電腦的工具被改過。請維護工具的人處理，或先用現在的版本測。 |
+| 工具說查不到是不是最新的版本 | 多半是連不上 GitHub。它會照樣開始測。 |
 | Chrome 連不上 | 確認擴充功能登入的 Claude 帳號跟 Claude Code 是同一個。Chrome 整個關掉再開。終端機版輸入 `/chrome`，選 Reconnect extension。 |
 
 ---
@@ -505,7 +500,7 @@ claude mcp reset-project-choices
 
 ### 工具只問一樣
 
-輸入 `/test-checklist` 以後，它只問：**這間遊戲商的 Bug 表單連結**。指令後面直接貼連結也可以，就不會問。它不會先檢查安裝、不會翻以前的測試，也不會報告這台電腦缺什麼。
+輸入 `/test-checklist` 以後，它只問：**這間遊戲商的 Bug 表單連結**。指令後面直接貼連結也可以，就不會問。這台電腦的工具不是最新的版本時，它會多問一句：要先更新，還是用現在的版本測。它不會先檢查安裝、不會翻以前的測試，也不會報告這台電腦缺什麼。
 
 其他的它自己查、自己決定，開始時用一則訊息告訴你：
 

@@ -1,6 +1,6 @@
 ---
 name: test-checklist
-description: 按 Case 與全檢表逐項測試遊戲商：每一項由 AI 看畫面判定，下注後自己核對扣款、派彩、注單與報表，改計畫列出的後台設定並在測完後改回，結果填回表單，確定的 Bug 直接登記。輸入指令後只問一樣：這間遊戲商的 Bug 表單連結；遊戲商名稱、類型、全測或抽測、要跑哪幾站、圖片資料夾都自己查，不檢查環境、不翻以前的測試，不另外請測試人員確認計畫。只用在測試環境；工具開好每一站的前台與後台，測試人員只要登入。當使用者說「照 Case 測」「照全檢表測」「測這間遊戲商」「清單測試」時用。四個動作：不加參數是從頭開始，run 接著做中斷的測試，status 看做到哪，retest 複驗 Buglist 上的 Bug。
+description: 按 Case 與全檢表逐項測試遊戲商：每一項由 AI 看畫面判定，下注後自己核對扣款、派彩、注單與報表，改計畫列出的後台設定並在測完後改回，結果填回表單，確定的 Bug 直接登記。輸入指令後只問一樣：這間遊戲商的 Bug 表單連結；遊戲商名稱、類型、全測或抽測、要跑哪幾站、圖片資料夾都自己查，不檢查環境、不翻以前的測試；每次先檢查這個工具是不是最新的版本，不另外請測試人員確認計畫。只用在測試環境；工具開好每一站的前台與後台，測試人員只要登入。當使用者說「照 Case 測」「照全檢表測」「測這間遊戲商」「清單測試」時用。四個動作：不加參數是從頭開始，run 接著做中斷的測試，status 看做到哪，retest 複驗 Buglist 上的 Bug。
 ---
 
 # test-checklist
@@ -26,12 +26,16 @@ AI 可以做什麼，以 `CLAUDE.md`「按清單測試的額外授權」為準�
 
 測試人員輸入 `/test-checklist`，要的是馬上開始測。你的第一則回覆只做一件事：把「一」還要問的事一次問完。都已經知道了，就說一句「開始」，直接往下做。
 
-回覆以前只執行這一行：`python3 scripts/checklist/sites.py list; cat reports/site-notes/images.md 2>/dev/null`（這台電腦記得哪幾站、上次用的 Bug 圖片資料夾）。其他都不要做：
+回覆以前只執行這一行：`python3 scripts/check_version.py; python3 scripts/checklist/sites.py list; cat reports/site-notes/images.md 2>/dev/null`（這個工具是不是最新的版本、這台電腦記得哪幾站、上次用的 Bug 圖片資料夾）。
+
+**先看版本**：照 `CLAUDE.md`「操作慣例」的「每次開測，先看工具是不是最新的版本」做。不是最新，就把 `say` 那一句放在第一則回覆的最前面，跟還要問的一起問，等他回答才往下做；查不到，就在第一則回覆說一次。
+
+其他都不要做：
 
 - 不看 `reports/` 裡以前的資料夾，不執行 `status.py --list`，不問要不要接著以前那一次。以前的測試跟這一次無關；要接著做，測試人員會輸入 `/test-checklist run`。
 - 不執行 `check_setup.py`，不改 `.mcp.json`，不讀安裝說明、其他說明文件、程式的原始碼與記憶。要用到哪一份規範，做到那一步再讀。
 - 不檢查環境。找得到 playwright 的 `browser_tabs` 這個工具就可以測。真的找不到，才說一句：請執行 `python3 scripts/check_setup.py --fix`，再重新開啟 Claude Code。
-- 不向測試人員報告你查了什麼、這台電腦記得什麼、缺什麼、程式印了什麼。給他的訊息只有兩種：要他做的事（回答、登入），與做完的結果。
+- 不向測試人員報告你查了什麼、這台電腦記得什麼、缺什麼、程式印了什麼（版本除外）。給他的訊息只有兩種：要他做的事（回答、登入），與做完的結果。
 
 ## 誰判定
 
@@ -56,7 +60,7 @@ AI 可以做什麼，以 `CLAUDE.md`「按清單測試的額外授權」為準�
 /test-checklist retest     複驗 Buglist 上的 Bug
 ```
 
-`/test-checklist plan` 跟不加參數相同。`/test-checklist retest` 的做法照同一個資料夾的 [`retest.md`](retest.md)。
+`/test-checklist plan` 跟不加參數相同。`/test-checklist retest` 的做法照同一個資料夾的 [`retest.md`](retest.md)。`run` 與 `retest` 一開始也先執行 `python3 scripts/check_version.py`，照上面的「先看版本」做。
 
 **`run` 與 `status` 是哪一次測試**：這次對話裡建立的那一次。沒有的話：
 

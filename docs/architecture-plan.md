@@ -125,6 +125,7 @@ flowchart TD
 ├── scripts/
 │   ├── secret-scan.sh                      # 進版前敏感掃描
 │   ├── check_setup.py                      # 檢查這台電腦裝好沒有、還缺什麼
+│   ├── check_version.py                    # 檢查這個工具是不是最新的版本（兩個測試 Skill 每次開測都先執行）
 │   ├── validate_games_jsonl.py             # games.jsonl 格式驗證器
 │   ├── pick_stakes.py / stake_sampling.py  # 測試環境抽投注額：每款遊戲抽幾種、還有哪些沒下
 │   ├── batch/                              # 批次工具（每款遊戲下一注時用）：出批、併入結果

@@ -11,7 +11,7 @@
 
 ## QA 上手
 
-1. **下載**：先裝好 Git（Windows 用 Git for Windows：專案的 hook 靠它附的 Git Bash 執行）。`git clone https://github.com/nohungry/casino-game-testing.git`，進到資料夾以後 `git switch feat/test-checklist`（`/test-checklist` 在這個分支）。Claude Code 要開在這個最上層的資料夾。
+1. **下載**：先裝好 Git（Windows 用 Git for Windows：專案的 hook 靠它附的 Git Bash 執行）。`git clone https://github.com/nohungry/casino-game-testing.git`，Claude Code 要開在這個最上層的資料夾。之後每次開測，AI 都會先檢查這台電腦的工具是不是最新的版本（跟 GitHub 的 `main` 比），不是就問你要不要先更新；更新以後要關掉 Claude Code 再開一次。自己要檢查：`python3 scripts/check_version.py`。
 2. **檢查安裝**：在專案資料夾執行 `python3 scripts/check_setup.py --fix`（沒有 `python3` 這個指令就用 `python`）。它列出還缺什麼、怎麼補，並從範本建立瀏覽器的設定檔（`.mcp.json`）；照著補完再執行一次，直到每一項都是「可以」。站點與公版的設定（`.env`）不用自己填，第一次執行 `/test-checklist` 時 AI 會問。各系統的細節見下方「跨平台安裝」。
 3. **啟動**：在專案資料夾啟動 Claude Code，輸入 `/test-game-brand run <brand>`。
    - 這台電腦第一次測這個品牌時，AI 會先自己校準（在大廳第一款遊戲用最低投注額試下一注），再接著測。不用先跑 `calibrate`，也不用從別台電腦複製校準檔（座標只適用那台電腦的畫面）。

@@ -16,6 +16,9 @@ description: 批次測試第三方電子遊戲平台的某個品牌。三個 mod
 ```
 先判斷 `<mode>`，照對應段落做。`<brand>` 沒給就先問使用者，不要亂猜。
 
+### 版本（`run`、`calibrate` 一開始就做，每次都做）
+執行 `python3 scripts/check_version.py`，照 `CLAUDE.md`「操作慣例」的「每次開測，先看工具是不是最新的版本」做：不是最新，先問使用者要更新還是用現在的版本測，等他回答才往下；查不到就說一聲，往下做。
+
 ### 🔴 瀏覽器就緒（所有 mode 的 pre-flight；**post 只走步驟 1**，不找站點分頁、不比對 viewport，改為確認後台分頁存在，見 post mode；步驟 2–5 為 run / calibrate）
 1. `browser_tabs list`：開啟／接上瀏覽器（本機 WSL 已實測：零分頁時呼叫即帶起 `about:blank` 視窗，使用者看得到、為滿版；Mac、第二台 Windows 未驗）。**開場／初次進站階段 AI 只開空白頁，不得導航到站點網址**（卡住復原回本次 run 已記下的 `lobby_url`、同站內品牌切換不在此限）。
 2. 分支（窮盡）：
