@@ -5,7 +5,7 @@
 //   scan(page, 網址的字, 要找的字)   列出遊戲畫面上的字與按鈕，和它們在頁面的位置
 //   check(page, GAME, 資料夾)        讀一次投注額與餘額，並在要按的地方畫圈、拍一張 look.jpg
 //   stakes(page)                     把可選的投注額一格一格走一遍，拼成一張圖
-//   bets(page, { first, stakes })    一注一注下完：每一注先核對、只按一次、看到結算才換下一注；有不對就停
+//   bets(page, { first, stakes, film })  一注一注下完：每一注先核對、只按一次、看到結算才換下一注；有不對就停。film 是第一注連拍，看動畫用
 //   set(page, 投注額)                把投注額換回某一種
 //   steps(page, [步驟……], { url, dir })  這款遊戲的其他步驟一次做完：開始、選單、紀錄、購買免費遊戲
 //   pages(page, { site, dir, pages })  後台一頁一頁打開、填條件、按查詢、等結果回來、把數字讀出來
@@ -190,7 +190,7 @@ async (page) => {
   };
 
   // 拼圖 look-1.jpg、look-2.jpg……：把每一注（或每一格）畫面上有數字的地方剪下來排在一起，AI 看一兩張就看完
-  const sheet = async (page, rows, most) => {
+  const sheet = async (page, rows, most, title = "look") => {
     if (!rows.length) return [];
     const files = [], tab = await context.newPage();
     try {
@@ -213,7 +213,7 @@ async (page) => {
             }
           }, { zoom: touch() ? 2 : 1, ...row });
         }
-        const name = `look-${from / most + 1}`;
+        const name = `${title}-${from / most + 1}`;
         // 只截到最後一列：手機畫面的分頁很長，下面全是空白
         const clip = await tab.evaluate(() => {
           const ends = [...document.body.children].map((line) => line.getBoundingClientRect()), last = (side) => Math.ceil(Math.max(...ends.map((box) => box[side]))) + 8;
@@ -325,20 +325,20 @@ async (page) => {
   const same = (before, now) => !differ(before.keys, now.keys).length && !differ(before.off, now.off).length;
 
   // 按一次，然後只看不按，看到結算為止
-  const round = async (page, bet, before) => {
+  const round = async (page, bet, before, watch) => {
     const began = Date.now();
     bet.at = new Date(began).toLocaleString("sv-SE");
     await press(page, before.points.spin);
-    return finish(page, bet, before, { began });
+    return finish(page, bet, before, { began, each: watch && ((still) => watch(Date.now() - began, still)) });
   };
 
-  // 看到結算為止：數字變過、按鈕都回到按以前的樣子、餘額隔 2.5 秒讀兩次一樣。each 是每看一次要做的事，說有東西蓋在上面就還沒結束
+  // 看到結算為止：數字變過、按鈕都回到按以前的樣子、餘額隔 2.5 秒讀兩次一樣。each 是每看一次要做的事（給它停住多久了），說有東西蓋在上面就還沒結束
   const finish = async (page, bet, before, { began, last = before, quiet: QUIET = 45000, each = async () => false }) => {
     const LONGEST = 600000, from = Date.now() - began, ms = () => Date.now() - began, odd = new Set();
     let numberAt = from, winAt = from, restAt = null, changed = bet.line.length > 0, front = false;
     while (true) {
       await page.waitForTimeout(100);
-      const covered = await each(), now = await read(page), t = ms(), rest = !covered && same(before, now) && !now.lost.length;
+      const covered = await each(restAt === null ? 0 : ms() - restAt), now = await read(page), t = ms(), rest = !covered && same(before, now) && !now.lost.length;
       const money = now.balance !== last.balance, win = now.win !== last.win;
       if (money || win) bet.line.push([t, now.balance, now.win]);
       if (win) winAt = t;
@@ -364,7 +364,7 @@ async (page) => {
 
   const short = (line) => (line.length > 9 ? [...line.slice(0, 4), `省略 ${line.length - 8} 筆`, ...line.slice(-4)] : line);
 
-  kit.bets = async (page, { first = "", stakes = [], wait } = {}) => {
+  kit.bets = async (page, { first = "", stakes = [], film, wait } = {}) => {
     free();
     if (!kit.game) throw new Error("還沒用 check 確認過要按的位置，沒有按任何東西");
     if (!kit.list) throw new Error("還沒用 stakes 把投注額走過一遍，沒有按任何東西");
@@ -373,6 +373,7 @@ async (page) => {
     if (unknown.length) throw new Error("走過的投注額沒有這幾種：" + unknown.join("、"));
     const [, head, number] = /^(.+-b)(\d+)$/.exec(first) || [];
     if (!head) throw new Error("first 要寫第一注的檔名開頭，例如 g1-b1");
+    if (film !== undefined && !(Array.isArray(film) && film.length === 4 && film.every(Number.isFinite) && film[2] > 0 && film[3] > 0)) throw new Error("film 要寫遊戲在視窗的哪裡：[x, y, 寬, 高]");
     const pressed = context.checklistPressed = context.checklistPressed || new Set();
     const used = left.map((stake, n) => head + (Number(number) + n)).filter((name) => pressed.has(name));
     if (used.length) throw new Error(`${used.join("、")} 已經按過一次，沒有再按；再下別注就換檔名開頭`);
@@ -380,9 +381,16 @@ async (page) => {
     const usual = (await read(page)).keys;
 
     return start(page, "bets", wait, async (job) => {
-      const rows = [];
-      let next = Number(number), balance = null, problem = null;
+      const rows = [], frames = [];
+      let next = Number(number), balance = null, problem = null, taken = -250;
       job.left = left;
+      // 連拍：從按下去開始，每 0.25 秒一張，停下以後再拍一會就好。拍不到不影響這一注
+      const watch = async (at, still) => {
+        if (frames.length >= 24 || still > 800 || at - taken < 250) return;
+        taken = at;
+        const shot = await picture(page).catch(() => null);
+        if (shot) frames.push({ text: String(at), zoom: Math.min(0.45, 420 / film[2]), cuts: [{ jpeg: shot.toString("base64"), boxes: [film] }] });
+      };
       // 按以前核對：投注額是要下的那一種、沒有多出或少掉按鈕、餘額還是上一注結算的那個數字
       const ready = async (stake) => {
         const now = await read(page), keys = differ(usual, now.keys);
@@ -406,7 +414,7 @@ async (page) => {
           next += 1;
           left.shift();
           try {
-            const end = await round(page, bet, before);
+            const end = await round(page, bet, before, film && !job.done.length ? watch : undefined);
             balance = end.now.balance;
             rows.push({ text: name, cuts: [cut(shot, before, ["stake", "balance"]), cut(end.shot, end.now, ["stake", "balance", "win"])] });
           } catch (error) {
@@ -422,6 +430,7 @@ async (page) => {
         await picture(page, "look").then(() => job.look.push("evidence/look.jpg"), () => {});
       }
       await sheet(page, rows, 20).then((files) => job.look.push(...files), (error) => { problem = problem || error; });
+      await sheet(page, frames, 24, "film").then((files) => job.look.push(...files), () => {});
       if (problem) throw problem;
       // 最後一注也要看結算以後有沒有再變
       await page.waitForTimeout(2000);

@@ -576,6 +576,36 @@ class Bets(KitCase):
         self.assertLessEqual(len(got["r"]["done"][1]["line"]), 9)  # 贏分一直跳：只留頭尾，寫明省略幾筆
         self.assertIn("省略", json.dumps(got["r"]["done"][1]["line"], ensure_ascii=False))
 
+    FILM = 'const kit = await ready(); %s const r = await kit.bets(page, { first: "g1-b1", stakes: ["0.20", "0.40"], film: [100, 50, 1800, 900] }); show({ r, spins, shots, sheets: tabs.sheets.map((rows) => rows.map((row) => [row.text, row.zoom, row.cuts[0].boxes[0], Buffer.from(row.cuts[0].jpeg, "base64").toString()])) });'
+
+    def test_the_first_spin_can_be_filmed(self):  # 看動畫：轉動中、停下時、停下以後各要一張
+        got = self.run_js(self.FILM % "", wins=[0.5], long=2)  # 第二注很久，也不拍
+        self.assertEqual([got["spins"], got["r"]["problem"], got["r"]["look"]], [["0.20", "0.40"], None, ["evidence/look-1.jpg", "evidence/film-1.jpg"]])
+        self.assertEqual(got["shots"][-1], "C:/run/evidence/film-1.jpg")
+        film = got["sheets"][-1]
+        times = [int(row[0]) for row in film]
+        self.assertEqual(times, sorted(set(times)))
+        self.assertTrue(all(b - a >= 250 for a, b in zip(times, times[1:])) and times[0] < 500, times)
+        self.assertEqual([film[0][1], film[0][2]], [420 / 1800, [100, 50, 1800, 900]])
+        self.assertEqual({row[3].split("|")[0] for row in film}, {"0.20"})  # 只拍第一注
+        seen = [row[3].split("|")[1] for row in film]
+        self.assertEqual([seen[-1], "999.80" in seen], ["1,000.30", True])  # 轉動中與派彩以後都有
+        self.assertLessEqual(sum(time > 2600 for time in times), 5)  # 停下以後不用再一直拍
+
+    def test_a_film_of_a_long_round_is_only_its_beginning(self):
+        got = self.run_js(self.FILM % "", long=1)
+        self.assertEqual([got["r"]["problem"], len(got["sheets"][-1])], [None, 24])
+
+    def test_a_film_that_fails_does_not_stop_the_bet(self):
+        got = self.run_js(self.FILM % 'const shoot = page.screenshot; page.screenshot = async (a) => { if (!a.path) throw new Error("拍不到"); return shoot(a); };', wins=[0.5])
+        self.assertEqual([got["spins"], got["r"]["problem"], got["r"]["look"]], [["0.20", "0.40"], None, ["evidence/look-1.jpg"]])
+
+    def test_where_to_film_must_be_said_before_anything_is_pressed(self):
+        got = self.run_js('const kit = await ready(), say = []; for (const film of [true, [1, 2, 3], [0, 0, 0, 9], ["a", 0, 9, 9]]) say.push(await refused(() => kit.bets(page, { first: "g1-b1", stakes: ["0.20"], film }))); show({ say, spins, shots });')
+        self.assertEqual([got["spins"], got["shots"]], [[], []])
+        for say in got["say"]:
+            self.assertIn("film 要寫遊戲在視窗的哪裡", say)
+
     def test_a_game_that_does_not_show_it_is_spinning_gets_more_time(self):
         got = self.run_all(quiet=True, slow=3000, wins=[0.5])
         self.assertEqual([one["busy"] for one in got["r"]["done"]], [False] * 5)
