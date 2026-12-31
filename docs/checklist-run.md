@@ -798,6 +798,7 @@ Bug 的紀錄都放在第一站的資料夾；`findings.jsonl` 各站記各站�
 | `settled` | 從公版複製來、已經核對過的分頁的 `gid` |
 | `original` | 表單原有的分頁（`name`、`gid`）。測試人員說明過分頁改名或不見以後才記，之後照這一份比；還沒記是 `null`，照開始時讀的分頁清單 |
 | `accepted[]` | 測試人員說明過的不同：`at`、`differences`、`quote` |
+| `again` | 重測時，以前測這一站的資料夾（`--again`）：那時候寫的格子可以換成這次的結果 |
 
 ### fill/batch-&lt;編號&gt;.json 與 fill/before-&lt;編號&gt;.json
 

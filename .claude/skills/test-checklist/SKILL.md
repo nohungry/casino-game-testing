@@ -328,7 +328,7 @@ QUOTE
 
 **補分頁與欄位**（讀完清單就做，見「四」第 7 步；不等工作清單）：
 
-1. `python3 scripts/checklist/fill.py layout --session '<S>'`
+1. `python3 scripts/checklist/fill.py layout --session '<S>'`。測試人員說這是重測、要填在同一本表單：第一次執行時加 `--again '<以前測這一站的資料夾>'`（手機版給手機版那一次的），結果就填回原本那幾格，不會另外新增一欄。
 2. 照它列出的做，順序與做法見 `sheet.md`「補分頁與欄位」。
 3. 再執行一次第 1 步，直到 `done` 是 `true`。
 4. `python3 scripts/checklist/fill.py layout-check --session '<S>'`

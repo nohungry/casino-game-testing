@@ -41,7 +41,7 @@ STATE = "layout.json"
 # at 最後一次執行 layout 的時間；steps 上次列的步驟；read 列步驟時看的是哪一份擷取檔；columns 新增的欄（照哪一欄複製）；before 存了原本樣子的分頁；
 # settled 複製來、已經核對過的分頁；tabs 各分頁的名稱與 gid；original 表單原有的分頁；accepted 測試人員說明過的不同；checked_at 核對過的時間
 NEW_STATE = {"schema": 1, "at": None, "steps": [], "read": {}, "columns": {}, "before": [], "settled": [], "tabs": {}, "original": None, "accepted": [],
-             "checked_at": None}
+             "checked_at": None, "again": []}
 PC, MOBILE = sheet_parse.PLATFORMS
 FIRST = sheet_parse.FIRST_RESULT_COLUMN
 VERDICTS = tuple(sheet_parse.VERDICT_LABELS.values())
@@ -120,7 +120,8 @@ def newest_captures(session):
 class Form:
     """這次的設定與清單、表單有哪些分頁、每個分頁最後一次讀到的內容。建立時讀一次。"""
 
-    def __init__(self, session):
+    def __init__(self, session, again=None):
+        """again 是以前測這一站的資料夾（重測）；None 是照 fill/layout.json 記的。"""
         settings, self.lists, self.snapshot = (common.read_session(session, *path) for path in (("config.json",), ("lists", "tabs.json"), ("lists", "test-list.json")))
         info = common.read_session(session, "session.json")
         self.session, self.site, self.others = session, runs.site_of(session), other_sites(session)
@@ -130,6 +131,13 @@ class Form:
         others = [state_of(site.session) for site in self.others]
         self.settled = {gid for state in (self.state, *others) for gid in state["settled"]}
         self.others_at = [state["at"] for state in others if state["at"]]
+        self.again = self.state["again"] = self.state.get("again", []) if again is None else again
+
+    def written(self, gid):
+        """這一站在這個分頁寫過的格子。重測時加上以前寫過的，那些格子的 again 是那一次的日期；這次也寫過的，照這次的。"""
+        day = lambda session: common.read_session(session, "session.json")["created_at"][:10]
+        before = {spot: {**cell, "again": day(session)} for session in self.again for spot, cell in written(session, gid).items()}
+        return {**before, **written(self.session, gid)}
 
     def sampled_by(self, site):
         """那一站只抽測寫著它站名的 case（例如「其他站抽測」）時，是哪幾項；其他情況是空的。還沒有計畫的站，看清單裡有沒有寫它的站名。"""
@@ -207,18 +215,19 @@ class Grid:
 
 
 class Checklist(Grid):
-    """全檢表分頁。mine 是這一站在這個分頁寫過的格子（written()）：用來認出這一站已經寫過結果的欄。platform 是這次測的平台。"""
+    """全檢表分頁。mine 是這一站在這個分頁寫過的格子（Form.written()）：用來認出這一站已經寫過結果的欄。platform 是這次測的平台。"""
 
     def __init__(self, capture, type_name, where, mine=None, platform=PC):
         super().__init__(capture)
         parsed, problems = sheet_parse.parse_checklist(capture, type_name)
         if problems:
             raise Refused(*(f"「{where}」分頁：{problem}" for problem in problems))
+        self.mine = mine or {}
         self.where, self.platform, self.parsed, self.heads, self.stats = where, platform, parsed, parsed["header_rows"], parsed["stats"]["rows"]
         self.items = [item["row"] for item in parsed["items"]]
         self.rows = [*self.heads.values(), *(item["row"] for item in parsed["prechecks"]), *self.items]
         results = set(self.rows[len(self.heads):])
-        self.mine_cols = {col for (row, col), cell in (mine or {}).items() if row in results and cell["value"]}  # 這一站寫過結果的欄
+        self.mine_cols = {col for (row, col), cell in self.mine.items() if row in results and cell["value"]}  # 這一站寫過結果的欄
         if capture["source"] == "csv":  # csv 裡合併的表頭只有第一格有字
             for column in parsed["columns"]:
                 for key in ("site", "date", "provider"):
@@ -256,9 +265,21 @@ class Checklist(Grid):
             raise Refused(f"「{self.where}」的 {'、'.join(a1(1, col)[:-1] for col in found)} 欄都是 {site} {provider} {platform}，看不出要寫在哪一欄；請測試人員刪掉多的，再重新讀取分頁")
         return found[0] if found else None
 
+    def day_of(self, day):
+        """測試時間照這個分頁的寫法。"""
+        return day_text(day, [self.get(self.heads["date"], col) for col in range(FIRST, self.width() + 1)])
+
+    def renew_day(self, provider, day):
+        """重測：這間遊戲商、這個平台、以前那一次寫過的欄，測試時間是那一天的，換成這次的。是別的日期就不動。"""
+        for col in range(FIRST, self.width() + 1):
+            head = self.head(col)
+            days = {cell["again"] for spot, cell in self.mine.items() if spot[1] == col and cell.get("again")}
+            if any(same_day(head["date"], each) for each in days) and alike(head["provider"], provider) and alike(head["platform"], self.platform) and not same_day(head["date"], day):
+                self.put(self.heads["date"], col, self.day_of(day), "表頭 測試時間")
+
     def put_head(self, col, site, day, provider, platform):
         """表頭空白的格子寫上這一站的；已經有字的不動。"""
-        date = day_text(day, [self.get(self.heads["date"], other) for other in range(FIRST, self.width() + 1)])
+        date = self.day_of(day)
         for key, value in (("site", site), ("date", date), ("provider", provider), ("platform", platform)):
             if not self.get(self.heads[key], col):
                 self.put(self.heads[key], col, value, f"表頭 {provider} {platform}")
@@ -493,13 +514,14 @@ class Layout:
 
     def fit_checklist(self, tab, capture, template):
         form, label, day = self.form, self.form.site.label, self.form.day
-        grid = Checklist(capture, tab.owner, tab.name, written(form.session, tab.found["gid"]) if tab.found else None, form.platform)
+        grid = Checklist(capture, tab.owner, tab.name, form.written(tab.found["gid"]) if tab.found else None, form.platform)
         self.clear_copies(tab, grid)
         for row, col in grid.came_with(template) if template else ():
             if col >= FIRST and row in grid.rows:
                 grid.put(row, col, "", "公版帶過來的內容")
         needs = []
         for name in form.names(tab.owner):
+            grid.renew_day(name, day)
             col = grid.own(label, name, form.platform, day)
             if col:
                 grid.put_head(col, label, day, name, form.platform)

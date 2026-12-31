@@ -1116,6 +1116,150 @@ class Results(Filling):
         self.assertEqual(self.fill("layout", session=second)["steps"], [])
 
 
+class Again(Filling):
+    """重測：layout --again 給上次那一站的資料夾，這次的結果填回上次寫的那幾格。"""
+
+    def last_time(self, found, date="", tabs=None):
+        """上次測的：另一個資料夾、同一本表單，寫過 found 的結果、核對過。做完以後 self.s 是這次的資料夾，表單上留著上次的結果。"""
+        self.open(tabs or whole_form(date=date))
+        rewrite(self.s, lambda info: info.update(created_at="2026-12-01 10:00:00"), "session.json")
+        self.lay_out()
+        self.have(found)
+        self.results()
+        for n in self.out["batches"]:
+            self.paste(n)
+        book, self.old = self.book, self.s
+        self.s, self.home = std_session(self, book=[{"name": name, "gid": gid} for gid, (name, _) in book.tabs.items()], case_rows=CASE_TEMPLATE)
+        mk_plan(self.s)
+        self.read("template-now", book_id="BOOKTMPL0001", gid="21")
+        self.day = load(self.s, "session.json")["created_at"][:10]
+        self.look()
+
+    def look(self):
+        """讀分頁清單與每一個分頁。"""
+        self.reads = getattr(self, "reads", 0) + 1
+        self.read(f"index-book-{self.reads}")
+        for name in ("電子", "測試案例-甲", "投注紀錄", "Buglist"):
+            self.again(name)
+
+    def lay_out_again(self, *more):
+        out = self.fill("layout", "--again", self.old, *more)
+        for n in out["batches"]:
+            self.paste(n)
+        self.look()
+        self.assertEqual(self.fill("layout")["done"], True, self.printed)
+        self.fill("layout-check")
+        return out
+
+    def test_without_it_the_column_of_last_time_is_not_used(self):
+        """對照：沒有給 --again 時照舊，上次那一欄是以前測的，要另外新增欄位。"""
+        self.last_time(self.ALL)
+        self.assertEqual([step["step"] for step in self.fill("layout")["steps"]], ["add_column"])
+
+    def test_the_same_cells_are_filled_with_the_new_results(self):
+        self.last_time({**self.ALL, "case/1": "pass", "case/2": "fail"})
+        out = self.lay_out_again()
+        self.assertEqual(out["steps"], [])  # 不新增欄位
+        self.have({**self.ALL, "廠商名稱#1": "pass", "case/1": "pass", "case/2": "pass"})
+        about, cases = self.results()
+        self.assertEqual((about["filled"], about["to_write"], about["conflicts"]), (4, 1, []))
+        self.assertEqual((cases["filled"], cases["to_write"], cases["conflicts"]), (1, 1, []))
+        first, second = self.out["batches"]
+        self.assertEqual((self.cells(first), self.cells(second)), ({"C9": "通過"}, {"H3": "PASS"}))
+
+    def test_the_date_of_the_column_becomes_the_date_of_this_run(self):
+        self.last_time(self.ALL)
+        n, = self.lay_out_again()["batches"]
+        self.assertEqual((self.cells(n), self.batch(n)["cells"][0]["was"]), ({"C2": self.day.replace("-", "/")}, "2026/12/01"))
+        self.have(self.ALL)
+        self.results()
+        self.assertEqual(self.out["notes"], [])
+
+    def test_the_date_of_the_other_platform_is_kept(self):
+        """上次新增了 PC 與 MOBILE 兩欄、都寫了測試時間；這次只重測 PC，MOBILE 那一欄還是上次的。"""
+        self.last_time(self.ALL, tabs=whole_form([("乙", "PC"), ("乙", "MOBILE")]))
+        self.assertEqual((self.book.get("電子", "E2"), self.book.get("電子", "F2")), ("2026/12/01", "2026/12/01"))
+        n, = self.lay_out_again()["batches"]
+        self.assertEqual(self.cells(n), {"E2": self.day.replace("-", "/")})
+
+    def test_the_column_of_another_site_keeps_its_date(self):
+        """別站同一天測的那一欄，不是這一站的：不動。"""
+        rows = with_cells(checklist([("甲", "PC"), ("甲", "PC")], date=""), C1="丙站", C2="2026/12/01")
+        self.last_time(self.ALL, tabs={**whole_form(), "31": ("電子", rows)})
+        n, = self.lay_out_again()["batches"]
+        self.assertEqual(self.cells(n), {"D2": self.day.replace("-", "/")})
+
+    def test_a_date_that_came_with_the_column(self):
+        """上次那一欄是整欄複製來的，測試時間已經是上次那一天、不是程式寫的：下面是上次的結果，也換成這次的。"""
+        self.last_time(self.ALL, date="12/01")
+        n, = self.lay_out_again()["batches"]
+        self.assertEqual(self.cells(n), {"C2": self.day.replace("-", "/")[5:]})
+
+    def test_a_date_that_is_not_the_day_of_last_time_is_kept(self):
+        """測試時間不是上次那一天，是測試人員寫的：不改，只提醒。"""
+        self.last_time(self.ALL, date="11/20")
+        out = self.fill("layout", "--again", self.old)
+        self.assertEqual((out["steps"], out["batches"]), ([], []))
+        self.assertRegex(out["notes"][0], "C2 的測試時間是「11/20」")
+
+    def test_what_somebody_changed_since_is_kept(self):
+        """上次寫未通過，測試人員自己改成通過：是他的，這次的結果不同也不蓋掉。"""
+        self.last_time(self.ALL)
+        self.lay_out_again()
+        self.book.set("電子", C9="通過")
+        self.have({**self.ALL, "廠商名稱#1": "fail"})
+        about, _ = self.results()
+        self.assertEqual((self.labels(about, "conflicts"), self.out["batches"]), (["廠商名稱"], []))
+
+    def test_what_has_no_result_this_time_is_not_cleared(self):
+        self.last_time(self.ALL)
+        self.lay_out_again()
+        self.have({"廠商入口圖#1": "pass"})
+        about, _ = self.results()
+        self.assertEqual((about["filled"], about["to_write"], self.out["batches"]), (1, 0, []))
+        kept = next(each for each in about["no_result"] if each["id"].endswith("廠商名稱#1"))
+        self.assertIn("留著上次的「未通過」", kept["why"])
+
+    def test_what_this_run_wrote_itself_is_cleared_as_before(self):
+        self.last_time(self.ALL)
+        self.lay_out_again()
+        self.have({**self.ALL, "廠商名稱#1": "pass"})
+        self.results()
+        self.paste(self.out["batches"][0])
+        self.have({"廠商入口圖#1": "pass"})
+        self.results()
+        self.assertEqual(self.cells(self.out["batches"][0]), {"C9": ""})
+
+    def test_the_rows_of_the_bets_are_replaced_by_their_key(self):
+        self.last_time(self.ALL)
+        self.s, new = self.old, self.s
+        self.again("投注紀錄")
+        self.paste(self.fill("records", "--file", rows_file(self, record("G1"), record("G2")))["batches"][0])
+        self.s = new
+        self.look()
+        self.lay_out_again()
+        self.again("投注紀錄")
+        out = self.fill("records", "--file", rows_file(self, record("G1", 總投注額="50", 離開時資產="965"), record("G3")))
+        self.assertEqual((out["to_write"], out["conflicts"]), (2, []))
+        self.assertEqual({k: v for k, v in self.cells(out["batches"][0]).items() if k[1:] == "2"}, {"E2": "50", "H2": "965"})
+        self.assertEqual(self.cells(out["batches"][0])["D4"], "G3")
+        self.paste(out["batches"][0])
+        self.book.set("投注紀錄", E3="999")  # 測試人員改過上次的 G2：這次沒有寫它，不算這次的列
+        self.again("投注紀錄")
+        found = self.fill("status")["records"]
+        self.assertEqual((found["filled"], found["conflicts"]), (2, []))
+
+    def test_only_a_folder_of_the_same_site_and_form(self):
+        self.last_time(self.ALL)
+        self.stopped("就是這一次的資料夾", "layout", "--again", self.s)
+        rewrite(self.old, lambda info: info["book"].update(id="BOOKOTHER001"), "session.json")
+        self.stopped("不是同一本表單", "layout", "--again", self.old)
+        rewrite(self.old, lambda info: info["book"].update(id=FORM), "session.json")
+        with mock.patch("fill.runs.site_of", lambda session: mock.Mock(label="丙站" if session == self.old else "示範站", session=session)):
+            self.stopped("不是同一站", "layout", "--again", self.old)
+        self.stopped("讀不到|找不到|沒有", "layout", "--again", self.old + "-no")
+
+
 class Records(Case):
     """投注紀錄。每一列是 AI 寫的（record()），程式只找位置、做成批次。"""
 
