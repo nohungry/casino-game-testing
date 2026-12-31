@@ -1,12 +1,13 @@
-// browser_kit.js — 一次做完用的瀏覽器程式：這款遊戲要下的投注額，一次下完。
+// browser_kit.js — 一次做完用的瀏覽器程式：這款遊戲要下的投注額一次下完，後台的報表一次看完。
 //
-// 怎麼用寫在 .claude/skills/test-checklist/bet.md「一次下完全部投注額」。每個瀏覽器載入一次：
+// 怎麼用寫在 .claude/skills/test-checklist/ 的 bet.md「一次下完全部投注額」與 backoffice.md「報表一次看完」。每個瀏覽器載入一次：
 // browser_run_code_unsafe 的 filename 填這個檔案的絕對路徑。之後在 code 裡用 page.context().kit 的：
 //   scan(page, 網址的字, 要找的字)   列出遊戲畫面上的字與按鈕，和它們在頁面的位置
 //   check(page, GAME, 資料夾)        讀一次投注額與餘額，並在要按的地方畫圈、拍一張 look.jpg
 //   stakes(page)                     把可選的投注額一格一格走一遍，拼成一張圖
 //   bets(page, { first, stakes })    一注一注下完：每一注先核對、只按一次、看到結算才換下一注；有不對就停
 //   set(page, 投注額)                把投注額換回某一種
+//   pages(page, { site, dir, pages })  後台一頁一頁打開、填條件、按查詢、等結果回來、把數字讀出來
 //   more(page)                       上一件事還沒做完時，接著等、接著拿
 //
 // 它只操作、記下看到的。不判斷通不通過，不算金額：那是 AI 看畫面做的。
@@ -400,6 +401,190 @@ async (page) => {
       await page.waitForTimeout(2000);
       const end = (await read(page)).balance;
       if (balance !== null && end !== balance) throw new Error(`上一注結算以後，餘額又變了：${balance} 變成 ${end}`);
+    });
+  };
+
+  // ---- 後台的報表 ----
+
+  const CHANGES = /儲存|保存|存檔|送出|提交|確定|確認|刪|移除|恢復|還原|新增|創建|建立|修改|編輯|更新|啟用|停用|開啟|關閉|匯出|導出|下載|匯入|踢|鎖|結算|計算|派發|發放|審核|移至|存入|提取|轉入|轉出|轉回|登出|抽獎|領取|全數/;
+  const QUERY = /^(查詢|搜尋|搜索|search|query)$/i, NOISE = /metric|telemetry|analytics|beacon|heartbeat/i;
+
+  // 在後台的頁面裡執行。給 want 就找那一格或那個按鈕：找到剛好一個，回傳它；不是的話，回傳原因。沒給就把看得到的讀出來
+  const inOffice = ({ want, only, most }) => {
+    const all = [...document.querySelectorAll("*")].filter((e) => e.getClientRects().length && getComputedStyle(e).visibility !== "hidden");
+    const tidy = (text) => (text || "").replace(/\s+/g, " ").trim();
+    const up = (e, ...tags) => { while (e && !tags.includes(e.tagName)) e = e.parentElement; return e; };
+    // 內容在哪裡：不含選單。有的頁面分成好幾塊，取包住每一塊的那一個
+    const within = (e, box) => { while (e && e !== box) e = e.parentElement; return Boolean(e); };
+    const blocks = all.filter((e) => /(^| )container-view( |$)/.test(e.className));
+    let area = blocks[0] || all.find((e) => e.tagName === "MAIN") || document.body;
+    while (!blocks.every((e) => within(e, area))) area = area.parentElement;
+
+    // 條件的名稱：寫在 label 裡、寫在格子裡，或寫在旁邊
+    const plain = (e) => [...e.childNodes].map((one) => (one.nodeType === 3 ? one.data : one.tagName && one.tagName !== "SELECT" && one.childNodes ? plain(one) : "")).join(" ");
+    const called = (e) => {
+      const from = up(e, "LABEL");
+      return tidy(tidy(from && plain(from)) || e.placeholder || tidy(plain(e.parentElement)) || (e.options && e.options[0] && e.options[0].text)).replace(/^[*＊]\s*/, "").slice(0, 30);
+    };
+    const TYPED = ["text", "search", "number", "tel", "date", "datetime-local", "time"];
+    const fields = all.filter((e) => (e.tagName === "SELECT" || (e.tagName === "INPUT" && TYPED.includes(e.type))) && !up(e, "TABLE"));
+
+    if (want) {
+      const name = want.fill || want.choose || want.press;
+      let found, others;
+      if (want.press) {
+        const says = all.filter((e) => e.textContent.length < name.length + 200).map((e) => [e, tidy(e.innerText)]);
+        const same = says.filter(([e, text]) => text === name && !says.some(([child, words]) => words === name && child.parentElement === e));
+        const found_ = [...new Set(same.map(([e]) => up(e, "BUTTON", "A") || e))];
+        found = found_.filter((e) => (want.row ? up(e, "TR") && tidy(up(e, "TR").innerText).includes(want.row) : !up(e, "TABLE")));
+        if (!found.length && found_.length) return want.row ? `「${want.row}」那一列沒有「${name}」` : `「${name}」在表格裡，要加 row 寫是哪一列`;
+        if (found.some((e) => e.tagName === "BUTTON")) found = found.filter((e) => e.tagName === "BUTTON");
+        others = says.filter(([e, text]) => e.tagName === "BUTTON" && text && !up(e, "TABLE")).map(([, text]) => text);
+      } else {
+        const kind = fields.filter((e) => (e.tagName === "SELECT") === Boolean(want.choose));
+        found = kind.filter((e) => called(e) === name);
+        if (!found.length) found = kind.filter((e) => called(e).startsWith(name));
+        others = kind.map(called);
+      }
+      if (!found.length) return `畫面上找不到「${name}」。看得到的有：${[...new Set(others)].slice(0, 30).join("、") || "沒有"}`;
+      if (found.length > 1 && want.nth === undefined) return `有 ${found.length} 個「${name}」（${found.map((e) => e.getBoundingClientRect()).map((box) => `${Math.round(box.left)}, ${Math.round(box.top)}`).join("；")}），要加 nth`;
+      return found.at(want.nth || 0) || `沒有第 ${want.nth} 個「${name}」`;
+    }
+
+    const tables = all.filter((e) => e.tagName === "TABLE" && within(e, area) && !up(e.parentElement, "TABLE"));
+    let text = area.innerText;
+    for (const e of [...tables, ...all.filter((one) => one.tagName === "SELECT")]) if (e.innerText) text = text.replace(e.innerText, " ");
+    const TOTAL = /小計|總計|合計|總和/, count = [...new Set(area.innerText.match(/總?共\s*[\d,]+\s*[筆條]/g) || [])].map(tidy);
+    const cut = (words, long) => (words.length > long ? `${words.slice(0, long)}……（後面還有 ${words.length - long} 個字）` : words);
+    let listed = 0;
+    const read = {
+      hash: location.hash,
+      fields: Object.fromEntries(fields.filter((e) => within(e, area)).map((e) => [called(e), e.options ? tidy((e.options[e.selectedIndex] || {}).text) : e.value])),
+      tables: tables.map((table) => {
+        const rows = [...table.rows].filter((row) => all.includes(row)).map((row) => [row, [...row.cells].map((cell) => tidy(cell.innerText)).join(" | ")]);
+        const head = rows.filter(([row]) => up(row, "THEAD")).map(([, words]) => words), lines = rows.filter(([row]) => !up(row, "THEAD")).map(([, words]) => words);
+        const kept = lines.filter((words) => !only || only.some((one) => words.includes(one)) || TOTAL.test(words));
+        listed = Math.max(listed, lines.filter((words) => !TOTAL.test(words)).length);
+        return { head, rows: kept.slice(0, most), n: lines.length, ...(kept.length > most && { cut: kept.length - most }) };
+      }),
+      text: cut(tidy(text), 1500), count,
+    };
+    const box = all.find((e) => /(^| )(dialog-block|el-dialog|modal-content)( |$)/.test(e.className));
+    if (box) read.dialog = cut(tidy(box.innerText), 1500);
+    if (tables.length && count.some((one) => Number(one.replace(/[^\d]/g, "")) > listed)) read.note = `寫著 ${count.join("、")}，這一頁只有 ${listed} 列，沒有全部讀到`;
+    return read;
+  };
+
+  // 只看畫面的字，用來知道有沒有還在變
+  const glance = () => {
+    const blocks = [...document.querySelectorAll(".container-view")].filter((e) => e.getClientRects().length);
+    return { hash: location.hash, words: (blocks.length ? blocks : [document.body]).map((e) => e.innerText).join(" ").trim() };
+  };
+
+  // 等這一步做完：要求都回來了，畫面的字也停住了。換頁的時候，還要等到畫面跟原本的（old）不一樣
+  const settle = async (tab, net, { must, old } = {}) => {
+    const LONGEST = 20000, from = Date.now();
+    let last = null, since = from;
+    while (Date.now() - from < LONGEST) {
+      await tab.waitForTimeout(150);
+      const { words, hash } = await tab.evaluate(glance);
+      if (/login/i.test(hash)) throw Object.assign(new Error("變成登入頁了：登入失效，請測試人員重新登入"), { stop: true });
+      if (words === old && !net.open.size && Date.now() - from > 5000) throw new Error(`換了網址，畫面沒有跟著換，現在是 ${hash}`);
+      if (net.open.size || !words || words === old || words !== last) { last = words; since = Date.now(); continue; }
+      if (must && !net.asked && Date.now() - from < 2000) continue;
+      if (Date.now() - since >= 400) return { words, hash };
+    }
+    throw new Error(`${LONGEST / 1000} 秒還沒有載入完`);
+  };
+
+  // 一步：自己寫的函式，或填一格、選一格、按一下
+  const act = async (tab, net, step) => {
+    if (typeof step === "function") return step(tab);
+    const found = await tab.evaluateHandle(inOffice, { want: step }), one = found.asElement(), must = QUERY.test(step.press || "");
+    if (!one) throw new Error(await found.jsonValue());
+    net.asked = 0;
+    if (step.fill) await one.fill(step.with, { timeout: 5000 });
+    else if (step.choose) await one.selectOption({ label: step.with }, { timeout: 5000 });
+    else await one.click({ timeout: 5000 });
+    await settle(tab, net, { must });
+    if (must && !net.asked) throw new Error(`按了「${step.press}」，沒有送出查詢`);
+  };
+
+  // 每一頁都重新載入：頁籤不會越開越多，上一次查的條件與數字也不會留著。有的站載入以後會回首頁，再換過去
+  const open = async (tab, net, to) => {
+    const go = (hash) => { location.hash = hash; };
+    net.open.clear();
+    await tab.evaluate(go, to);
+    await tab.reload();
+    const { hash, words } = await settle(tab, net);
+    if (hash === to) return;
+    await tab.evaluate(go, to);
+    await settle(tab, net, { old: words });
+  };
+
+  const wrongStep = (step) => {
+    if (typeof step === "function") return "";
+    const { fill, choose, press } = step || {};
+    if ([fill, choose, press].filter((name) => typeof name === "string" && name).length !== 1) return "一步只寫一件事：fill、choose、press 其中一個，或自己寫的函式";
+    if (press) return CHANGES.test(press) ? `「${press}」可能會改到資料，這裡不按` : "";
+    return typeof step.with === "string" ? "" : `「${fill || choose}」沒有寫 with`;
+  };
+
+  kit.pages = async (page, { site, dir, pages: list = [], wait } = {}) => {
+    free();
+    const wrong = list.flatMap((item, n) => [...(item.name ? [] : [`第 ${n + 1} 頁沒有寫 name`]), ...(item.do || []).map(wrongStep).filter(Boolean).map((why) => `${item.name}：${why}`)]);
+    if (!list.length) wrong.push("pages 沒有寫要看哪幾頁");
+    if (!dir) wrong.push("dir 沒有寫這次的 evidence 資料夾");
+    const tab = context.pages().find((one) => new URL(one.url()).host === site);
+    if (!tab) wrong.push(`沒有開著 ${site} 的分頁`);
+    if (wrong.length) throw new Error(wrong.join("；") + "。什麼都沒有做");
+    kit.dir = dir;
+    return start(page, "pages", wait, async (job) => {
+      const net = { open: new Set(), asked: 0, failed: [] };
+      const counts = (request) => !NOISE.test(request.url()) && !["image", "font", "media", "websocket", "eventsource", "ping"].includes(request.resourceType());
+      const heard = {
+        request: (request) => { if (counts(request)) { net.open.add(request); if (["xhr", "fetch"].includes(request.resourceType())) net.asked += 1; } },
+        response: (answer) => {
+          if (/event-stream/.test(answer.headers()["content-type"])) net.open.delete(answer.request());  // 即時資料會一直開著，不用等
+          if (answer.status() >= 400 && counts(answer.request())) net.failed.push(`${new URL(answer.url()).pathname} ${answer.status()}`);
+        },
+        requestfinished: (request) => net.open.delete(request),
+        requestfailed: (request) => net.open.delete(request),
+      };
+      for (const [what, tell] of Object.entries(heard)) tab.on(what, tell);
+      job.left = list.map((item) => item.name);
+      try {
+        await tab.bringToFront();
+        for (const [n, item] of list.entries()) {
+          const seen = { name: item.name, at: "", problem: null }, got = [];
+          net.failed = [];
+          try {
+            if (item.open) await open(tab, net, item.open);
+            for (const step of item.do || []) got.push(await act(tab, net, step));
+            await settle(tab, net);
+          } catch (error) {
+            if (error.stop) throw error;
+            seen.problem = error.message;
+          }
+          seen.at = new Date().toLocaleString("sv-SE");
+          const { hash, ...read } = await tab.evaluate(inOffice, { only: item.only, most: item.rows || 60 });
+          if (item.open && hash !== item.open && !seen.problem) seen.problem = `打開的不是這一頁，變成 ${hash}`;
+          if (net.failed.length) seen.problem = [seen.problem, `後台回報錯誤：${[...new Set(net.failed)].join("、")}`].filter(Boolean).join("；");
+          Object.assign(seen, read);
+          if (got.some((one) => one !== undefined)) seen.got = got.filter((one) => one !== undefined);
+          if (item.look || seen.problem) {
+            await picture(tab, `look-${n + 1}`);
+            seen.look = `evidence/look-${n + 1}.jpg`;
+          }
+          job.done.push(seen);
+          job.left.shift();
+        }
+      } finally {
+        for (const [what, tell] of Object.entries(heard)) tab.off(what, tell);
+        await page.bringToFront();
+      }
+      const bad = job.done.filter((seen) => seen.problem).map((seen) => seen.name);
+      if (bad.length) throw new Error(`這幾頁有問題，原因在各頁的 problem：${bad.join("、")}`);
     });
   };
 

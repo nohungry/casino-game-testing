@@ -361,8 +361,25 @@ class Bets(KitCase):
     def test_a_stake_the_screen_does_not_show_is_not_placed(self):
         got = self.run_all("world.jumpy = 1;")
         self.assertEqual(got["spins"], ["0.20", "0.40"])
-        self.assertIn("0.60", got["r"]["problem"])
+        self.assertIn("沒有照順序換：應該換到 0.60", got["r"]["problem"])
         self.assertEqual(got["r"]["left"], ["0.60", "1.00", "2.00"])
+
+    # 拍某一張圖的時候，畫面剛好變了
+    WHILE = 'const shoot = page.screenshot; let once = false; page.screenshot = async (a) => { const got = await shoot(a); if (!once && a.path && a.path.includes("%s")) { once = true; %s } return got; };'
+
+    def test_what_changes_just_before_the_press_stops_it(self):
+        for change, why in (('stake.label.string = "2.00";', "投注額應該是 0.40，畫面是 2.00"), ("spin.key.interactable = false;", "下注鍵現在不能按")):
+            with self.subTest(why):
+                got = self.run_all(self.WHILE % ("g1-b2-0", change))
+                self.assertEqual([got["spins"], self.pressed(got)], [["0.20"], 1])
+                self.assertIn(why, got["r"]["problem"])
+                self.assertEqual(got["r"]["left"], ["0.40", "0.60", "1.00", "2.00"])
+
+    def test_money_that_comes_while_the_picture_is_taken_is_read_again(self):
+        got = self.run_all(self.WHILE % ("g1-b1-1", "world.balance += 5; balance.label.string = money(world.balance);"))
+        self.assertIsNone(got["r"]["problem"])
+        self.assertEqual([row[1] for row in got["r"]["done"][0]["after"]], ["1,004.80", "1,004.80"])
+        self.assertEqual(got["drawn"][0][2], "0.20|1,004.80")  # 留下的是後來那一張
 
     def test_a_stake_not_below_the_balance_is_left_out_and_listed(self):
         got = self.run_all(balance=1)
@@ -478,6 +495,250 @@ class Bets(KitCase):
     def test_the_stake_can_be_put_back(self):
         got = self.run_js('const kit = await ready(); await kit.bets(page, { first: "g1-b1", stakes: ["2.00"] }); const r = await kit.set(page, "0.20"); show({ r, spins, at: stake.label.string });')
         self.assertEqual([got["r"]["stake"], got["at"], got["spins"]], ["0.20", "0.20", ["2.00"]])
+
+
+
+OFFICE = r"""
+// 假的後台：一個網址一頁，按查詢才有資料。只做程式用得到的那幾樣
+const site = { bets: 3, ...globalThis.SET };
+const did = [], watchers = {};
+const emit = (what, thing) => [...(watchers[what] || [])].forEach((tell) => tell(thing));
+const el = (tag, more = {}, ...inside) => {
+  const one = { tagName: tag.toUpperCase(), className: "", hidden: false, parentElement: null, options: undefined, placeholder: "", ...more };
+  one.childNodes = inside.map((child) => (typeof child === "string" ? { nodeType: 3, data: child } : Object.assign(child, { parentElement: one })));
+  Object.defineProperties(one, {
+    children: { get: () => one.childNodes.filter((child) => child.tagName) },
+    textContent: { get: () => one.childNodes.map((child) => child.data || child.textContent || "").join("") },
+    innerText: { get: () => (one.hidden ? "" : one.options ? one.options.map((o) => o.text).join("\n") : one.childNodes.map((child) => (child.tagName ? (["SPAN", "A"].includes(child.tagName) ? "" : "\n") + child.innerText : child.data)).join("").trim()) },
+    rows: { get: () => every(one).filter((child) => child.tagName === "TR") }, cells: { get: () => one.children },
+  });
+  one.getClientRects = () => { for (let up = one; up; up = up.parentElement) if (up.hidden) return []; return [1]; };
+  one.getBoundingClientRect = () => ({ left: 10, top: 20, width: 40, height: 20 });
+  return one;
+};
+const every = (one) => one.children.flatMap((child) => [child, ...every(child)]);
+const input = (name, more = {}, ...extra) => el("label", {}, name, el("input", { type: "text", value: "", ...more }), ...extra);
+const select = (name, ...texts) => el("label", {}, name, el("select", { options: texts.map((text) => ({ text })), selectedIndex: 0 }));
+const button = (text, act = () => {}, more = {}) => el("button", { act, ...more }, el("span", {}, text));
+const row = (...cells) => el("tr", {}, ...cells.map((cell) => (typeof cell === "string" ? el("td", {}, ...cell.split("~").map((part, n) => (n ? el("span", {}, part) : part))) : el("td", {}, cell))));
+const request = (path, ms, status = 200, then = () => {}, type = "application/json") => {
+  const one = { url: () => "https://admin.example.com" + path + "?key=ONLYINURL", resourceType: () => "xhr", method: () => "POST" };
+  const answer = { status: () => status, request: () => one, url: one.url, headers: () => ({ "content-type": type }) };
+  emit("request", one);
+  if (type === "text/event-stream") later(100, () => emit("response", answer));
+  if (ms === Infinity) return;
+  later(ms, () => { emit("response", answer); then(); emit("requestfinished", one); });
+};
+const body = el("body");
+const put = (...inside) => { body.childNodes = inside.map((child) => Object.assign(child, { parentElement: body })); };
+const place = { hash: "#/dashboard" };
+const menu = () => el("div", { className: "side-menu" }, el("div", {}, "報表"), el("div", {}, "今日"));
+const PAGES = {
+  "#/report/bets": () => {
+    const member = input("會員", {}, el("label", {}, "模糊搜尋", el("input", { type: "checkbox", value: "on" })));
+    const time = select("*搜尋時間", "結算時間", "投注時間"), day = el("p", {}, "本月");
+    const lines = el("tbody", {}, row("無資料")), count = el("div", {}, "共 0 筆");
+    const ask = () => {
+      did.push("查詢");
+      if (site.silent) { later(1200, () => request("/api/client/metrics", 50)); return; }
+      request("/api/bets", site.slow || 400, site.status || 200, () => {
+        const who = member.children[0].value, rows = Array.from({ length: site.bets }, (_, n) => row(`bill-${n + 1}`, who, n % 2 ? "乙電子" : "甲電子", `1,00${n}~.5`, button("詳情", () => { did.push(`詳情 ${n + 1}`); box.hidden = false; })));
+        lines.childNodes = [...rows, row("小計", `${site.bets} 筆`), row("總計", "9,999.5")].map((child) => Object.assign(child, { parentElement: lines }));
+        count.childNodes = [{ nodeType: 3, data: `共 ${site.total || site.bets} 筆` }];
+      });
+    };
+    const box = el("div", { className: "dialog-block", hidden: true }, "注單內容 遊戲一");
+    return [member, input("注單號"), time, input("密碼", { type: "password" }), button("今日", () => { did.push("今日"); day.childNodes[0].data = "2026-01-01"; }), day, button("查詢", ask), ...(site.twice ? [button("查詢", ask)] : []), button("導出報表"),
+      button("看不見的", () => {}, { hidden: true }), el("table", {}, el("thead", {}, row("注單", "會員", "遊戲平台", "投注額", "")), lines), count, box];
+  },
+  "#/report/split": () => { const card = el("div", {}, "載入中"); request("/api/split", 700, 200, () => { card.childNodes[0].data = "投注金額 27,146.1"; }); return [card, el("table", {}, el("tr", {}, el("td", {}, input("排序")), el("td", {}, "member01")))]; },
+  "#/login": () => [input("帳號"), button("登入")],
+  "#/dashboard": () => ["儀表板"],
+  "#/list": () => [el("div", {}, "甲代理"), el("div", {}, "總共 8 條")],
+};
+const render = () => {
+  if (site.login) place.hash = "#/login";
+  if (site.moved && place.hash === "#/report/split") place.hash = "#/dashboard";
+  if (site.stuck && place.hash === "#/report/bets") request("/api/forever", Infinity);
+  if (site.live) request("/api/live", Infinity, 200, undefined, "text/event-stream");
+  const inside = (PAGES[place.hash] || (() => ["首頁"]))(), half = site.halves ? inside.findIndex((one) => one.tagName === "TABLE") : inside.length;
+  put(menu(), el("div", {}, ...[inside.slice(0, half), inside.slice(half)].filter((part) => part.length).map((part) => el("div", { className: "container-view open" }, ...part))));
+};
+render();
+let turn = 0;
+const draw = (ms) => { const mine = ++turn; later(ms, () => { if (mine === turn) render(); }); };  // 換網址或重新載入以後，過一會才畫出來
+const address = { get hash() { return place.hash; }, set hash(to) { if (to !== place.hash) { place.hash = to; draw(300); } } };
+const there = { document: { querySelectorAll: (what) => every(body).filter((one) => what === "*" || one.className.split(" ").includes(what.slice(1))), body }, location: address, getComputedStyle: () => ({ visibility: "visible" }), get window() { return this; } };
+const inOffice = side(there);
+const handle = (one) => ({
+  click: async () => { await sleep(30); did.push("按 " + one.innerText); if (one.act) one.act(); },
+  fill: async (text) => { await sleep(10); did.push(`填 ${text}`); one.value = text; },
+  selectOption: async ({ label }) => { await sleep(10); did.push(`選 ${label}`); const n = one.options.findIndex((o) => o.text === label); if (n < 0) throw new Error("沒有這個選項"); one.selectedIndex = n; },
+});
+const office = { context: () => context, url: () => "https://admin.example.com/" + place.hash, evaluate: inOffice,
+  evaluateHandle: async (fn, arg) => { const got = vm.runInContext("(" + fn + ")", vm.isContext(there) ? there : vm.createContext(there))(copy(arg)); return { asElement: () => (got && got.tagName ? handle(got) : null), jsonValue: async () => copy(got) }; },
+  reload: async () => { did.push("開 " + place.hash); body.childNodes = []; if (site.home) place.hash = "#/home"; turn += 1; await sleep(200); draw(150); }, waitForTimeout: sleep, bringToFront: async () => { did.push("後台在前"); },
+  on: (what, tell) => { (watchers[what] = watchers[what] || []).push(tell); }, off: (what, tell) => { watchers[what] = watchers[what].filter((one) => one !== tell); },
+  screenshot: async ({ path }) => { shots.push(path); return Buffer.from(""); } };
+const front = { ...office, url: () => "https://game-a.example.com/slot", bringToFront: async () => { did.push("遊戲在前"); }, evaluate: async () => { throw new Error("不該碰遊戲分頁"); } };
+context.pages = () => [front, office];
+const BETS = { name: "投注報表", open: "#/report/bets", do: [{ fill: "會員", with: "member01" }, { choose: "搜尋時間", with: "投注時間" }, { press: "今日" }, { press: "查詢" }] };
+const SPLIT = { name: "拆帳報表", open: "#/report/split" };
+const look = async (pages, more = {}) => { await load(front); return context.kit.pages(front, { site: "admin.example.com", dir: "C:/run/evidence", pages, ...more }); };
+"""
+
+
+class Pages(KitCase):
+    PAGE = OFFICE
+
+    def look(self, pages="[BETS]", more="{}", **settings):
+        return self.run_js(f'const got = await look({pages}, {more}); show({{ ...got, did, shots, watching: Object.values(watchers).flat().length }});', **settings)
+
+    def test_fills_the_conditions_asks_and_reads_the_answer(self):
+        got = self.look()
+        self.assertEqual(got["did"], ["後台在前", "開 #/report/bets", "填 member01", "選 投注時間", "按 今日", "今日", "按 查詢", "查詢", "遊戲在前"])
+        page = got["done"][0]
+        self.assertEqual((page["name"], page["problem"]), ("投注報表", None))
+        self.assertEqual(page["fields"], {"會員 模糊搜尋": "member01", "注單號": "", "搜尋時間": "投注時間"})
+        self.assertEqual(page["tables"][0]["head"], ["注單 | 會員 | 遊戲平台 | 投注額 | "])
+        self.assertEqual(page["tables"][0]["rows"][0], "bill-1 | member01 | 甲電子 | 1,000.5 | 詳情")  # 整數與小數分成兩段的，接起來讀
+        self.assertEqual(page["tables"][0]["rows"][-1], "總計 | 9,999.5")
+        self.assertEqual(page["count"], ["共 3 筆"])
+        self.assertEqual((got["finished"], got["problem"], got["left"], got["watching"]), (True, None, [], 0))
+
+    def test_reads_what_the_page_says_outside_the_table(self):
+        page = self.look("[SPLIT]")["done"][0]
+        self.assertIn("投注金額 27,146.1", page["text"])  # 等資料回來才讀
+        self.assertNotIn("member01", page["text"])
+        self.assertEqual(page["tables"][0]["rows"], ["排序 | member01"])
+
+    def test_a_slow_answer_is_waited_for(self):
+        self.assertEqual(self.look(slow=6000)["done"][0]["count"], ["共 3 筆"])
+
+    def test_conditions_and_the_table_in_two_boxes(self):
+        page = self.look(halves=True)["done"][0]
+        self.assertEqual((page["fields"]["會員 模糊搜尋"], page["count"], page["tables"][0]["n"]), ("member01", ["共 3 筆"], 5))
+
+    def test_live_data_that_stays_open_is_not_waited_for(self):
+        got = self.look("[BETS, SPLIT]", live=True)
+        self.assertEqual([page["problem"] for page in got["done"]], [None, None])
+
+    def test_a_site_that_goes_back_to_its_first_page_when_loaded(self):
+        got = self.look("[BETS, SPLIT]", home=True)
+        self.assertEqual([page["problem"] for page in got["done"]], [None, None])
+        self.assertEqual(got["done"][0]["count"], ["共 3 筆"])
+        self.assertIn("27,146.1", got["done"][1]["text"])
+
+    def test_pages_are_read_one_after_another(self):
+        got = self.look("[BETS, SPLIT, BETS]")
+        self.assertEqual([page["name"] for page in got["done"]], ["投注報表", "拆帳報表", "投注報表"])
+        self.assertEqual([page["problem"] for page in got["done"]], [None] * 3)
+
+    def test_an_item_without_an_address_goes_on_with_the_same_page(self):
+        got = self.look('[BETS, { name: "再查一次", do: [{ fill: "會員", with: "member02" }, { press: "查詢" }] }]')
+        self.assertEqual(sum(one.startswith("開 ") for one in got["did"]), 1)
+        self.assertIn("member02", got["done"][1]["tables"][0]["rows"][0])
+
+    def test_a_query_that_was_not_sent_is_a_problem(self):
+        got = self.look("[BETS, SPLIT]", silent=True)  # 只有統計用的要求，不算查詢
+        self.assertIn("沒有送出查詢", got["done"][0]["problem"])
+        self.assertIsNone(got["done"][1]["problem"])
+        self.assertIn("投注報表", got["problem"])
+
+    def test_a_failed_answer_is_a_problem(self):
+        page = self.look(status=500)["done"][0]
+        self.assertIn("/api/bets 500", page["problem"])
+        self.assertNotIn("ONLYINURL", json.dumps(page))
+
+    def test_a_page_that_never_finishes_is_said_and_the_next_one_still_read(self):
+        got = self.look("[BETS, SPLIT]", stuck=True)
+        self.assertIn("20 秒", got["done"][0]["problem"])
+        self.assertEqual(got["shots"], ["C:/run/evidence/look-1.jpg"])  # 有問題的留一張畫面
+        self.assertEqual(got["done"][0]["look"], "evidence/look-1.jpg")
+
+    def test_the_login_page_stops_everything(self):
+        got = self.look("[BETS, SPLIT]", login=True)
+        self.assertIn("登入", got["problem"])
+        self.assertEqual(got["left"], ["投注報表", "拆帳報表"])
+        self.assertEqual([one for one in got["did"] if one.startswith(("填", "按"))], [])
+
+    def test_another_address_is_a_problem(self):
+        for settings in ({"moved": True}, {"moved": True, "home": True}):
+            with self.subTest(settings):
+                self.assertIn("#/dashboard", self.look("[SPLIT]", **settings)["done"][0]["problem"])
+
+    def test_words_that_change_things_are_refused_before_anything_is_done(self):
+        for word in ("刪除注單", "全數恢復", "儲存", "送出", "確定", "修改", "導出報表", "關閉", "存入", "踢出", "開始計算"):
+            with self.subTest(word):
+                got = self.run_js(f'const why = await refused(() => look([SPLIT, {{ name: "甲", do: [{{ press: "{word}" }}] }}])); show([why, did]);')
+                self.assertIn(word, got[0])
+                self.assertEqual(got[1], [])
+
+    def test_a_list_that_is_not_right_is_refused_before_anything_is_done(self):
+        for pages, why in (("[]", "沒有寫"), ("[{ open: '#/report/split' }]", "name"), ('[{ name: "甲", do: [{ fill: "會員" }] }]', "with"),
+                           ('[{ name: "甲", do: [{ click: "查詢" }] }]', "fill"), ('[{ name: "甲", do: [{ fill: "會員", with: "a", press: "查詢" }] }]', "一件事")):
+            with self.subTest(pages):
+                got = self.run_js(f"const why = await refused(() => look({pages})); show([why, did]);")
+                self.assertIn(why, got[0])
+                self.assertEqual(got[1], [])
+        self.assertIn("other.example.com", self.run_js('show(await refused(() => look([SPLIT], { site: "other.example.com" })));'))
+        self.assertIn("dir", self.run_js("show(await refused(() => look([SPLIT], { dir: undefined })));"))
+
+    def test_passwords_and_fields_in_a_table_are_not_filled(self):
+        for name, page in (("密碼", "BETS.open"), ("排序", "SPLIT.open"), ("沒有的", "BETS.open")):
+            with self.subTest(name):
+                got = self.look(f'[{{ name: "甲", open: {page}, do: [{{ fill: "{name}", with: "abc" }}] }}]')
+                self.assertIn("找不到「" + name, got["done"][0]["problem"])
+                self.assertEqual([one for one in got["did"] if one.startswith("填")], [])
+
+    def test_several_with_the_same_name_need_a_number(self):
+        got = self.look(twice=True)
+        self.assertIn("有 2 個「查詢」", got["done"][0]["problem"])
+        self.assertNotIn("查詢", got["did"])
+        got = self.look('[{ ...BETS, do: [{ press: "查詢", nth: -1 }] }]', twice=True)
+        self.assertIsNone(got["done"][0]["problem"])
+        self.assertEqual(got["did"].count("查詢"), 1)
+
+    def test_a_button_in_a_table_needs_the_row(self):
+        got = self.look('[BETS, { name: "詳情", do: [{ press: "詳情" }] }]')
+        self.assertIn("row", got["done"][1]["problem"])
+        got = self.look('[BETS, { name: "詳情", do: [{ press: "詳情", row: "bill-2" }] }]')
+        self.assertIn("詳情 2", got["did"])
+        self.assertEqual(got["done"][1]["dialog"], "注單內容 遊戲一")
+
+    def test_only_the_wanted_rows_and_the_totals(self):
+        table = self.look('[{ ...BETS, only: ["乙電子"] }]', bets=6)["done"][0]["tables"][0]
+        self.assertEqual([row.split(" | ")[0] for row in table["rows"]], ["bill-2", "bill-4", "bill-6", "小計", "總計"])
+        self.assertEqual(table["n"], 8)  # 原本有幾列
+
+    def test_what_was_left_out_is_said(self):
+        page = self.look("[{ ...BETS, rows: 4 }]", bets=30)["done"][0]
+        self.assertEqual((len(page["tables"][0]["rows"]), page["tables"][0]["n"], page["tables"][0]["cut"]), (4, 32, 28))
+        for bets, total in ((5, 298), (5, 6)):  # 小計與總計那兩列不算一筆
+            with self.subTest(total=total):
+                self.assertIn(f"共 {total} 筆", self.look(bets=bets, total=total)["done"][0]["note"])
+        self.assertNotIn("note", self.look()["done"][0])
+
+    def test_a_list_that_is_not_a_table_has_no_note(self):
+        self.assertNotIn("note", self.look('[{ ...SPLIT, open: "#/list" }]')["done"][0])
+
+    def test_own_steps_get_the_page_and_what_they_return_is_kept(self):
+        got = self.look('[{ ...SPLIT, do: [async (tab) => tab.url().split("/").pop()] }]')
+        self.assertEqual(got["done"][0]["got"], ["split"])
+        got = self.look('[{ ...SPLIT, do: [async () => { throw new Error("打不開選單"); }] }, BETS]')
+        self.assertIn("打不開選單", got["done"][0]["problem"])
+        self.assertIsNone(got["done"][1]["problem"])
+
+    def test_pictures_only_when_asked(self):
+        self.assertEqual(self.look()["shots"], [])
+        self.assertEqual(self.look("[SPLIT, { ...BETS, look: true }]")["shots"], ["C:/run/evidence/look-2.jpg"])
+
+    def test_the_rest_is_handed_over_later(self):
+        got = self.run_js("const a = await look([BETS, SPLIT], { wait: 1 }), b = await context.kit.more(front); show([a.finished, a.done.length, b.finished, b.done.map((page) => page.name)]);")
+        self.assertEqual(got, [False, 0, True, ["投注報表", "拆帳報表"]])
+
+    def test_nothing_else_starts_while_it_is_working(self):
+        self.assertIn("還沒做完", self.run_js("await look([BETS, SPLIT], { wait: 1 }); const why = await refused(() => look([SPLIT])); await context.kit.more(front); show(why);"))
 
 
 if __name__ == "__main__":
