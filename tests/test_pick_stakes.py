@@ -696,14 +696,20 @@ class Reports(unittest.TestCase):
         self.expect(run_, False, "可以選的有 4 種，下過 3 種", "餘額的變化對不上")
 
     def test_lowest_only_says_so(self):
-        self.expect(self.played("1", stake_mode="lowest"), True, "只下最低的投注額")
+        """固定下 1,000 也沒有資料能證明是不是最低注：不說只下了最低的，全綠照舊。"""
+        for stake in ("1", "1,000"):
+            with self.subTest(stake):
+                run_ = self.played(stake, stake_mode="lowest")
+                self.expect(run_, True, "看不出是不是最低注，請看調注截圖（1 款遊戲）", "較高的投注額沒有抽測")
+                self.assertNotIn("只下最低的投注額，", self.reports(run_)["summary"][1])
 
     def test_lowest_only_with_several_rounds_or_games(self):
         """同一種下好幾輪、每款遊戲最低的不同，都還是只下最低的。"""
         run_ = self.played("1", "1", stake_mode="lowest")
         run_.write("full-game-list.json", [{"idx": 1, "name": "遊戲1"}, {"idx": 2, "name": "遊戲2"}])
         run_.bet(2, "5")
-        self.expect(run_, True, "只下最低的投注額，較高的沒有測")
+        self.expect(run_, True, "看不出是不是最低注，請看調注截圖（2 款遊戲）")
+        self.assertEqual(len(vg.validate(run_.dir)["stakes"]["lines"]), 1)
 
     def test_lowest_only_but_more_was_bet(self):
         """只下最低的時候，同一款遊戲有兩種投注額、或標了不是最低的，不能說只下了最低的。"""
@@ -714,17 +720,24 @@ class Reports(unittest.TestCase):
                 for stake in stakes:
                     run_.bet(1, stake, status)
                 self.expect(run_, False, "應該只下最低的投注額", f"「遊戲1」 {amounts}")
-                self.assertNotIn("較高的沒有測", self.reports(run_)["summary"][1])
+                self.assertNotIn("看不出是不是最低注", self.reports(run_)["summary"][1])
 
     def test_lowest_only_leaves_out_what_is_not_one_stake(self):
         """捕魚一列是整場合計、其他型態每種玩法的最低注不同、沒有下成的：都不拿來比。"""
-        for name, meta, over in (("fishing", {"flow_kind": "fishing"}, {"round": None, "rounds": 1}), ("other", {"flow_kind": "other"}, {}),
-                                 ("several rounds in one row", {}, {"round": None, "rounds": 5}), ("not placed", {}, {"status": "BET_NOT_PLACED"})):
+        for name, meta, over, why in (("fishing", {"flow_kind": "fishing"}, {"round": None, "rounds": 1}, "捕魚一列是整場合計"),
+                                      ("other", {"flow_kind": "other"}, {}, "其他型態每種玩法的最低注不同"),
+                                      ("several rounds in one row", {}, {"round": None, "rounds": 5}, "一列合併多輪"),
+                                      ("not placed", {}, {"status": "BET_NOT_PLACED"}, "沒有下成")):
             with self.subTest(name):
                 run_ = Run(self, stake_mode="lowest", **meta)
                 run_.bet(1, "1", **{key: value for key, value in over.items() if key != "status"})
                 run_.bet(1, "5", **over)
-                self.assertTrue(vg.validate(run_.dir)["stakes"]["ok"])
+                found = vg.validate(run_.dir)["stakes"]
+                self.assertTrue(found["ok"])
+                placed = name == "not placed"      # 這一種只有第二列沒下成，第一列照樣可以比
+                self.assertIn("（1 款遊戲）" if placed else "沒有可以比投注額的列，看不出是不是最低注", found["lines"][0])
+                skipped = 1 if placed else 2
+                self.assertEqual(found["lines"][1], f"另有 {skipped} 列不比投注額：{why} {skipped} 列")
         run_ = Run(self, stake_mode="lowest", flow_kind="live")
         run_.bet(1, "1")
         run_.bet(1, "5")
@@ -779,7 +792,7 @@ class Reports(unittest.TestCase):
         command = shlex.split(line[line.index("python3 "):])
         done = subprocess.run([sys.executable, *command[1:]], capture_output=True, text=True, encoding="utf-8", cwd=ROOT)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.expect(run_, True, "只下最低的投注額")
+        self.expect(run_, True, "看不出是不是最低注")
 
     def test_a_wrong_value_is_not_sent_to_init(self):
         """寫錯的值 init 不會覆蓋，不能叫人跑 init。"""

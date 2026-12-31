@@ -684,17 +684,46 @@ def load_required_meta(report_dir):
     return meta, warns
 
 
-def not_only_lowest(rows, meta):
-    """只下最低的時候，下過不只一種投注額、或標了不是最低的遊戲，一款一句。
+def why_not_compared(g, meta):
+    """這一列的投注額不能拿來比的原因；可以比就是 None。
     捕魚一列是整場合計，其他型態（體育、彩票）每種玩法的最低注不同，都不比。"""
+    if not (_isnum(g.get("bet")) and g["bet"] > 0) or g.get("status") == "BET_NOT_PLACED":
+        return "沒有下成"
+    kind = g.get("flow_kind", meta.get("flow_kind"))
+    if kind == "fishing":
+        return "捕魚一列是整場合計"
+    if kind not in ("spin", "live"):
+        return "其他型態每種玩法的最低注不同"
+    rounds = g.get("rounds")
+    if is_int(g.get("round")) or rounds == 1:
+        return None
+    if isinstance(rounds, list) or (_isnum(rounds) and rounds > 1):
+        return "一列合併多輪"
+    return "沒有下成" if rounds == 0 else "沒有記是幾輪"
+
+
+def not_only_lowest(rows, meta):
+    """只下最低的時候，下過不只一種投注額、或標了不是最低的遊戲，一款一句。"""
     found = []
     for group in game_groups(rows):
-        bets = [g for g in (rows[p] for p in group) if g.get("flow_kind", meta.get("flow_kind")) in ("spin", "live")
-                and (is_int(g.get("round")) or g.get("rounds") == 1) and _isnum(g.get("bet")) and g["bet"] > 0 and g.get("status") != "BET_NOT_PLACED"]
+        bets = [g for g in (rows[p] for p in group) if why_not_compared(g, meta) is None]
         stakes = sorted({round(g["bet"], 4) for g in bets})
         if len(stakes) > 1 or any(g.get("status") == "PASS_BET_NOT_MINIMUM" for g in bets):
             found.append(f"清單第 {bets[0].get('list_idx')} 款遊戲「{bets[0].get('name')}」 {'、'.join(map(money, stakes))}")
     return found
+
+
+def lowest_lines(rows, meta):
+    """只下最低的、又沒看到下過較高的：紀錄裡沒有能證明那是最低注的資料，只說比得了幾款、幾列不比。"""
+    games = sum(any(why_not_compared(rows[p], meta) is None for p in group) for group in game_groups(rows))
+    first = (f"看不出是不是最低注，請看調注截圖（{games} 款遊戲）" if games
+             else "沒有可以比投注額的列，看不出是不是最低注，請看調注截圖")
+    skipped = {}
+    for g in rows:
+        if why := why_not_compared(g, meta):
+            skipped[why] = skipped.get(why, 0) + 1
+    left = [f"另有 {sum(skipped.values())} 列不比投注額：" + "、".join(f"{why} {n} 列" for why, n in skipped.items())] if skipped else []
+    return [first + "；這次用只下最低注模式，較高的投注額沒有抽測", *left]
 
 
 def _from_before_sampling(rows):
@@ -719,7 +748,7 @@ def stake_result(report_dir, meta, rows=()):
         if higher := not_only_lowest(rows, meta):
             return {"ok": False, "lines": ["應該只下最低的投注額，但有遊戲下過較高的",
                                            "下過的投注額（寫錯的，改正那一列的 bet 再重新產生報告）：" + "；".join(higher)]}
-        return {"ok": True, "lines": ["每款遊戲只下最低的投注額，較高的沒有測"]}
+        return {"ok": True, "lines": lowest_lines(rows, meta)}
     if mode is None and _from_before_sampling(rows):
         return None
     if "stake_mode" not in meta:      # 缺這個鍵 init 會補；鍵在但值不對的它不覆蓋，只能直接改檔
