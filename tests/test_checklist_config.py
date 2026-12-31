@@ -454,7 +454,7 @@ class Session(unittest.TestCase):
         return d
 
     def test_creates_folder_with_config_and_session(self):
-        s, home = mk_session(self)
+        s, home = mk_session(self, review=False)
         self.assertRegex(os.path.basename(s), r"^checklist-\d{8}-\d{4}-示範站$")
         sess = load(s, "session.json")
         self.assertEqual((sess["mode"], sess["book"], sess["images"]), ("regression", {"id": "BOOKPROV0001"}, None))
@@ -464,7 +464,7 @@ class Session(unittest.TestCase):
         self.assertEqual(load(s, "config.json")["site"]["label"], "示範站")
         for d in ("lists/raw", "evidence", "audit"):
             self.assertTrue(os.path.isdir(os.path.join(s, d)))
-        # 只有這幾樣：沒有 captures（擷取頁面內容的程式拿掉了，畫面由 AI 看）
+        # 只有這幾樣：沒有 captures（擷取頁面內容的程式拿掉了，畫面由 AI 看），也沒有 review.json（平常不複查）
         self.assertEqual((sorted(os.listdir(s)), os.listdir(os.path.join(s, "lists"))), (["audit", "config.json", "evidence", "lists", "session.json"], ["raw"]))
 
     def test_one_site_is_a_run_too(self):

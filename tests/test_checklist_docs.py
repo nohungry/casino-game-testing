@@ -307,6 +307,8 @@ class WholeSession:
         self.ok("settings.py", "close", "--session", self.first, "--id", opened["id"], "--shot", *self.shots(["evidence/s1-after.jpg"]))
 
     def review(self):
+        """測試人員說這次也要複查。"""
+        self.ok("audit.py", "on", "--session", self.first, stdin="這次也要複查")
         self.ok("checks_validate.py", "--session", self.first)
         review_all(self.tc, self.first)
 
@@ -378,7 +380,7 @@ class EveryField(unittest.TestCase):
         ".lock", "audit.jsonl", "audit/.key-1.json", "audit/package-1/package.json", "audit/package-1/readings.json", "bug.json", "bugs-甲.json", "bugs.jsonl",
         "checks-validated.json", "checks.jsonl", "config.json", "evidence/games-甲.json", "fill/batch-1.json", "fill/before-1.json",
         "fill/layout-before-checklist-電子.json", "fill/layout.json", "fill/log.jsonl", "finding.json", "findings.jsonl", *LISTS, "notes.md",
-        "plan-approval-history.jsonl", "plan-approval.json", "plan-approved.json", "plan-changes.jsonl", "plan-screen.json", "plan.json", "records.json", "review-off.json",
+        "plan-approval-history.jsonl", "plan-approval.json", "plan-approved.json", "plan-changes.jsonl", "plan-screen.json", "plan.json", "records.json", "review.json",
         "row.json", "session.json", "setting.json", "settings-journal.jsonl", "status.json", "summary-甲.md", "supplements.tsv"]
     OTHER_SITE = [".lock", "config.json", "evidence/games-甲.json", *LISTS, "part.json", "plan-approval.json", "plan-approved.json", "plan-screen.json", "plan.json",
                   "session.json", "supplements.tsv"]

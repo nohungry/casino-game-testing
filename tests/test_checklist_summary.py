@@ -64,7 +64,8 @@ class Summary(unittest.TestCase):
             fill_all(self, s)
         if extra:
             extra(s)
-        review_all(self, s, real=review)
+        if os.path.exists(os.path.join(s, "review.json")):  # 平常（session_kw 的 review 是 False）不複查
+            review_all(self, s, real=review)
         if after:
             after(s)
         r = summarise(s, home)
@@ -140,6 +141,24 @@ class Summary(unittest.TestCase):
             "複查只出現過同意",
             "沒有用第二個會員測\n",
         )
+
+    def test_how_much_was_reviewed_is_said(self):
+        """平常不複查，要說出來；測試人員中途說不用了，說複查過幾筆。"""
+        def left_out(**kw):
+            return self.part(self.make(fill=True, **kw)[1], "這次沒有涵蓋")
+
+        by_ai = "- 每一項通不通過與金額都由 AI 看畫面判定，程式沒有另外計算或比對；"
+        never = left_out(session_kw={**LOOK_ONLY, "review": False})
+        self.has(never, by_ai + "這次沒有另外複查\n")
+        self.assertNotIn("空白圖", never)
+        self.assertNotIn("複查只出現過", never)
+
+        def stop(s):
+            self.assertEqual(call("audit.py", "off", "--session", s, stdin="不用再複查了").returncode, 0)
+            add_row(self, s, "case/1")
+
+        stopped = left_out(session_kw=LOOK_ONLY, after=stop)
+        self.has(stopped, by_ai + "另外複查過 ", " 筆，其他的沒有複查\n", "複查的對照樣本是空白圖")
 
     def test_a_plan_for_a_few_items_says_what_it_left_out(self):
         """只測幾項的計畫全部測完也是完成；報告要寫明清單的其他項目不在這次範圍。"""

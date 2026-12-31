@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""audit.py — 複查：把截圖交給另一個代理重新判讀，再由程式比對兩邊。
+"""audit.py — 複查：把截圖交給另一個代理重新判讀，再由程式比對兩邊。平常不做，測試人員說這次也要複查才做。
 
 用法：
+  python3 scripts/checklist/audit.py on      --session <測試階段資料夾>   （原話由標準輸入送）
   python3 scripts/checklist/audit.py prepare --session <測試階段資料夾>
   python3 scripts/checklist/audit.py compare --session <測試階段資料夾> --package <編號>
   python3 scripts/checklist/audit.py off     --session <測試階段資料夾>   （原話由標準輸入送）
 
-prepare：把還沒複查的結果做成一包 audit/package-<編號>/。算數而且有附截圖的都要複查：下注的（金額只有複查會再算一次）與未通過的。
+on：測試人員說這次也要複查，記下他的原話（review.json）。之後算數而且有附截圖的結果都要複查過才算，還沒複查的列成待複查。
+off：他後來說不用了。還沒複查的照 AI 寫的算，不再列成待複查；已經複查過、看到的不同的照常要更正。
+  從來沒有 on 過的，本來就不複查，不用 off。報告會寫出這次複查了幾筆。
+
+prepare：把還沒複查的結果做成一包 audit/package-<編號>/。算數而且有附截圖的都要複查。沒有先 on 就擋下。
   沒有附截圖的不複查，複查看不到東西（checks_validate 的 needs_audit）。有附截圖而不用複查的只有一種：這一筆更正（corrects）的結果列複查不同意過，而且這一筆是那一次不同意記下以後才寫的；它就是 AI 重看截圖以後寫的。
   不同意記下以前就寫好的更正（例如這一包做好以後、比對以前寫的）照常要複查：AI 還沒看過複查的意見。判斷只有一份，在 states.review_of。
   - 包裡只有項目的文字、截圖的複本、每一張截圖是什麼（captions），與執行的代理從畫面抄下來的數字（numbers）：下注的明細 bets、其他的數字 values。
@@ -23,12 +28,9 @@ compare：讀複查代理寫的 readings.json，跟原本的結果比對，寫�
   - 不同意的只記錄，不改原本的結果；那個對象會變成沒測，由執行的代理重看截圖，用 corrects 再寫一筆。
     每一筆紀錄的 ts 是記下的時間：晚於它才寫的更正才當成複查過（同一秒的不算）。
 
-off：測試人員說這次不用再複查。還沒複查的照 AI 寫的算，不再列成待複查；已經複查過、看到的不同的照常要更正。
-  報告會寫出他的原話與沒有複查的有幾筆。
-
 最後一行輸出：prepare 是 {"ok", "package", "dir", "entries", "planted", "left"}；compare 是 {"ok", "agree", "disagree"}，
 或 {"ok": false, "problems": [代碼]}（代碼的意思見 LABELS）。
-退出碼：0 成功；1（compare）這包不算；2 檔案讀不到，或 readings.json 不是一筆一筆的判讀。
+退出碼：0 成功；1（compare）這包不算；2 這次沒有要複查（prepare）、檔案讀不到，或 readings.json 不是一筆一筆的判讀。
 """
 import os
 import struct
@@ -39,7 +41,7 @@ import build_snapshot
 import checks_validate
 import common
 import kinds
-from checks_validate import AUDITS, CHECKS, REVIEW_OFF
+from checks_validate import AUDITS, CHECKS, REVIEW
 from common import Refused
 from shapes import has_shape, is_list_of, is_text, is_texts
 from states import review_of
@@ -170,6 +172,8 @@ def to_review(session):
 
 
 def do_prepare(a):
+    if not checks_validate.is_reviewed(a.session):  # 不說的話，輸出跟「都複查完了」一樣
+        raise Refused("這次沒有要複查：有附截圖的結果也照 AI 寫的算。測試人員說要複查時，先用 audit.py on 記下他的原話")
     waiting = to_review(a.session)
     if not waiting:
         common.emit({"ok": True, "package": None})
@@ -254,9 +258,9 @@ def do_compare(a):
     return common.EXIT_OK
 
 
-def do_off(a):
+def do_switch(a):
     quote = common.read_words()
-    common.write_json_atomic(os.path.join(a.session, REVIEW_OFF), {"schema": 1, "quote": quote, "ts": common.now_ts()})
+    common.write_json_atomic(os.path.join(a.session, REVIEW), {"schema": 1, "on": a.action == "on", "quote": quote, "ts": common.now_ts()})
     common.emit({"ok": True})
     return common.EXIT_OK
 
@@ -265,6 +269,10 @@ def main(argv=None):
     common.setup_io()
     ap = common.ArgParser(description=__doc__.split("\n")[0])
     actions = ap.add_subparsers(dest="action", required=True)
+    for action, text in (("on", "測試人員說這次也要複查"), ("off", "測試人員說不用再複查")):
+        p = actions.add_parser(action, help=text)
+        p.add_argument("--session", required=True, help="session_init.py 建立的資料夾")
+        p.set_defaults(do=do_switch)
     p = actions.add_parser("prepare", help="把還沒複查的結果做成一包")
     p.add_argument("--session", required=True, help="session_init.py 建立的資料夾")
     p.set_defaults(do=do_prepare)
@@ -272,9 +280,6 @@ def main(argv=None):
     p.add_argument("--session", required=True, help="session_init.py 建立的資料夾")
     p.add_argument("--package", required=True, type=int, help="第幾包")
     p.set_defaults(do=do_compare)
-    p = actions.add_parser("off", help="測試人員說這次不用再複查")
-    p.add_argument("--session", required=True, help="session_init.py 建立的資料夾")
-    p.set_defaults(do=do_off)
     a = ap.parse_args(argv)
     try:
         with common.locked(a.session):

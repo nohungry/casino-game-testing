@@ -6,6 +6,8 @@
 //   check(page, GAME, 資料夾)        讀一次投注額與餘額，並在要按的地方畫圈、拍一張 look.jpg
 //   stakes(page)                     把可選的投注額一格一格走一遍，拼成一張圖
 //   bets(page, { first, stakes, film })  一注一注下完：每一注先核對、只按一次、看到結算才換下一注；有不對就停。film 是第一注連拍，看動畫用
+//   keep(page, ['g1-b2'])            這幾注有問題，才把按以前與結算後的畫面存成檔案
+//   mark(page, 檔名, [[左, 上, 寬, 高]], { from })  登記 Bug 用的圖：加好紅框、存成 png、把框拿掉。from 是已經拍好的圖
 //   set(page, 投注額)                把投注額換回某一種
 //   steps(page, [步驟……], { url, dir })  這款遊戲的其他步驟一次做完：載入時連拍、開始、選單、紀錄、購買免費遊戲
 //   pages(page, { site, dir, pages })  後台一頁一頁打開、填條件、按查詢、等結果回來、把數字讀出來
@@ -140,7 +142,24 @@ async (page) => {
   // 按過的下注：檔名連同這一次的資料夾一起記。同一個瀏覽器接著測別間時，檔名可以從頭編
   const pressed = context.checklistPressed = context.checklistPressed || new Set(), inRun = (name, dir = kit.dir) => `${dir}/${name}`;
   const picture = (page, name) => page.screenshot({ path: name && `${kit.dir}/${name}.jpg`, type: "jpeg", quality: 60, scale: "css" });
+  // 每一注按以前與結算後的畫面先放在記憶體，只留最近 60 注：有問題的才用 keep 存成檔案。拍不到不影響下注
+  const HELD = 60, held = kit.shots = kit.shots || new Map();
+  const hold = async (page, name, nth) => {
+    const shot = await picture(page).catch(() => null), key = inRun(name);
+    held.set(key, Object.assign(held.get(key) || [], { [nth]: shot }));
+    if (held.size > HELD) held.delete(held.keys().next().value);
+  };
   const windowOf = (page) => page.evaluate(() => [innerWidth, innerHeight]);
+  // 紅色的框，畫在整個頁面的最上面。每一個是 [左, 上, 寬, 高]，第五個是圓角
+  const frame = (tab, marks, line = 3) => tab.evaluate(({ marks, line }) => {
+    for (const [x, y, wide, high, round = "0"] of marks) {
+      const mark = document.createElement("div");
+      mark.className = "checklist-kit-mark";
+      mark.style.cssText = `position:fixed;left:${x}px;top:${y}px;width:${wide}px;height:${high}px;box-sizing:border-box;border:${line}px solid #FF0000;border-radius:${round};pointer-events:none;z-index:2147483647`;
+      document.documentElement.appendChild(mark);
+    }
+  }, { marks, line });
+  const unframe = (tab) => tab.evaluate(() => { document.querySelectorAll(".checklist-kit-mark").forEach((mark) => mark.remove()); });
   const touch = () => Boolean(kit.game && kit.game.touch);
   const free = () => { if (kit.job && !kit.job.finished) throw new Error(`上一件事（${kit.job.doing}）還沒做完，先用 more 拿完`); };
 
@@ -152,19 +171,12 @@ async (page) => {
     const rounds = Object.values(now.points).map(([x, y]) => [x - 14, y - 14, 28, 28, "50%"]);
     const frames = game.area ? [game.area] : ["stake", "balance", "win"].map((name) => now.boxes[name]).filter(Boolean);
     await page.bringToFront();
-    await page.evaluate((marks) => {
-      for (const [x, y, wide, high, round] of marks) {
-        const mark = document.createElement("div");
-        mark.className = "checklist-kit-mark";
-        mark.style.cssText = `position:fixed;left:${x}px;top:${y}px;width:${wide}px;height:${high}px;box-sizing:border-box;border:3px solid #FF0000;border-radius:${round};pointer-events:none;z-index:2147483647`;
-        document.documentElement.appendChild(mark);
-      }
-    }, [...rounds, ...frames.map((box) => [...box, "0"])]);
     kit.dir = dir;
     try {
+      await frame(page, [...rounds, ...frames]);
       await picture(page, "look");
     } finally {
-      await page.evaluate(() => { document.querySelectorAll(".checklist-kit-mark").forEach((mark) => mark.remove()); });
+      await unframe(page);
     }
     Object.assign(kit, { game, window: await windowOf(page), list: null, main: { keys: now.keys, off: now.off } });
     return { read: Object.fromEntries(WORDS.filter((name) => now[name] !== null).map((name) => [name, now[name]])), points: now.points, missing: now.missing, look: ["evidence/look.jpg"] };
@@ -191,8 +203,8 @@ async (page) => {
     return { ...shown, done: job.done.slice(again ? 0 : sent) };
   };
 
-  // 拼圖 look-1.jpg、look-2.jpg……：把每一注（或每一格）畫面上有數字的地方剪下來排在一起，AI 看一兩張就看完
-  const sheet = async (page, rows, most, title = "look") => {
+  // 拼圖 look-1.jpg、look-2.jpg……：把每一格（或每一步）畫面上要看的地方剪下來排在一起，AI 看一兩張就看完
+  const sheet = async (page, rows, most, title = "look", called = (n) => `${title}-${n + 1}.jpg`) => {
     if (!rows.length) return [];
     const files = [], tab = await context.newPage();
     try {
@@ -207,7 +219,7 @@ async (page) => {
               const image = new Image();
               image.src = "data:image/jpeg;base64," + jpeg;
               await image.decode();
-              for (const [x, y, wide, high] of boxes) {
+              for (const [x, y, wide, high] of boxes || [[0, 0, image.naturalWidth, image.naturalHeight]]) {
                 const cut = line.appendChild(document.createElement("canvas"));
                 Object.assign(cut, { width: wide * zoom, height: high * zoom });
                 cut.getContext("2d").drawImage(image, x, y, wide, high, 0, 0, wide * zoom, high * zoom);
@@ -215,14 +227,14 @@ async (page) => {
             }
           }, { zoom: touch() ? 2 : 1, ...row });
         }
-        const name = `${title}-${from / most + 1}`;
+        const name = called(from / most);
         // 只截到最後一列：手機畫面的分頁很長，下面全是空白
         const clip = await tab.evaluate(() => {
           const ends = [...document.body.children].map((line) => line.getBoundingClientRect()), last = (side) => Math.ceil(Math.max(...ends.map((box) => box[side]))) + 8;
           return { x: 0, y: 0, width: last("right"), height: last("bottom") };
         });
-        await tab.screenshot({ path: `${kit.dir}/${name}.jpg`, type: "jpeg", quality: 85, scale: "css", fullPage: true, clip });
-        files.push(`evidence/${name}.jpg`);
+        await tab.screenshot({ path: `${kit.dir}/${name}`, ...(name.endsWith(".png") ? { type: "png" } : { type: "jpeg", quality: 85 }), scale: "css", fullPage: true, clip });
+        files.push(`evidence/${name}`);
       }
     } finally {
       await tab.close();
@@ -234,6 +246,46 @@ async (page) => {
     jpeg: jpeg.toString("base64"),
     boxes: kit.game.area ? [kit.game.area] : names.map((name) => now.boxes[name]).filter(Boolean).map(([x, y, wide, high]) => [Math.max(0, x - 8), Math.max(0, y - 8), wide + 16, high + 16]),
   });
+
+  kit.keep = async (page, names = []) => {
+    free();
+    if (!names.length) throw new Error("沒有寫要存哪幾注，例如 ['g1-b2']");
+    const lost = names.filter((name) => !(held.get(inRun(name)) || []).some(Boolean));
+    if (lost.length) throw new Error(`${lost.join("、")} 沒有圖（只留最近 ${HELD} 注），什麼都沒有存。要圖就到遊戲內紀錄或後台注單截`);
+    const files = [];
+    for (const name of names) for (const [nth, shot] of held.get(inRun(name)).entries()) {
+      if (shot) files.push(...await sheet(page, [{ text: "", zoom: 1, cuts: [{ jpeg: shot.toString("base64") }] }], 1, "", () => `${name}-${nth}.png`));
+    }
+    return files;
+  };
+
+  kit.mark = async (page, name, boxes = [], { from, dir = kit.dir } = {}) => {
+    if (/^(look|film)/i.test(name)) throw new Error("look、film 開頭的是會被蓋掉的暫存檔名，換一個");
+    if (!boxes.length) throw new Error("沒有寫要框哪裡，例如 [[120, 340, 400, 90]]");
+    if (!boxes.every((box) => Array.isArray(box) && box.length === 4 && box.every((n) => n >= 0))) throw new Error("每一個框是一組 [左、上、寬、高]，例如 [[120, 340, 400, 90]]");
+    if (!dir) throw new Error("第一次要寫 dir");
+    kit.dir = dir;
+    const tab = from ? await context.newPage() : page;
+    try {
+      if (from) {
+        await tab.setContent('<body style="margin:0"><input type="file"><img style="display:block"></body>');
+        await tab.setInputFiles("input", `${dir}/${from.split("/").pop()}`);
+      }
+      const [width, height] = !from ? await windowOf(page) : await tab.evaluate(async () => {
+        const field = document.querySelector("input"), image = document.querySelector("img");
+        image.src = URL.createObjectURL(field.files[0]);
+        field.remove();
+        await image.decode();
+        return [image.naturalWidth, image.naturalHeight];
+      });
+      if (boxes.some(([x, y, wide, high]) => x + wide > width || y + high > height)) throw new Error(`框超出圖片，圖是 ${width}×${height}`);
+      await frame(tab, boxes, Math.max(3, Math.round(Math.min(width, height) * 0.004)));
+      await tab.screenshot({ path: `${dir}/${name}.png`, type: "png", scale: "css", ...(from && { fullPage: true, clip: { x: 0, y: 0, width, height } }) });
+    } finally {
+      await (from ? tab.close().then(() => page.bringToFront()) : unframe(page));
+    }
+    return `evidence/${name}.png`;
+  };
 
   // ---- 投注額 ----
 
@@ -352,10 +404,11 @@ async (page) => {
       // 看不出來有沒有在轉的遊戲多等一會；贏分一直輪流顯示的，餘額停住 15 秒就算
       const need = bet.busy ? 2500 : 8000, still = restAt === null ? 0 : t - restAt;
       if (changed && still >= need && (t - winAt >= need || still >= 15000)) {
-        const shot = await picture(page, bet.name + "-1"), end = await read(page);
+        await hold(page, bet.name, 1);
+        const end = await read(page);
         if (end.balance === now.balance && same(before, end)) {
           Object.assign(bet, { after: [[restAt, now.balance], [ms(), end.balance]], win: end.win, record: end.record });
-          return { shot, now: end };
+          return end;
         }
       }
       if (!changed && t - from > 5000 && !front) { front = true; await page.bringToFront(); }
@@ -382,7 +435,7 @@ async (page) => {
     const usual = (await read(page)).keys;
 
     return start(page, "bets", wait, async (job) => {
-      const rows = [], frames = [];
+      const frames = [];
       let next = Number(number), balance = null, problem = null, taken = -250;
       job.left = left;
       // 連拍：從按下去開始，每 0.25 秒一張，停下以後再拍一會就好。拍不到不影響這一注
@@ -409,15 +462,15 @@ async (page) => {
           await turnTo(page, stake);
           await ready(stake);
           await page.bringToFront();
-          const name = head + next, shot = await picture(page, name + "-0"), before = await ready(stake);
+          const name = head + next;
+          await hold(page, name, 0);
+          const before = await ready(stake);
           const bet = { name, stake, at: null, before: before.balance, line: [], after: null, win: null, record: null, busy: false, problem: null };
           pressed.add(inRun(name));
           next += 1;
           left.shift();
           try {
-            const end = await round(page, bet, before, film && !job.done.length ? watch : undefined);
-            balance = end.now.balance;
-            rows.push({ text: name, cuts: [cut(shot, before, ["stake", "balance"]), cut(end.shot, end.now, ["stake", "balance", "win"])] });
+            balance = (await round(page, bet, before, film && !job.done.length ? watch : undefined)).balance;
           } catch (error) {
             bet.problem = `已經按過一次，不要再按，先查這一注有沒有成立：${error.message}`;
             throw new Error(`${name} ${bet.problem}`);
@@ -426,17 +479,15 @@ async (page) => {
             job.done.push(bet);
           }
         }
-      } catch (error) {
-        problem = error;
-        await picture(page, "look").then(() => job.look.push("evidence/look.jpg"), () => {});
-      }
-      await sheet(page, rows, 20).then((files) => job.look.push(...files), (error) => { problem = problem || error; });
+        // 最後一注也要看結算以後有沒有再變
+        await page.waitForTimeout(2000);
+        const end = (await read(page)).balance;
+        if (balance !== null && end !== balance) throw new Error(`上一注結算以後，餘額又變了：${balance} 變成 ${end}`);
+      } catch (error) { problem = error; }
+      // 只給 AI 看一次現在的畫面：全部下完的，或停下來那時候的
+      await picture(page, "look").then(() => job.look.push("evidence/look.jpg"), () => {});
       await sheet(page, frames, 24, "film").then((files) => job.look.push(...files), () => {});
       if (problem) throw problem;
-      // 最後一注也要看結算以後有沒有再變
-      await page.waitForTimeout(2000);
-      const end = (await read(page)).balance;
-      if (balance !== null && end !== balance) throw new Error(`上一注結算以後，餘額又變了：${balance} 變成 ${end}`);
     });
   };
 
@@ -545,7 +596,7 @@ async (page) => {
       if (odd.length) throw new Error(`${n} 看不懂：${odd.join("、")}。可以寫的有 ${PARTS.join("、")}`);
       if (typeof step.press === "string" && barred(step.press)) throw new Error(`${n} 不能按「${step.press}」：下注只用 bets，押到最高的不按`);
       if (step.bet && !step.press) throw new Error(`${n} 寫了 bet，沒有寫 press`);
-      if (step.film !== undefined && typeof step.film !== "string") throw new Error(`${n} 的 film 要寫檔名，例如 g2-load`);
+      if (step.film !== undefined && step.film !== true && typeof step.film !== "string") throw new Error(`${n} 的 film 寫 true，要留下來的才寫檔名，例如 g2-load`);
       if (step.bet && pressed.has(inRun(step.bet, dir))) throw new Error(`${step.bet} 已經按過一次，沒有再按；再買一次就換檔名`);
       if ((step.bet || step.rest) && !kit.main) throw new Error(`${n} 以前，先在主畫面用 check 確認過`);
       if (step.rest && !(kit.open || {})[step.rest] && !steps.slice(0, at).some((one) => one.bet === step.rest)) throw new Error(`${n} 的 ${step.rest} 沒有買過`);
@@ -566,7 +617,8 @@ async (page) => {
           return;
         }
         const limit = step.limit || 30;
-        run.film = step.film && { name: step.film, from: Date.now(), taken: -Infinity, box: area || [0, 0, ...size], frames: [], words: job.words[step.film] = [] };
+        const film = step.film === true ? `film-${n}` : step.film;
+        run.film = film && { name: film, from: Date.now(), taken: -Infinity, box: area || [0, 0, ...size], frames: [], words: job.words[film] = [] };
         if (run.film) films.push(run.film);
         if (step.if && !(await shown(run, step.if).catch(() => [])).length) { mark.skipped = true; return; }
         if (step.press) {
@@ -574,7 +626,7 @@ async (page) => {
           mark.press = await pressIt(run, step.press, limit, async () => {
             if (!step.bet) return;
             const before = await read(run.page), bet = { name: step.bet, at: null, before: before.balance, line: [], after: null, win: null, record: null, busy: false };
-            await picture(run.page, step.bet + "-0");
+            await hold(run.page, step.bet, 0);
             pressed.add(inRun(step.bet));
             const began = Date.now();
             bet.at = new Date(began).toLocaleString("sv-SE");

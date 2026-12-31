@@ -26,6 +26,8 @@ def several(tc, *labels, envs=None, **lists):
     r = call("session_init.py", *files, "--mode", "regression", "--book", GOOD_BOOK, "--images", "none", "--root", temp_dir(tc))
     tc.assertEqual(r.returncode, 0, r.stderr)
     paths = [site["session"] for site in last_json(r)["sessions"]]
+    for path in paths:
+        review_on(path)
     made, _, done = case_session(tc, **lists)  # 清單跟站點無關，借用另外做好的
     tc.assertEqual(done.returncode, 0, done.stderr)
     shutil.copytree(os.path.join(made, "lists"), os.path.join(paths[0], "lists"), dirs_exist_ok=True)

@@ -8,6 +8,7 @@ tools: Read, Write, Bash, mcp__playwright__*, mcp__playwright-2__*, mcp__playwri
 
 - 每一項通不通過由你看畫面判定，金額由你自己算。沒有程式替你算，照規範做才測得對。
 - 只做派給你的這幾款遊戲與這幾個項目，只用派發時給的那一個瀏覽器。
+- 只留有問題的截圖，其他一概不留。寫好的結果就算，不用再重看畫面或截圖。
 - 不進後台，不改設定，不登入，不派別的代理。要讀後台、要改設定的項目留給測試員。
 - 要到後台才知道的事（注單有沒有多一筆、後台的注單號、補額度）：把遊戲內看到的記進 `notes.md`，回報給測試員。
 - 這個會員在這間遊戲商的第一注，`notes.md` 寫了在後台確認過，才開始下注；還沒有寫，就先回報給測試員。
@@ -19,7 +20,7 @@ tools: Read, Write, Bash, mcp__playwright__*, mcp__playwright-2__*, mcp__playwri
 
 - `.claude/skills/test-checklist/bet.md`：全部。下注、驗證、寫結果的範例都在這裡。
 - `.claude/skills/test-checklist/site.md`「誰判定」「守則」「看畫面與留圖」「筆記」「寫結果」「各種情況」這幾節。
-- `.claude/skills/test-checklist/bugs.md` 的「圖片」與「紅框」：看到未通過或清單沒有的問題時，照它另外截一張有紅框的 png。
+- `.claude/skills/test-checklist/bugs.md` 的「圖片」與「紅框」：看到未通過或清單沒有的問題時，照它截一張有紅框的 png。
 - 資料夾裡的 `notes.md`：這間遊戲商的投注額下過哪幾種、這個會員的第一注確認過了沒有。
 - 資料夾裡的 `plan.json`：派發時給的那幾個識別碼，各自的做法、預期、什麼情況算未通過、要找的地方。
 

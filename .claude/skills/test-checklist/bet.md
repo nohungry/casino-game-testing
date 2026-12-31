@@ -122,7 +122,7 @@ async (page) => { await page.reload(); return page.url(); }
 
 用加減鍵換投注額、按一次轉一局的遊戲（多半是電子），用 `scripts/checklist/browser_kit.js`：位置確認一次，這款遊戲要下的每一種投注額一次下完，不要一注一注操作。要下哪幾種照「投注額」選，不能因為方便少下。
 
-它只操作、記下看到的數字、留下圖。通不通過與金額，一樣是你看圖、自己算（「判定」）。
+它只操作、記下看到的數字。通不通過由你判定，金額由你自己算（「判定」）。
 
 下面這些照「一注的步驟」做：每個會員在每間遊戲商的第一注、真人、捕魚、體育、彩票，與它讀不到畫面的遊戲。購買免費遊戲照「其他步驟一次做完」。
 
@@ -141,7 +141,7 @@ async (page) => { await page.reload(); return page.url(); }
      spin: '<下注鍵的路徑>', plus: '<加的路徑>', minus: '<減的路徑>',
    }, '<S>/evidence')
    ```
-4. **走一遍投注額**。一格一格走到最低、再走到最高，每一格都拍下來。看 `look-1.jpg`：圖上的數字要跟回傳的清單相同。把清單寫進 `notes.md`。
+4. **走一遍投注額**。一格一格走到最低、再走到最高。看 `look-1.jpg`（每一格的數字拼成一張）：圖上的數字要跟回傳的清單相同。把清單寫進 `notes.md`。
 
    ```js
    async (page) => page.context().kit.stakes(page)
@@ -154,11 +154,16 @@ async (page) => { await page.reload(); return page.url(); }
    - 每一注都先核對投注額、餘額、按鈕，只按一次，看到結算、餘額隔 2.5 秒讀兩次相同，才換下一注。
    - 回傳的 `finished` 是 `false`：還在做。用 `async (page) => page.context().kit.more(page)` 接著拿，拿到 `true` 為止。做完以前不要操作這個瀏覽器。
    - 要看轉動的動畫（清單有「動畫」「加速」這類項目）：加 `film: [x, y, 寬, 高]`（遊戲在視窗的哪裡），第一注從按下去開始每 0.25 秒拍一張，停下以後再拍一會，最多 24 張，排在 `film-1.jpg`，每一張前面寫第幾毫秒。
-6. **判定**。看拼圖 `look-1.jpg`（一列一注：按以前的投注額與餘額，結算後的投注額、餘額、贏分），跟回傳的數字對，一注一注算，寫進 `notes.md` 的「每一注」。每一注回傳的是：
+6. **判定**。看一次 `look.jpg`（下完以後的畫面），上面的餘額要跟最後一注的相同。再用回傳的數字一注一注算，寫進 `notes.md` 的「每一注」；不用每一注看圖。每一注回傳的是：
    - `at`：按下去的時間。`before`：下注前餘額。`win`：贏分。`record`：單號。
    - `line`：按下去以後，餘額或贏分每變一次記一筆「第幾毫秒、餘額、贏分」。有一筆的餘額等於下注前−投注額，就是看到先扣款。
    - `after`：結算後讀的兩次餘額。
-   - 圖是 `<檔名開頭>-0.jpg`（按之前）與 `<檔名開頭>-1.jpg`（結算後）。
+
+   **有問題的那幾注才存圖**：執行下面這一行，存成 `g1-b2-0.png`（按之前）與 `g1-b2-1.png`（結算後）。圖只在記憶體裡放最近 60 注，換下一款遊戲以前就要存。
+
+   ```js
+   async (page) => page.context().kit.keep(page, ['g1-b2'])
+   ```
 7. 之後要做別的（例如購買免費遊戲），先用 `async (page) => page.context().kit.set(page, '0.20')` 把投注額換回最低的。
 
 `skipped` 是等於或超過餘額、沒有下的；`left` 是停下來時還沒下的。
@@ -177,13 +182,13 @@ async (page) => { await page.reload(); return page.url(); }
 
 ```js
 async (page) => page.context().kit.steps(page, [
-  { press: 'btn_start', until: 'btn_spin', look: 'g2-main', read: true },
+  { press: 'btn_start', until: 'btn_spin', look: true, read: true },
   { press: 'btn_menu', until: 'icon_record' },
-  { press: 'icon_record', until: 'history', wait: 1500, look: 'g2-rec' },
+  { press: 'icon_record', until: 'history', wait: 1500, look: true },
   { press: 'history/btn_close', gone: 'history' },
-  { press: 'btn_buy', until: 'btn_buy_now', look: 'g2-shop' },
+  { press: 'btn_buy', until: 'btn_buy_now', look: true },
   { press: 'btn_buy_now', bet: 'g2-buy1', until: 'free_left' },
-  { rest: 'g2-buy1', look: 'g2-end' },
+  { rest: 'g2-buy1', look: true },
 ], { url: '<只有這款遊戲的網址才有的字>', dir: '<S>/evidence', area: [712, 50, 495, 880], tap: [['big_win', [960, 150]]] })
 ```
 
@@ -194,13 +199,14 @@ async (page) => page.context().kit.steps(page, [
   - `until`／`gone`：等到看得到／不見了。`['free_left', '5']` 是等到它上面的字是 5。
   - `wait`：再等幾毫秒。`rest`：等這一次購買全部轉完。
   - `read`：`true` 讀投注額、餘額、贏分、單號；寫成 `['名稱', …]` 就讀那幾個的字。
-  - `look`：拍一張；寫檔名會留著，寫 `true` 只給你看。
-  - `film`：這一步在等的時候一直拍，寫檔名，例如 `'g2-load'`；拼成 `g2-load-1.jpg`、`g2-load-2.jpg`，畫面上出現過的字列在回傳的 `words`。
+  - `look`：寫 `true`，拍一張給你看，下一次會蓋掉。
+  - `film`：寫 `true`，這一步在等的時候一直拍，拼成 `film-<第幾步>-1.jpg`、`-2.jpg`；畫面上出現過的字列在回傳的 `words`，先看字就好。
+  - 這兩個拍的都是暫存檔。看到問題，馬上用 `kit.mark` 加 `from` 把那一張加框存下來（`bugs.md`「紅框」）。
   - `limit`：最多等幾秒，沒寫是 30。
 - 一步也可以是自己寫的函式 `async (tab) => …`，例如用站點的返回離開、讀站點錢包、再從大廳進來。回傳一個分頁，後面的步驟就在那個分頁做。
-- 從大廳點進遊戲、連拍載入畫面：第一步的函式點下那款遊戲就回傳它的分頁，不要在函式裡等；第二步寫 `{ until: 'btn_start', film: 'g2-load', limit: 60 }`。讀不到畫面的遊戲，把 `until` 換成 `wait`。
+- 從大廳點進遊戲、連拍載入畫面：第一步的函式點下那款遊戲就回傳它的分頁，不要在函式裡等；第二步寫 `{ until: 'btn_start', film: true, limit: 60 }`。讀不到畫面的遊戲，把 `until` 換成 `wait`。
 - `area` 是遊戲在視窗的哪裡。寬度不到視窗一半的，每一步的圖拼成 `look-1.jpg`，看一次就好。
-- **會扣錢的那一下要寫 `bet`**（檔名開頭），它只按一次，按之前與結算後各拍一張。以前要先在主畫面做過 `check`。用 `rest` 等全部轉完，數字在回傳的 `bets`，每一欄跟「一次下完全部投注額」第 6 步相同，一樣是你自己算。
+- **會扣錢的那一下要寫 `bet`**（檔名開頭），它只按一次。這一次有問題時，一樣用 `kit.keep` 存圖。以前要先在主畫面做過 `check`。用 `rest` 等全部轉完，數字在回傳的 `bets`，每一欄跟「一次下完全部投注額」第 6 步相同，一樣是你自己算。
 - `tap`：要點一下才會關的畫面（例如大獎）與要點哪裡。出現滿 6 秒才點，等金額跑完。
 - 下注鍵與押到最高的按鈕它都不按。沒寫 `bet` 的一步讓餘額變少，它會停下來：先查注單。
 - `problem` 有字就是停在那一步，後面的都沒有做。先看 `look.jpg`，從停下來的地方接著做；已經按過的不要再按。
@@ -236,15 +242,14 @@ async (page) => page.context().kit.steps(page, [
 
 ## 按一次並截圖
 
-下注都用這一段。把 `PAGE`、`POINTS`、`DIR`、`NAME` 改成這一注的，用 `browser_run_code_unsafe` 的 `code` 執行一次。它會：核對頁面是這款遊戲、把遊戲分頁切到最前面、先看一次畫面、移到座標按一次、在約 0.5 秒、3 秒、7 秒各看一次。只留兩張：按之前（`<檔名開頭>-0.jpg`）與最後一次（`<檔名開頭>-1.jpg`）；中間的是暫存檔 `look-1.jpg`、`look-2.jpg`，下一次會蓋掉。
+下注都用這一段。把 `PAGE`、`POINTS`、`DIR`、`NAME` 改成這一注的，用 `browser_run_code_unsafe` 的 `code` 執行一次。它會：核對頁面是這款遊戲、把遊戲分頁切到最前面、先看一次畫面、移到座標按一次、在約 0.5 秒、3 秒、7 秒各看一次。四張都是暫存檔，下一次會蓋掉：`look-0.jpg` 是按之前，`look-1.jpg`、`look-2.jpg`、`look-3.jpg` 是按完以後。
 
 ```js
 async (page) => {
   const PAGE = '<只有這款遊戲的網址才有的字>';
   const POINTS = [[0, 0]];              // 要按的座標 [x, y]；要連按幾個地方才算下完一注的，照順序寫，每個只按一次
   const DIR = '<S>/evidence';           // 絕對路徑，用正斜線
-  const NAME = '<檔名開頭>';             // 例如 g1-b1：留 g1-b1-0.jpg（按之前）與 g1-b1-1.jpg（最後一次）
-  const KEEP = true;                    // 下注寫 true。只看畫面、不用留圖的寫 false：全部存成暫存檔 look-0.jpg、look-1.jpg……
+  const NAME = '<檔名開頭>';             // 例如 g1-b1：同一個只會按一次，每一注換一個
   const WAITS = [500, 3000, 7000];      // 按完以後第幾毫秒各看一次
 
   const urls = [page.url(), ...page.frames().map((frame) => frame.url())];
@@ -255,12 +260,12 @@ async (page) => {
   if (context.checklistPressed.has(NAME)) throw new Error(NAME + ' 已經按過一次，沒有再按；要再下一注就換一個檔名開頭');
 
   const out = { url: page.url(), at: null, files: [], problem: null };
-  const look = async (name) => {
-    await page.screenshot({ path: DIR + '/' + name + '.jpg', type: 'jpeg', quality: 60, scale: 'css' });
-    out.files.push('evidence/' + name + '.jpg');
+  const look = async (n) => {
+    await page.screenshot({ path: `${DIR}/look-${n}.jpg`, type: 'jpeg', quality: 60, scale: 'css' });
+    out.files.push(`evidence/look-${n}.jpg`);
   };
   await page.bringToFront();            // 不在最前面的分頁，瀏覽器會把遊戲放慢
-  await look(KEEP ? NAME + '-0' : 'look-0');
+  await look(0);
   context.checklistPressed.add(NAME);
   try {
     for (const [x, y] of POINTS) {
@@ -274,7 +279,7 @@ async (page) => {
     out.at = new Date(pressed).toLocaleString('sv-SE');
     for (let n = 1; n <= WAITS.length; n++) {
       await page.waitForTimeout(Math.max(0, pressed + WAITS[n - 1] - Date.now()));
-      await look(KEEP && n === WAITS.length ? NAME + '-1' : 'look-' + n);
+      await look(n);
     }
   } catch (error) {
     out.problem = '可能已經按了，後面沒有做完：' + error.message;
@@ -287,20 +292,20 @@ async (page) => {
 - 回傳的 problem 有字時，可能已經按了。不要再按：先看餘額與遊戲內的投注紀錄，查這一注有沒有成立。
 - 同一個檔名開頭只會按一次。它說已經按過，就不要改名字再按：先查那一注有沒有成立。
 - 回傳的 `at` 是按下去的時間（這台電腦的時間），寫進 `bets` 的 `at`。`files` 是這一次存的圖，照時間的順序。
-- 調投注額的加減鍵也用這一段：`KEEP` 寫 `false`，`WAITS` 改成 `[400]`，一次按一格，每按一次換一個檔名開頭。
-- 為了看到贏與輸多下的局，`KEEP` 也寫 `false`。那一局要寫進結果的話，按下一局以前，用 Bash 把 `look-0.jpg` 與最後一張複製成 `<檔名開頭>-0.jpg` 與 `<檔名開頭>-1.jpg`。
+- **這一注有問題**：馬上用 `kit.mark` 加 `from`，把 `look-0.jpg` 與看得到問題的那一張各存一張有紅框的（`bugs.md`「紅框」），檔名用 `<檔名開頭>-0` 與 `<檔名開頭>-1`。
+- 調投注額的加減鍵也用這一段：`WAITS` 改成 `[400]`，一次按一格，每按一次換一個檔名開頭。
 
 ## 一注的步驟
 
 1. 調好投注額。看畫面，讀投注額。
 2. 讀遊戲內的下注前餘額。大廳的錢包是快取，一律用遊戲內的餘額。
 3. 執行上面那一段，只執行一次。
-4. 用 Read 看它存的四張圖：
-   - `<檔名開頭>-0.jpg`（按之前）：投注額、下注前餘額。
+4. 用 Read 看它拍的四張：
+   - `look-0.jpg`（按之前）：投注額、下注前餘額。
    - `look-1.jpg`（約 0.5 秒）：餘額有沒有先扣掉投注額。
-   - `look-2.jpg`（約 3 秒）與 `<檔名開頭>-1.jpg`（約 7 秒）：結算後餘額。
+   - `look-2.jpg`（約 3 秒）與 `look-3.jpg`（約 7 秒）：結算後餘額。
    - 圖上出現錯誤訊息（例如 401、500、連線異常）：不要再按，照「判定」的「出現錯誤訊息」做。
-5. 等中獎動畫與結算完成。最後兩張還在轉、還在跑動畫、或兩張的餘額不同：等它結束，隔 2、3 秒看兩次，再截一張結算好的存成 `<檔名開頭>-1.jpg`，蓋掉還沒結算的那一張。
+5. 等中獎動畫與結算完成。最後兩張還在轉、還在跑動畫、或兩張的餘額不同：等它結束，隔 2、3 秒再看兩次。
 6. 結算後餘額要讀兩次，兩次相同才算。
 7. 讀贏分。
 8. 自己算：結算後＝下注前−投注額＋贏分。
@@ -326,7 +331,7 @@ async (page) => {
 - **確定沒有下成**（餘額沒有變，而且紀錄沒有多一筆）：多半是沒按到。重新找按鈕的座標，換一個檔名開頭，再做一次。
 - **出現錯誤訊息**（例如 401、500、連線異常）：不要連續點。剛按過下注或購買時，這一下可能已經下成或買成。
   1. 先截圖。
-  2. 剛按過下注或購買：到後台看注單有沒有多一筆（`backoffice.md`「查注單」），記下查的時間。遊戲內的餘額從截圖讀。
+  2. 剛按過下注或購買：到後台看注單有沒有多一筆（`backoffice.md`「查注單」），記下查的時間。
   3. 看完才按畫面上的重試，只按一次。截圖，記下被帶去哪裡：回到這款遊戲、回到站點的頁面，或遊戲商自己的大廳。被帶到遊戲商自己的大廳，記成問題。
   4. 重試以後再看一次遊戲內的餘額與投注紀錄，後台也再查一次。多了幾注都記進 `notes.md`。
   5. 這個錯誤記成問題。成立的注照樣判定。要說那一下沒有注單，至少在 15 分鐘以後再查一次。
@@ -409,7 +414,7 @@ async (page) => {
 
 ## 寫結果
 
-每測完一項，或一款遊戲的幾項，馬上寫成 `<S>/row.json`，用 `checks_append.py row` 寫入（指令與每一欄的說明在 `site.md`「寫結果」）。下面三個範例可以照著改。
+每測完一項，或一款遊戲的幾項，馬上寫成 `<S>/row.json`，用 `checks_append.py row` 寫入（指令與每一欄的說明在 `site.md`「寫結果」）。下面四個範例可以照著改。
 
 **看畫面的一項**。不附截圖，寫清楚看到什麼：
 
@@ -422,12 +427,11 @@ async (page) => {
  }}
 ```
 
-**看金額的一項**。一注附兩張：按之前與結算後：
+**看金額的一項**。一樣不附截圖，每一注的數字寫進 `bets`：
 
 ```json
 {"item_id": "case/12", "provider": "甲", "platform": "PC", "target": {"game": "遊戲一", "entrance": null},
  "kind": "money", "verdict": "pass", "reason_code": null, "note": "",
- "evidence": ["evidence/g1-b1-0.jpg", "evidence/g1-b1-1.jpg", "evidence/g1-b2-0.jpg", "evidence/g1-b2-1.jpg"],
  "observed": {
    "looked_at": "遊戲一，member01，下最低的 1.00 與 5.00 各一注",
    "seen": "第 1 注：下注前 1,000.00，投注 1.00，約 0.5 秒時 999.00（先扣 1.00），結算後兩次都是 999.50，贏分 0.50；1,000.00−1.00+0.50=999.50，相符。第 2 注：下注前 999.50，投注 5.00，約 0.5 秒時 994.50（先扣 5.00），結算後兩次都是 994.50，贏分 0；999.50−5.00+0=994.50，相符。遊戲內的紀錄多兩筆，局號 R1001、R1002，投注額與贏分相同",
@@ -436,32 +440,45 @@ async (page) => {
       "bill_no": null, "round_no": "R1001", "at": "2026-12-29 15:02:11", "note": "約 0.5 秒時 999.00"},
      {"member": "member01", "game": "遊戲一", "stake": "5.00", "before": "999.50", "after": "994.50", "win": "0",
       "bill_no": null, "round_no": "R1002", "at": "2026-12-29 15:03:40", "note": "約 0.5 秒時 994.50"}
-   ],
-   "shots": ["第 1 注按之前：投注額與下注前餘額", "第 1 注結算後：餘額與贏分",
-             "第 2 注按之前：投注額與下注前餘額", "第 2 注結算後：餘額與贏分"]
+   ]
  }}
 ```
 
 - `bets` 一注一個物件。每個值都寫成文字，照畫面的寫法；沒讀到的寫 `null`，不推算。
 - `stake` 投注額、`before` 下注前餘額、`after` 結算後餘額、`win` 贏分、`bill_no` 單號、`round_no` 局號、`at` 下注的時間、`member` 會員、`game` 遊戲。
-- `bets` 只放這一筆有截圖的注：複查代理要從截圖讀出同樣的數字。為了看到贏與輸多下的局，每一注都記在 `notes.md`；結果裡放要證明這一項的那幾注。
+- `bets` 放要證明這一項的那幾注。每一注（包括為了看到贏與輸多下的）都記在 `notes.md`。
 - 後來才查到單號：在用到後台注單的那一項寫，不用回來改這一筆。
 
-**更正**。第 15 筆的結算後餘額抄錯了。再寫一筆完整的，加 `corrects`，截圖用原本那幾張：
+**未通過**。附看得到問題的截圖，`shots` 寫每一張是哪個畫面：
+
+```json
+{"item_id": "case/12", "provider": "甲", "platform": "PC", "target": {"game": "遊戲三", "entrance": null},
+ "kind": "money", "verdict": "fail", "reason_code": null, "note": "",
+ "evidence": ["evidence/g3-b2-0.png", "evidence/g3-b2-1.png"],
+ "observed": {
+   "looked_at": "遊戲三，member01，下 2.00 一注",
+   "seen": "下注前 989.50，投注 2.00，約 0.5 秒時 987.50（先扣 2.00），贏分 6.00，結算後兩次都是 987.50；989.50−2.00+6.00=993.50，少了 6.00",
+   "bets": [
+     {"member": "member01", "game": "遊戲三", "stake": "2.00", "before": "989.50", "after": "987.50", "win": "6.00",
+      "bill_no": null, "round_no": "R1006", "at": "2026-12-29 15:20:31", "note": "約 0.5 秒時 987.50"}
+   ],
+   "shots": ["按之前：投注額與下注前餘額", "結算後：餘額與贏分"]
+ }}
+```
+
+**更正**。第 15 筆的結算後餘額抄錯了。再寫一筆完整的，加 `corrects`：
 
 ```json
 {"item_id": "case/12", "provider": "甲", "platform": "PC", "target": {"game": "遊戲二", "entrance": null},
  "kind": "money", "verdict": "pass", "reason_code": null,
- "note": "更正第 15 筆：結算後餘額把 989.50 抄成 998.50。重看結算後那一張，是 989.50",
- "evidence": ["evidence/g2-b1-0.jpg", "evidence/g2-b1-1.jpg"],
+ "note": "更正第 15 筆：結算後餘額把 989.50 抄成 998.50，筆記與遊戲內的紀錄都是 989.50",
  "observed": {
    "looked_at": "遊戲二，member01，下最低的 5.00 一注",
    "seen": "下注前 994.50，投注 5.00，約 0.5 秒時 989.50（先扣 5.00），結算後兩次都是 989.50，贏分 0；994.50−5.00+0=989.50，相符",
    "bets": [
      {"member": "member01", "game": "遊戲二", "stake": "5.00", "before": "994.50", "after": "989.50", "win": "0",
       "bill_no": null, "round_no": null, "at": "2026-12-29 15:12:05", "note": "約 0.5 秒時 989.50"}
-   ],
-   "shots": ["按之前：投注額與下注前餘額", "結算後：餘額與贏分"]
+   ]
  },
  "corrects": [15]}
 ```

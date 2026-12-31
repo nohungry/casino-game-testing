@@ -144,7 +144,12 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual([name for name in os.listdir(self.session) if name.split(".")[0] in ("bets", "movements", "bills", "captures")], [])  # 沒有下注、注單的紀錄檔
 
     def before_the_review(self):
-        """每一筆結果都是 AI 判定的，複查過才算；文字比對的也一樣。"""
+        """平常照 AI 寫的算，沒有要等複查的。測試人員說這次也要複查：每一筆要複查過才算，文字比對的也一樣。"""
+        self.ok("checks_validate.py")
+        self.ok("summary.py")
+        self.assertEqual(self.status("甲")["reasons"]["unaudited"], 0)
+        self.assertNotIn("## 待複查", self.report("甲"))
+        self.ok("audit.py", "on", stdin="這次也要複查")
         self.ok("checks_validate.py")
         self.ok("summary.py")
         found = self.status("甲")

@@ -64,7 +64,7 @@ class Commands(unittest.TestCase):
     BARE = {"<i>", "<那一段的 check>", "<全部內容的 check>", "<readerCheck>", "<count>", "<gid>", "<編號>", "<行號>", "<結果>", "<檔名>", "<輸出的 package>"}
     # 要附測試人員原話的指令
     NEEDS_WORDS = re.compile(r"plan_approve\.py approve|checks_append\.py (?:ruling|skip|unskip|void-line)|bugs\.py decide"
-                             r"|audit\.py off|settings\.py close [^`\n]*--left|(?:fill|sheet_batch)\.py [^`\n]*--accept|retest\.py (?:decide|check [^`\n]*--accept)")
+                             r"|audit\.py (?:on|off)|settings\.py close [^`\n]*--left|(?:fill|sheet_batch)\.py [^`\n]*--accept|retest\.py (?:decide|check [^`\n]*--accept)")
 
     def test_how_commands_are_read(self):
         """下面幾個檢查都靠這幾個函式取指令：先確定取得對，而且錯的寫法真的看得出來。"""
@@ -138,7 +138,7 @@ class Commands(unittest.TestCase):
                 self.assertEqual([line for line in lines if not line.endswith("<<'QUOTE'")], [])
                 self.assertEqual(len(re.findall(r"(?m)^ *QUOTE$", text)), len(lines))
         shown = {found[0].split()[1] for line in doc(SKILL).splitlines() if "python3 scripts/checklist/" in line for found in [self.NEEDS_WORDS.search(line)] if found}
-        self.assertEqual(sorted({"approve", "ruling", "skip", "unskip", "void-line", "decide", "off"} - shown), [])  # 主對話會用到的七種，每一種都有照抄的範例
+        self.assertEqual(sorted({"approve", "ruling", "skip", "unskip", "void-line", "decide", "on"} - shown), [])  # 主對話會用到的七種，每一種都有照抄的範例
 
 
 class Front(unittest.TestCase):
@@ -151,7 +151,7 @@ class Front(unittest.TestCase):
 
     def test_the_bet_comes_to_the_front_before_anything_is_looked_at_or_pressed(self):
         code = re.search(r"```js\n(.*?)```", doc(BET).split("## 按一次並截圖")[1], re.S)[1]
-        steps = [code.index(step) for step in ("沒有按'", "await page.bringToFront();", "await look(KEEP", "page.mouse.down()")]
+        steps = [code.index(step) for step in ("沒有按'", "await page.bringToFront();", "await look(0)", "page.mouse.down()")]
         self.assertEqual(steps, sorted(steps))
 
 

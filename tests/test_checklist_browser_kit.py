@@ -5,11 +5,16 @@
 """
 import json
 import os
+import re
 import shutil
 import subprocess
+import sys
 import unittest
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from checklist_samples import ROOT  # noqa: E402  這一行也讓 scripts/checklist 找得到
+import mark_image  # noqa: E402
+
 KIT = os.path.join(ROOT, "scripts", "checklist", "browser_kit.js")
 
 # 假的時鐘、假的分頁。evaluate 的函式照瀏覽器的做法：只送文字過去，在另一邊執行，結果只剩 JSON
@@ -40,13 +45,15 @@ const main = (work) => play(work()).catch((error) => { console.error(error); pro
 
 const shots = [], tabs = [];
 const context = { newPage: async () => { const tab = fakeTab(); tabs.push(tab); return tab; } };
+const opened = [];  // 從資料夾讀了哪幾張圖
 const fakeTab = () => {
   const drawn = [];
   // 沒有帶東西進去的 evaluate 是量畫到哪裡。跟真的一樣：不管有幾列，整頁都撐滿手機的畫面，只有每一列自己的位置才準
-  const size = side({ document: { documentElement: { scrollWidth: 980, scrollHeight: 2103 }, body: { getBoundingClientRect: () => ({ right: 972, bottom: 2095 }),
+  const size = side({ URL: { createObjectURL: () => "blob:x" }, document: { querySelector: (what) => what === "img" ? { decode: async () => {}, naturalWidth: 1960, naturalHeight: 2400 } : { files: ["x"], remove: () => {} },
+    documentElement: { scrollWidth: 980, scrollHeight: 2103 }, body: { getBoundingClientRect: () => ({ right: 972, bottom: 2095 }),
     get children() { return drawn.map((_, n) => ({ getBoundingClientRect: () => ({ right: 400.5 - n, bottom: (n + 1) * 30.4 }) })); } } } });
-  return { drawn, closed: false, setContent: async () => { drawn.length = 0; }, evaluate: async (fn, arg) => { if (arg === undefined) return size(fn); drawn.push(copy(arg)); },
-    screenshot: async ({ path, clip, fullPage }) => { shots.push(path); tabs.taken = [...(tabs.taken || []), { fullPage, clip }]; tabs.sheets = [...(tabs.sheets || []), copy(drawn)]; }, async close() { this.closed = true; } };
+  return { drawn, closed: false, setContent: async () => { drawn.length = 0; }, setInputFiles: async (where, path) => { opened.push(path); }, evaluate: async (fn, arg) => { if (arg === undefined) return size(fn); drawn.push(copy(arg)); },
+    screenshot: async ({ path, clip, fullPage }) => { if (globalThis.SET.torn) throw new Error("拍不到"); shots.push(path); tabs.taken = [...(tabs.taken || []), { fullPage, clip }]; tabs.sheets = [...(tabs.sheets || []), copy(drawn)]; }, async close() { this.closed = true; } };
 };
 const load = async (page) => vm.runInThisContext("(" + code + ")")(page);
 """
@@ -137,7 +144,7 @@ const camera = { enabled: true, cullingMask: -1, getWorldToScreenPoint: (p) => (
 const cc = { director: { getScene: () => scene }, game: { canvas }, v2: (x, y) => ({ x, y }), ENGINE_VERSION: V3 ? "3.8.8" : "2.4.6",
   view: { getVisibleSize: () => ({ width: 1920, height: 1080 }), getViewportRect: () => ({ x: 200, y: 0, width: 3200, height: 1800 }) }, Camera: V3 ? undefined : { main: camera, cameras: [camera] } };
 const inFrame = side({ cc: world.plain ? undefined : cc, document: { querySelector: () => canvas, body: { get innerText() { return world.page || ""; } } }, get window() { return this; }, innerWidth: 1800, innerHeight: 900 });
-const marks = [];
+const marks = [], framed = [], thick = [];  // 現在畫面上的框；拍的時候框在哪裡、線多粗
 const top_ = { innerWidth: 2000, innerHeight: 1000, document: {
   createElement: () => ({ style: {}, remove() { marks.splice(marks.indexOf(this), 1); } }), documentElement: { appendChild: (mark) => marks.push(mark) },
   querySelectorAll: () => [...marks] } };
@@ -158,8 +165,10 @@ const mouse = { move: async (x, y) => { hand = [x, y]; }, down: async () => {}, 
 const page = { context: () => context, frames: () => [main_, frame], mainFrame: () => main_, url: main_.url, evaluate: inPage, mouse,
   touchscreen: { tap: async (x, y) => { hand = [x, y]; tapped.push([Math.round(x), Math.round(y)]); press(hit()); } },
   bringToFront: async () => { events.push("front"); }, waitForTimeout: async (ms) => { alive(); await sleep(ms); alive(); },
-  screenshot: async ({ path, clip, fullPage } = {}) => { alive(); if (clip || fullPage) throw new Error("看畫面只截整個視窗"); await sleep(80);
-    if (path) { shots.push(path + (marks.length ? " +" + marks.length : "")); events.push(path.split("/").pop()); } return Buffer.from(stake.label.string + "|" + balance.label.string); } };
+  screenshot: async ({ path, clip, fullPage, type } = {}) => { alive(); if (clip || fullPage) throw new Error("看畫面只截整個視窗"); if (world.torn) throw new Error("拍不到"); await sleep(80);
+    if (type === "png") thick.push(...marks.map((mark) => Number(mark.style.cssText.match(/border:(\d+)px solid #FF0000/)[1])));
+    if (type === "png") framed.push(marks.map((mark) => mark.style.cssText.match(/(left|top|width|height):\d+/g).map((each) => Number(each.split(":")[1]))));
+    if (path) shots.push(path + (marks.length ? " +" + marks.length : "")); events.push(path ? path.split("/").pop() : "picture"); return Buffer.from(stake.label.string + "|" + balance.label.string); } };
 const tapped = [];
 const A = { url: "game-a.example.com", stake: "Canvas/Bet/Value", balance: "Canvas/Balance/Value", win: "Canvas/Win/Value", record: "Canvas/OrderID",
   spin: "Canvas/SpinButton", plus: "Canvas/Bet/PlusButton", minus: "Canvas/Bet/MinusButton" };
@@ -254,6 +263,65 @@ class Check(KitCase):
 
     def test_a_place_that_has_no_number_is_named(self):
         self.assertIn("stake", self.run_js('await load(page); show(await refused(() => context.kit.check(page, { ...A, stake: "Canvas/Line" }, DIR)));'))
+
+
+class Mark(KitCase):
+    """登記 Bug 的圖：加好紅框、存成 png、把框拿掉，一次做完。"""
+
+    PAGE = GAME
+    BOXES = "[[120, 340, 400, 90], [5, 6, 70, 80]]"
+    MARK = 'await load(page); const file = await refused2(() => context.kit.mark(page, %s, %s, { dir: DIR%s })); show({ file, shots, framed, drawn: tabs.map((tab) => tab.drawn), taken: tabs.taken || [], opened, left: marks.length, open: tabs.filter((tab) => !tab.closed).length, last: events.at(-1) });'
+    HELP = "const refused2 = async (work) => { try { return await work(); } catch (error) { return error.message; } }; "
+
+    def mark(self, name='"g1-name"', boxes=BOXES, more="", **settings):
+        return self.run_js(self.HELP + self.MARK % (name, boxes, more), **settings)
+
+    def test_on_the_screen(self):
+        got = self.mark()
+        self.assertEqual([got["file"], got["shots"]], ["evidence/g1-name.png", ["C:/run/evidence/g1-name.png +2"]])
+        self.assertEqual(got["framed"], [[[120, 340, 400, 90], [5, 6, 70, 80]]])
+        self.assertEqual([got["left"], got["taken"]], [0, []])  # 框拿掉了，沒有另外開分頁
+
+    def test_on_a_picture_taken_before(self):
+        """畫面已經過去了，只剩暫存檔：框在那一張上，大小跟那一張一樣。"""
+        got = self.mark(more=', from: "look-2.jpg"')
+        self.assertEqual([got["file"], got["shots"], got["opened"]], ["evidence/g1-name.png", ["C:/run/evidence/g1-name.png"], ["C:/run/evidence/look-2.jpg"]])
+        self.assertEqual(got["drawn"][0][0]["marks"], [[120, 340, 400, 90], [5, 6, 70, 80]])
+        self.assertEqual(got["taken"], [{"fullPage": True, "clip": {"x": 0, "y": 0, "width": 1960, "height": 2400}}])
+        self.assertEqual([got["open"], got["last"], got["left"]], [0, "front", 0])
+        self.assertEqual(self.mark(more=', from: "evidence/look-2.jpg"')["opened"], ["C:/run/evidence/look-2.jpg"])
+
+    def test_the_lines_in_the_document_can_be_copied(self):
+        """bugs.md「紅框」寫的兩行照抄就能用；框線的粗細跟 mark_image.py 畫在同樣大小的圖上的相同。"""
+        with open(os.path.join(ROOT, ".claude", "skills", "test-checklist", "bugs.md"), encoding="utf-8") as f:
+            lines = re.findall(r"```js\n(.*?)```", f.read(), re.DOTALL)
+        self.assertEqual(["from:" in line for line in lines], [False, True])
+        same = mark_image.Image.__new__(mark_image.Image)
+        same.width, same.height = 2000, 1000
+        for line in lines:
+            with self.subTest(line):
+                got = self.run_js("await load(page); const file = await (" + line.replace("<S>", "C:/run").strip() + ")(page); show({ file, shots, framed, thick, opened, left: marks.length });")
+                self.assertEqual([got["file"], [name.split(" ")[0] for name in got["shots"]], got["left"]], ["evidence/bug-g1-spin.png", ["C:/run/evidence/bug-g1-spin.png"], 0])
+                self.assertEqual([got["framed"], got["thick"]] if got["framed"] else got["opened"], [[[[120, 340, 400, 90]]], [same.line]] if got["framed"] else ["C:/run/evidence/look-1.jpg"])
+
+    def test_nothing_is_left_behind_when_the_picture_fails(self):
+        for more in ("", ', from: "look-2.jpg"'):
+            with self.subTest(more):
+                got = self.mark(more=more, torn=True)
+                self.assertEqual([got["file"], got["left"], got["open"], got["shots"]], ["拍不到", 0, 0, []])
+
+    def test_what_cannot_be_framed_is_refused(self):
+        for say, given in {
+            "暫存檔名": {"name": '"look-3"'},
+            "沒有寫要框哪裡": {"boxes": "[]"},
+            "左、上、寬、高": {"boxes": "[120, 340, 400, 90]"},
+            "超出圖片.*2000×1000": {"boxes": "[[1900, 20, 200, 40]]"},
+            "超出圖片.*1960×2400": {"boxes": "[[10, 2390, 20, 40]]", "more": ', from: "look-2.jpg"'},
+        }.items():
+            with self.subTest(say):
+                got = self.mark(**given)
+                self.assertRegex(got["file"], say)
+                self.assertEqual([got["shots"], got["left"], got["open"]], [[], 0, 0])
 
 
 class Stakes(KitCase):
@@ -413,9 +481,13 @@ class Steps(KitCase):
         one = got["r"]["bets"]["g1-buy1"]
         self.assertEqual([one["before"], one["win"], [row[1] for row in one["after"]]], ["1,000.00", "30.00", ["1,010.00", "1,010.00"]])
         self.assertEqual([one["line"][0][1:], one["line"][-1][1:]], [["980.00", "0.00"], ["1,010.00", "30.00"]])  # 先扣價格，最後加總贏分
-        for name in ("g1-buy1-0", "g1-buy1-1"):  # 按之前與結算後各一張
-            self.assertIn(f"C:/run/evidence/{name}.jpg", got["shots"])
+        self.assertNotIn("C:/run/evidence/g1-buy1-0.jpg", got["shots"])  # 沒有問題的不存圖
         self.assertRegex(one["at"], r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$")
+
+    def test_the_pictures_of_a_purchase_can_be_kept_afterwards(self):
+        got = self.run_js(self.BUY + 'await kit.steps(page, list, more_); shots.length = 0; tabs.sheets = []; show({ files: await kit.keep(page, ["g1-buy1"]), shots, drawn: drawn() });')
+        self.assertEqual(got["files"], ["evidence/g1-buy1-0.png", "evidence/g1-buy1-1.png"])
+        self.assertEqual([row[1].split("|")[1] for row in got["drawn"]], ["1,000.00", "1,010.00"])  # 按以前、結算後
 
     def test_the_big_picture_is_left_to_finish_and_nothing_is_over_while_it_is_there(self):
         got = self.run_js(self.BUY + "const r = await kit.steps(page, list, more_); show({ r, times });", early=True)
@@ -474,11 +546,15 @@ class Steps(KitCase):
         got = self.run_js(self.FILM % ('page.screenshot = async () => { throw new Error("拍不到"); };', 'until: "StartButton"'), loading=3000)
         self.assertEqual([got["r"]["problem"], got["real"], got["film"], got["r"]["look"]], [None, ["StartButton"], [], []])
 
-    def test_the_name_of_the_film_must_be_said(self):
-        for name in ("true", "[0, 0, 9, 9]"):
+    def test_a_film_only_to_look_at_needs_no_name(self):
+        got = self.run_js('await load(page); const r = await context.kit.steps(page, [{ look: true }, { wait: 900, film: true }, { wait: 900, film: true }], HERE); show({ look: r.look, words: Object.keys(r.words) });')
+        self.assertEqual(got, {"look": ["evidence/look-1.jpg", "evidence/film-2-1.jpg", "evidence/film-3-1.jpg"], "words": ["film-2", "film-3"]})  # 第幾步的
+
+    def test_what_a_film_is_called_is_a_name_or_nothing(self):
+        for name in ("1", "[0, 0, 9, 9]"):
             got = self.run_js("await load(page); show({ say: await refused(() => context.kit.steps(page, [{ press: 'MenuButton', film: " + name + " }], HERE)), real: real() });")
             self.assertEqual(got["real"], [])
-            self.assertIn("film 要寫檔名", got["say"])
+            self.assertIn("film 寫 true", got["say"])
 
     def test_one_way_to_write_all_the_games_of_a_provider(self):  # 每一款只有前面不同
         code = """const every = { url: A.url, stake: "*/Bet/Value", balance: "*/Balance/Value", win: "*/Win/Value", record: "*/Order/OrderID", spin: "*/SpinButton", plus: "*/PlusButton", minus: "*/MinusButton" };
@@ -512,19 +588,41 @@ class Bets(KitCase):
         self.assertRegex(one["at"], r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$")
         self.assertEqual([one["before"] for one in got["r"]["done"]], ["1,000.00", "1,000.30", "999.90", "999.90", "998.90"])
 
-    def test_each_bet_keeps_two_pictures_and_all_are_shown_in_one(self):
+    def test_bets_leave_no_pictures_only_one_look_at_the_end(self):  # 數字讀畫面上的字，不用一注一注存圖
         got = self.run_all(wins=[0.5])
-        names = [f"C:/run/evidence/g1-b{n}-{k}.jpg" for n in range(1, 6) for k in (0, 1)]
-        self.assertEqual(got["shots"], names + ["C:/run/evidence/look-1.jpg"])
-        self.assertEqual(got["r"]["look"], ["evidence/look-1.jpg"])
-        self.assertEqual(got["drawn"][0], ["g1-b1", "0.20|1,000.00", "0.20|1,000.30"])  # 按之前、結算後
-        self.assertEqual(got["drawn"][4], ["g1-b5", "2.00|998.30", "2.00|996.30"])
+        self.assertEqual([got["shots"], got["r"]["look"], got["drawn"]], [["C:/run/evidence/look.jpg"], ["evidence/look.jpg"], []])
+
+    KEEP = 'const kit = await ready(); %s await kit.bets(page, { first: "g1-b1", stakes: "all" }); shots.length = 0; const files = await kit.keep(page, %s); show({ files, shots, drawn: drawn(), open: tabs.filter((tab) => !tab.closed).length });'
+
+    def test_the_pictures_of_a_bet_with_a_problem_can_be_kept(self):
+        got = self.run_js(self.KEEP % ("", '["g1-b2", "g1-b5"]'), wins=[0.5])
+        self.assertEqual(got["files"], [f"evidence/g1-b{n}-{k}.png" for n in (2, 5) for k in (0, 1)])  # 紅框工具只收 png
+        self.assertEqual(got["shots"], ["C:/run/" + file for file in got["files"]])
+        self.assertEqual([row[1] for row in got["drawn"]], ["0.40|1,000.30", "0.40|999.90", "2.00|998.30", "2.00|996.30"])  # 按之前、結算後
+        self.assertEqual(got["open"], 0)
+
+    def test_a_picture_that_is_not_there_is_said_and_nothing_is_kept(self):
+        say = lambda names, before="": self.run_js(self.KEEP.replace("const files = await kit.keep(page, %s);", "const files = await refused(() => kit.keep(page, %s));") % (before, names))
+        for names, word in (('["g1-b1", "g1-b9"]', "g1-b9 沒有圖"), ("[]", "沒有寫"), ('["../g1-b1"]', "沒有圖")):
+            with self.subTest(names):
+                got = say(names)
+                self.assertIn(word, got["files"])
+                self.assertEqual(got["shots"], [])
+        got = say('["g1-b1"]', 'page.screenshot = async (a) => { if (!a.path) throw new Error("拍不到"); };')  # 拍不到不影響下注
+        self.assertIn("g1-b1 沒有圖", got["files"])
+
+    def test_only_the_newest_pictures_are_held(self):  # 不要把每一款遊戲的圖都留在記憶體
+        got = self.run_js("""const kit = await ready(); for (let n = 1; n <= 61; n++) await kit.bets(page, { first: "g1-b" + n, stakes: ["0.20"] });
+          show({ held: kit.shots.size, first: await refused(() => kit.keep(page, ["g1-b1"])), next: await kit.keep(page, ["g1-b2"]) });""")
+        self.assertEqual([got["held"], got["next"]], [60, ["evidence/g1-b2-0.png", "evidence/g1-b2-1.png"]])
+        self.assertIn("只留最近 60 注", got["first"])
 
     def test_the_game_comes_to_the_front_and_the_picture_comes_before_the_press(self):
         events = self.run_all()["events"]
-        for n in range(1, 6):
-            at = events.index(f"g1-b{n}-0.jpg")
-            self.assertEqual([events[at - 1], events[at + 1]], ["front", "SpinButton"])
+        presses = [at for at, name in enumerate(events) if name == "SpinButton"]
+        self.assertEqual(len(presses), 5)
+        for at in presses:
+            self.assertEqual([events[at - 2], events[at - 1], events[at + 1]], ["front", "picture", "picture"])
 
     def test_the_names_of_another_run_are_not_in_the_way(self):  # 同一個瀏覽器接著測別間：檔名在另一個資料夾，可以再從頭編
         got = self.run_js("""const kit = await ready(), one = { first: "g1-b1", stakes: ["0.20"] }, r = [await kit.bets(page, one)];
@@ -569,22 +667,23 @@ class Bets(KitCase):
         self.assertIn("沒有照順序換：應該換到 0.60", got["r"]["problem"])
         self.assertEqual(got["r"]["left"], ["0.60", "1.00", "2.00"])
 
-    # 拍某一張圖的時候，畫面剛好變了
-    WHILE = 'const shoot = page.screenshot; let once = false; page.screenshot = async (a) => { const got = await shoot(a); if (!once && a.path && a.path.includes("%s")) { once = true; %s } return got; };'
+    # 拍第幾張圖的時候，畫面剛好變了。每一注按以前一張、結算後一張
+    WHILE = 'const shoot = page.screenshot; let taken = 0; page.screenshot = async (a) => { const got = await shoot(a); if (++taken === %d) { %s } return got; };'
 
     def test_what_changes_just_before_the_press_stops_it(self):
         for change, why in (('stake.label.string = "2.00";', "投注額應該是 0.40，畫面是 2.00"), ("spin.key.interactable = false;", "下注鍵現在不能按")):
             with self.subTest(why):
-                got = self.run_all(self.WHILE % ("g1-b2-0", change))
+                got = self.run_all(self.WHILE % (3, change))
                 self.assertEqual([got["spins"], self.pressed(got)], [["0.20"], 1])
                 self.assertIn(why, got["r"]["problem"])
                 self.assertEqual(got["r"]["left"], ["0.40", "0.60", "1.00", "2.00"])
 
     def test_money_that_comes_while_the_picture_is_taken_is_read_again(self):
-        got = self.run_all(self.WHILE % ("g1-b1-1", "world.balance += 5; balance.label.string = money(world.balance);"))
+        change = self.WHILE % (2, "world.balance += 5; balance.label.string = money(world.balance);")
+        got = self.run_all(change)
         self.assertIsNone(got["r"]["problem"])
         self.assertEqual([row[1] for row in got["r"]["done"][0]["after"]], ["1,004.80", "1,004.80"])
-        self.assertEqual(got["drawn"][0][2], "0.20|1,004.80")  # 留下的是後來那一張
+        self.assertEqual(self.run_js(self.KEEP % (change, '["g1-b1"]'))["drawn"][1][1], "0.20|1,004.80")  # 留下的是後來那一張
 
     def test_a_stake_not_below_the_balance_is_left_out_and_listed(self):
         got = self.run_all(balance=1)
@@ -603,7 +702,7 @@ class Bets(KitCase):
         got = self.run_all(popup=2)
         self.assertEqual(got["spins"], ["0.20", "0.40"])
         self.assertIn("Canvas/Popup/CloseButton", got["r"]["problem"])
-        self.assertEqual(got["r"]["look"], ["evidence/look.jpg", "evidence/look-1.jpg"])  # 現在的畫面，與前面下好的
+        self.assertEqual(got["r"]["look"], ["evidence/look.jpg"])  # 停下來那時候的畫面
 
     def test_a_round_that_never_ends_stops_the_rest(self):
         got = self.run_all(stuck=2)
@@ -630,7 +729,7 @@ class Bets(KitCase):
 
     def test_the_first_spin_can_be_filmed(self):  # 看動畫：轉動中、停下時、停下以後各要一張
         got = self.run_js(self.FILM % "", wins=[0.5], long=2)  # 第二注很久，也不拍
-        self.assertEqual([got["spins"], got["r"]["problem"], got["r"]["look"]], [["0.20", "0.40"], None, ["evidence/look-1.jpg", "evidence/film-1.jpg"]])
+        self.assertEqual([got["spins"], got["r"]["problem"], got["r"]["look"]], [["0.20", "0.40"], None, ["evidence/look.jpg", "evidence/film-1.jpg"]])
         self.assertEqual(got["shots"][-1], "C:/run/evidence/film-1.jpg")
         film = got["sheets"][-1]
         times = [int(row[0]) for row in film]
@@ -648,7 +747,7 @@ class Bets(KitCase):
 
     def test_a_film_that_fails_does_not_stop_the_bet(self):
         got = self.run_js(self.FILM % 'const shoot = page.screenshot; page.screenshot = async (a) => { if (!a.path) throw new Error("拍不到"); return shoot(a); };', wins=[0.5])
-        self.assertEqual([got["spins"], got["r"]["problem"], got["r"]["look"]], [["0.20", "0.40"], None, ["evidence/look-1.jpg"]])
+        self.assertEqual([got["spins"], got["r"]["problem"], got["r"]["look"]], [["0.20", "0.40"], None, ["evidence/look.jpg"]])
 
     def test_where_to_film_must_be_said_before_anything_is_pressed(self):
         got = self.run_js('const kit = await ready(), say = []; for (const film of [true, [1, 2, 3], [0, 0, 0, 9], ["a", 0, 9, 9]]) say.push(await refused(() => kit.bets(page, { first: "g1-b1", stakes: ["0.20"], film }))); show({ say, spins, shots });')

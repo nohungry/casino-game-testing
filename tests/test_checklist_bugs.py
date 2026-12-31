@@ -229,6 +229,19 @@ class Certain(Registering):
                 self.assertIn("還沒複查", why)
         self.not_written("還沒複查")
 
+    def test_usually_seen_twice_is_enough(self):
+        """工具平常不複查：同一個對象看到兩次，或兩款遊戲各看到一次，就可以登記。只看到一次的一樣要再測。"""
+        path = os.path.join(self.session, "review.json")
+        asked = read_text(path)
+        self.addCleanup(write_text, path, asked)  # 這個資料夾是整組測試共用的
+        os.remove(path)
+        for games, state in ((("G1",), "to_do"), (("G1", "G1"), "to_write"), (("G1", "G2"), "to_write")):
+            with self.subTest(games):
+                self.setUp()
+                for game in games:
+                    self.saw(game)
+                self.assertEqual(self.state()[0], state)
+
     def test_two_games_once_each(self):
         self.saw("G1")
         self.saw("G2")

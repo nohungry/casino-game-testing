@@ -8,7 +8,7 @@
 - Marks：框線上的像素是紅的，其他像素與原圖相同，原圖沒有變。
 - Refusals：每一種擋下各一個樣本；擋下時資料夾裡每一個檔案都跟原本一樣。
 - Speed：一張全螢幕的截圖在幾秒內做完。
-- Document：bugs.md 寫的指令與頁面片段，程式與頁面認得。
+- Document：bugs.md 寫的指令，程式認得。頁面片段在 test_checklist_browser_kit.py。
 """
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -364,7 +364,7 @@ class Refusals(Shots):
         for name, data in (("evidence/shot.jpg", jpeg), ("evidence/named-png.png", jpeg), ("evidence/named-jpg.jpg", good), ("evidence/empty.png", b""),
                            ("evidence/text.png", "不是圖片".encode("utf-8")), ("evidence/shot.webp", b"RIFF" + bytes(40))):
             with self.subTest(name):
-                self.not_read(name, data, "不是 png", "Bug 的截圖存成 png", "已經是 jpg 的，在畫面上重現以後", "bugs.md")
+                self.not_read(name, data, "不是 png", "改用 browser_kit.js 的 mark", "from 寫這一張", "bugs.md")
 
     def test_an_interlaced_png(self):
         self.not_read("evidence/interlaced.png", png(self.rows, 3, packed=interlaced(self.rows, 3), interlace=1), "交錯的 png", "bugs.md")
@@ -543,7 +543,7 @@ class Speed(Shots):
 
 
 class Document(unittest.TestCase):
-    """bugs.md 寫的指令與頁面片段，照抄就能用。"""
+    """bugs.md 寫的指令，照抄就能用。"""
 
     def setUp(self):
         self.text = read_text(BUGS_MD)
@@ -603,37 +603,6 @@ class Document(unittest.TestCase):
         self.assertIn("```text\n" + bug_rules.full_text("甲", ["遊戲一", "遊戲二"], request["text"], lines) + "\n```", self.text)
         write_json(path, {**example, "games": ["遊戲一"]})  # 對照：不認得的欄位會被擋下，上面那一步不是什麼都收
         self.assertRaises(bugs.Refused, bugs.read_request, path, bugs.WRITE, bugs.WRITE_OPTIONAL)
-
-    @unittest.skipUnless(shutil.which("node"), "node not installed")
-    def test_the_page_snippets_add_and_remove_the_boxes(self):
-        import mark_image
-
-        image = mark_image.Image.__new__(mark_image.Image)
-        image.width, image.height = 1920, 1080
-        add, remove = re.findall(r"```js\n(.*?)```", self.text, re.DOTALL)
-        page = r"""
-        const made = [];
-        globalThis.window = { innerWidth: 1920, innerHeight: 1080 };
-        const element = () => ({ style: {}, className: "", remove() { made.splice(made.indexOf(this), 1); } });
-        globalThis.document = {
-          createElement: (tag) => ({ ...element(), tag }),
-          documentElement: { appendChild: (e) => made.push(e) },
-          querySelectorAll: (selector) => made.filter((e) => "." + e.className === selector),
-        };
-        const added = (__ADD__)();
-        const styles = made.map((e) => [e.tag, e.style.cssText]);
-        const removed = (__REMOVE__)();
-        console.log(JSON.stringify({ added, styles, removed, left: made.length, again: (__REMOVE__)() }));
-        """.replace("__ADD__", add.strip()).replace("__REMOVE__", remove.strip())
-        r = subprocess.run(["node", "-e", page], capture_output=True)
-        self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
-        got = json.loads(r.stdout.decode("utf-8").strip().splitlines()[-1])
-        self.assertEqual((got["added"], got["removed"], got["left"], got["again"]), (1, 1, 0, 0))
-        (tag, style), = got["styles"]
-        self.assertEqual(tag, "div")
-        line = f"border:{image.line}px solid #FF0000"  # 粗細跟 mark_image.py 畫在同樣大小的圖上的相同
-        for part in ("position:fixed", "left:120px", "top:340px", "width:400px", "height:90px", "box-sizing:border-box", line, "pointer-events:none"):
-            self.assertIn(part, style.split(";"))
 
 
 if __name__ == "__main__":

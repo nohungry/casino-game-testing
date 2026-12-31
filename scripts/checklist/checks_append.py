@@ -60,7 +60,7 @@ DECISIONS = "decisions.json"
 LAUNCH_FAILURES = 3  # 打不開幾次才能換替補
 # 截圖檔固定的開頭，依副檔名
 IMAGE_STARTS = {".png": b"\x89PNG\r\n\x1a\n", ".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff", ".webp": b"RIFF"}
-LOOK = re.compile(r"look(-\d+)?\.\w+", re.IGNORECASE)  # 看畫面用的暫存檔：同一個檔名一直蓋掉，過一下就是別的畫面
+LOOK = re.compile(r"(look|film)(-\d+)*\.\w+", re.IGNORECASE)  # 看畫面用的暫存檔（film 是連拍的）：同一個檔名一直蓋掉，過一下就是別的畫面
 
 
 def is_place(value):

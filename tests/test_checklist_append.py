@@ -254,7 +254,8 @@ class Append(unittest.TestCase):
             self.assertEqual(call("checks_append.py", verb, "--session", s, *args, stdin="照測試人員說的", home=home).returncode, 0)
 
         self.assertIn("沒有這個證據檔", last_json(add_row(self, s, "case/1", evidence=["evidence/nope.png"]))["problems"][0])
-        self.assertIn("看畫面用的暫存檔", last_json(add_row(self, s, "case/1", evidence=[evidence(s, "look-1.png")]))["problems"][0])
+        for name in ("look-1.png", "film-1.png", "film-3-1.png"):  # 後面兩個是連拍的：整段一張、第 3 步的
+            self.assertIn("看畫面用的暫存檔", last_json(add_row(self, s, "case/1", evidence=[evidence(s, name)]))["problems"][0], name)
         add_row(self, s, "case/1")
         add_row(self, s, "是否有大廳#1")
         says("還沒有任何觀測", "ruling", "--item", "case/1", "--provider", "乙", "--verdict", "pass")  # 只看過甲的
@@ -687,8 +688,8 @@ class Append(unittest.TestCase):
                     self.assertEqual(jsonl(s, "checks.jsonl")[-1]["evidence"], [])
 
     def test_only_the_names_of_the_pictures_that_are_overwritten_are_refused(self):
-        """look、look-1 是看畫面用的暫存檔；名稱裡只是有這幾個字的照收。"""
-        for name in ("lookup.png", "g1-look.png", "look-a.png", "looks-1.png"):
+        """look、look-1 與連拍的 film-1、film-3-1 是看畫面用的暫存檔；名稱裡只是有這幾個字的照收。"""
+        for name in ("lookup.png", "g1-look.png", "look-a.png", "looks-1.png", "g1-film-1.png", "film-a.png", "films-1.png"):
             with self.subTest(name):
                 self.assertEqual(add_row(self, self.s, "case/1", evidence=[evidence(self.s, name)]).returncode, 0)
 

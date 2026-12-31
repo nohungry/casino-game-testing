@@ -117,7 +117,7 @@
 - **還有問題的（`fail`）與要測試人員判斷的（`ask`）才留截圖**：每一站自己的，至少一張。已經正常的（`pass`）不用，在 `text` 寫看到什麼。平常看畫面照 `site.md`「看畫面與留圖」，暫存檔是 `<R>/evidence/look.jpg`。
 - 留的截圖存 png，放 `<R>/evidence/`：`browser_take_screenshot` 的 `type` 寫 `png`，`scale` 寫 `css`，不截整頁，`filename` 寫完整路徑 `<R>/evidence/<檔名>.png`。
 - 檔名自己取：短、不重複、看得出是第幾列、哪一站。例如 `r12-a-spin.png`。
-- **還有問題的畫面，用紅框標出還有問題的地方**，做法照 `bugs.md`「紅框」。畫面還在就先在畫面上加框再截圖；畫面不在了才用下面的指令補框：
+- **還有問題的畫面，用紅框標出還有問題的地方**，照 `bugs.md`「紅框」一次加框、存檔，`dir` 寫 `<R>/evidence`。瀏覽器不能用、手上只有 png 時，才用下面的指令補框：
 
   `python3 scripts/checklist/mark_image.py --session '<R>' --shot 'evidence/<檔名>.png' --box '<x>,<y>,<寬>,<高>'`
 - `fail` 的那一站，`shots` 放的截圖會貼到 Buglist 上：一到三張，有紅框，圖要清楚。

@@ -35,12 +35,18 @@ CHECKS, CHANGES, AUDITS = "checks.jsonl", "plan-changes.jsonl", "audit.jsonl"
 # 逐行紀錄檔，寫過的行不改不刪；後面幾個由 settings.py、bugs.py 寫
 LOGS = (CHECKS, CHANGES, AUDITS, "settings-journal.jsonl", "findings.jsonl", "bugs.jsonl")
 OUTPUT = "checks-validated.json"
-REVIEW_OFF = "review-off.json"  # 有這個檔：測試人員說這次不用再複查（audit.py off 寫的）
+REVIEW = "review.json"  # 測試人員這次要不要複查（audit.py on、off 寫的）；沒有這個檔就是不複查
+
+
+def is_reviewed(session):
+    """這次有附截圖的結果，要不要由另一個代理再看一次截圖。平常不用，測試人員說要才有。"""
+    path = os.path.join(session, REVIEW)
+    return os.path.exists(path) and common.read_json(path)["on"]
 
 
 def reviewed_rows(session):
-    """測試人員說不用再複查時，已經複查過的那幾筆（內容的雜湊）；照常要複查時是 None。"""
-    if not os.path.exists(os.path.join(session, REVIEW_OFF)):
+    """不複查的時候，以前複查過的那幾筆（內容的雜湊）：看到的不同的照常要更正。這次要複查時是 None，有附截圖的都要。"""
+    if is_reviewed(session):
         return None
     return {audit["row_sha256"] for audit in common.read_jsonl(os.path.join(session, AUDITS))[0]}
 
@@ -116,7 +122,7 @@ class Validator:
             "problems": problems,
             "flags": flags,
             "row_sha256": row_sha256,
-            # 算數而且有附截圖的都要複查；沒有附的，複查看不到東西。測試人員說不用再複查以後，只看已經複查過的那幾筆同不同意
+            # 測試人員說這次要複查時，算數而且有附截圖的都要；沒有附的，複查看不到東西。平常不複查，只看以前複查過的那幾筆同不同意
             "needs_audit": bool(row["evidence"]) and not problems and (self.reviewed is None or row_sha256 in self.reviewed),
             "same_images": [],
             "corrects": [],
