@@ -864,12 +864,12 @@ class GeneratorIntegration(Base):
         j = json.loads(p.stdout.strip().splitlines()[-1])
         self.assertEqual(j["code_rejected"], 1)
         self.assertIn("遊戲名稱不符未採用", html)
-        self.assertNotIn("K1", html)
+        self.assertNotIn('<td class="n">K1</td>', html)      # 代碼欄留空（代碼比對的提醒會印清單的值，不算採用）
         # 必綠：名稱一致 → 採用、無警示
         r2 = nrow(1, name="Alpha")
         del r2["code"]
         p, html = self.mk([r2], glist=gl).qa("simple")
-        self.assertIn("K1", html)
+        self.assertIn('<td class="n">K1</td>', html)
         self.assertNotIn("遊戲名稱不符未採用", html)
 
     def test_detail_only_all_green_follows_validator(self):
