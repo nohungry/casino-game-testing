@@ -101,11 +101,18 @@ async (page) => {
 
   // ---- 確認要按的位置 ----
 
+  // 單號旁邊的按鈕（例如「複製」）常常第一注以後才出現，跟這一局結束了沒無關，不看。
+  // 單號跟別的數字、要按的按鈕放在同一層時，分不出哪些是單號旁邊的，就全部都看
+  const besideRecord = (game) => {
+    const home = String(game.record || "").replace(/[^/]*$/, "");
+    return home && ![...NUMBERS, "win", ...PLACES].some((name) => String(game[name]).startsWith(home)) ? [home] : [];
+  };
+
   // 讀一次這款遊戲：投注額、餘額、贏分、單號，與現在有哪些按鈕、哪些不能按
   const read = async (page, game = kit.game) => {
     const paths = Object.fromEntries([...WORDS, ...PLACES].filter((name) => typeof game[name] === "string").map((name) => [name, game[name]]));
     const { got, moved } = await ask(page, game.url, game.read || inGame, { paths });
-    const kept = (list) => (list || []).filter((path) => !(game.ignore || []).some((part) => path.includes(part)));
+    const skip = [...(game.ignore || []), ...besideRecord(game)], kept = (list) => (list || []).filter((path) => !skip.some((part) => path.includes(part)));
     const now = { keys: kept(got.keys), off: kept(got.off), ready: true, boxes: {}, points: {}, lost: [], missing: [] };
     for (const name of [...WORDS, ...PLACES]) {
       if (Array.isArray(game[name])) { now.points[name] = game[name]; continue; }

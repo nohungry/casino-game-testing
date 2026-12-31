@@ -95,6 +95,7 @@ const spin = new Item("SpinButton", { box: [1700, 60, 160, 160], button: true, a
     balance.label.string = money(world.balance);
     win.label.string = money(prize);
     orderNo.label.string = "R" + (++record);
+    if (world.copy) { numberBox.active = true; numberBox.children[0].label.string = orderNo.label.string; }
     if (world.counting === n) for (let k = 0; k <= 8; k++) later(k * 700, () => { win.label.string = money(prize * k / 8); });  // 贏分慢慢加上去，按鈕早就可以按
     if (world.cycling === n) for (let k = 0; k <= 60; k++) later(k * 1000, () => { if (spins.length === n) win.label.string = money(k % 2 ? prize : 1); });
   });
@@ -121,9 +122,11 @@ const keys = [spin, plus, minus, menu];
 const gift = new Item("GiftButton", { on: false, button: true, act: () => {} });
 if (world.blink) (async () => { while (true) { await sleep(900); if (spins.length) gift.active = !gift.active; } })();
 const popup = new Item("Popup", { on: false, children: [new Item("Text", { text: "連線異常" }), new Item("CloseButton", { button: true, act: () => {} })] });
+// 有的遊戲第一注結算以後才有單號，旁邊多一個「複製」，之後一直都在
+const numberBox = new Item("Order", { on: false, children: [new Item("OrderID", { text: "" }), new Item("CopyButton", { button: true, act: () => {} })] });
 const scene = new Item("Scene", { children: [new Item("Canvas", { children: [
   new Item("Bet", { children: [stake, plus, minus] }), new Item("Balance", { children: [balance] }), new Item("Win", { children: [win] }),
-  orderNo, spin, menu, popup, gift, new Item("Tip", { text: "看不見的字", opacity: 0 }), new Item("Off", { on: false, children: [new Item("Text", { text: "關著的字" })] }),
+  orderNo, spin, menu, popup, gift, numberBox, new Item("Tip", { text: "看不見的字", opacity: 0 }), new Item("Off", { on: false, children: [new Item("Text", { text: "關著的字" })] }),
   new Item("Line", { text: "第一行" }), new Item("Line", { text: "第二行" }),
 ] })] });
 const canvas = { width: 3600, height: 1800, getBoundingClientRect: () => ({ left: 0, top: 0, right: 1800, bottom: 900, width: 1800, height: 900 }) };
@@ -445,6 +448,17 @@ class Bets(KitCase):
         self.assertIn("Canvas/GiftButton", got["r"]["problem"])  # 停下來，並說是哪一個
         got = self.run_js('const kit = await ready({ ...A, ignore: ["GiftButton"] }); const r = await kit.bets(page, { first: "g1-b1", stakes: "all" }); show({ r, spins });', blink=True)
         self.assertEqual([len(got["spins"]), got["r"]["problem"]], [5, None])
+
+    def test_a_button_beside_the_number_of_the_bet_is_left_out(self):
+        code = 'const kit = await ready({ ...A, record: "Canvas/Order/OrderID" }); const r = await kit.bets(page, { first: "g1-b1", stakes: "all" }); show({ r, spins });'
+        got = self.run_js(code, copy=True)
+        self.assertEqual([len(got["spins"]), got["r"]["problem"], got["r"]["done"][0]["record"]], [5, None, "R101"])
+        got = self.run_js(code, copy=True, popup=2)  # 別的地方多出按鈕，一樣停下來
+        self.assertEqual(got["spins"], ["0.20", "0.40"])
+        self.assertIn("Canvas/Popup/CloseButton", got["r"]["problem"])
+        got = self.run_all(copy=True)  # 單號跟下注鍵寫在同一層：分不出哪些是單號旁邊的，全部都看
+        self.assertEqual(got["spins"], ["0.20"])
+        self.assertIn("Canvas/Order/CopyButton", got["r"]["problem"])
 
     def test_a_new_button_between_two_bets_stops_before_pressing(self):
         got = self.run_all("later(5600, () => { gift.active = true; });")
