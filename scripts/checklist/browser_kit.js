@@ -7,6 +7,7 @@
 //   stakes(page)                     把可選的投注額一格一格走一遍，拼成一張圖
 //   bets(page, { first, stakes })    一注一注下完：每一注先核對、只按一次、看到結算才換下一注；有不對就停
 //   set(page, 投注額)                把投注額換回某一種
+//   steps(page, [步驟……], { url, dir })  這款遊戲的其他步驟一次做完：開始、選單、紀錄、購買免費遊戲
 //   pages(page, { site, dir, pages })  後台一頁一頁打開、填條件、按查詢、等結果回來、把數字讀出來
 //   more(page)                       上一件事還沒做完時，接著等、接著拿
 //
@@ -20,7 +21,7 @@ async (page) => {
   // ---- 讀遊戲畫面 ----
 
   // 在遊戲的框架裡執行。走一遍場景，只收看得到的；不按任何東西
-  const inGame = ({ paths, all }) => {
+  const inGame = ({ paths, all, ends }) => {
     const cc = window.cc, scene = cc && cc.director && cc.director.getScene && cc.director.getScene();
     if (!scene) return null;
     const parts = (node) => node._components || node.components || [];
@@ -70,12 +71,16 @@ async (page) => {
     };
     walk(scene, "");
     const keys = [...nodes].filter(([, node]) => key(node) || /btn|button/i.test(node.name));
-    const seen = {};
+    // 路徑的結尾是這一段的
+    const ending = (want) => [...nodes].filter(([path]) => path === want || path.endsWith("/" + want));
+    const about = (node) => ({ text: said(node), box: box(node), on: on(node) }), seen = {}, many = {};
     for (const [name, path] of Object.entries(paths || {})) {
-      const node = nodes.get(path);
-      seen[name] = node ? { text: said(node), box: box(node), on: on(node) } : null;
+      // 開頭寫 */ 的只給結尾：剛好一個才算找到
+      const found = path.startsWith("*/") ? ending(path.slice(2)) : nodes.has(path) ? [[path, nodes.get(path)]] : [];
+      seen[name] = found.length === 1 ? about(found[0][1]) : null;
+      if (found.length > 1) many[name] = found.length;
     }
-    return { seen, keys: keys.map(([path]) => path), off: keys.filter(([, node]) => !on(node)).map(([path]) => path),
+    return { seen, many, ...(ends && { found: Object.fromEntries(ends.map((want) => [want, ending(want).map(([path, node]) => ({ path, ...about(node) }))])) }), keys: keys.map(([path]) => path), off: keys.filter(([, node]) => !on(node)).map(([path]) => path),
       ...(all && { texts: [...nodes].filter(([, node]) => said(node)).map(([path, node]) => [path, said(node), box(node)]), buttons: keys.map(([path, node]) => [path, on(node), box(node)]) }) };
   };
 
@@ -105,7 +110,7 @@ async (page) => {
   // 單號跟別的數字、要按的按鈕放在同一層時，分不出哪些是單號旁邊的，就全部都看
   const besideRecord = (game) => {
     const home = String(game.record || "").replace(/[^/]*$/, "");
-    return home && ![...NUMBERS, "win", ...PLACES].some((name) => String(game[name]).startsWith(home)) ? [home] : [];
+    return home && ![...NUMBERS, "win", ...PLACES].some((name) => String(game[name]).startsWith(home)) ? [home.replace(/^\*/, "")] : [];
   };
 
   // 讀一次這款遊戲：投注額、餘額、贏分、單號，與現在有哪些按鈕、哪些不能按
@@ -120,7 +125,8 @@ async (page) => {
       const one = (got.seen && got.seen[name]) || own, place = PLACES.includes(name);
       if (!place) now[name] = one ? one.text : null;
       if (!one || (place && !one.box) || (NUMBERS.includes(name) && Number.isNaN(num(one.text)))) {
-        if (place || NUMBERS.includes(name)) now.lost.push(`${name}（${game[name] || "沒有寫"}）`);
+        const many = got.many && got.many[name] ? `，有 ${got.many[name]} 個` : "";
+        if (place || NUMBERS.includes(name)) now.lost.push(`${name}（${game[name] || "沒有寫"}${many}）`);
         else if (game[name]) now.missing.push(`${name}（${game[name]}）`);
         continue;
       }
@@ -133,6 +139,7 @@ async (page) => {
 
   const picture = (page, name) => page.screenshot({ path: name && `${kit.dir}/${name}.jpg`, type: "jpeg", quality: 60, scale: "css" });
   const windowOf = (page) => page.evaluate(() => [innerWidth, innerHeight]);
+  const touch = () => Boolean(kit.game && kit.game.touch);
   const free = () => { if (kit.job && !kit.job.finished) throw new Error(`上一件事（${kit.job.doing}）還沒做完，先用 more 拿完`); };
 
   kit.check = async (page, game, dir) => {
@@ -157,7 +164,7 @@ async (page) => {
     } finally {
       await page.evaluate(() => { document.querySelectorAll(".checklist-kit-mark").forEach((mark) => mark.remove()); });
     }
-    Object.assign(kit, { game, window: await windowOf(page), list: null });
+    Object.assign(kit, { game, window: await windowOf(page), list: null, main: { keys: now.keys, off: now.off } });
     return { read: Object.fromEntries(WORDS.filter((name) => now[name] !== null).map((name) => [name, now[name]])), points: now.points, missing: now.missing, look: ["evidence/look.jpg"] };
   };
 
@@ -174,7 +181,9 @@ async (page) => {
     const job = kit.job;
     if (!job) throw new Error("沒有在做的事");
     const until = Date.now() + wait * 1000;
-    while (!job.finished && Date.now() < until) await page.waitForTimeout(250);
+    // 做到一半離開遊戲，那個分頁會關掉：換一個還開著的來等
+    const closed = () => Boolean(page.isClosed && page.isClosed());
+    while (!job.finished && Date.now() < until) await (closed() ? context.pages()[0] : page).waitForTimeout(250).catch((error) => { if (!closed()) throw error; });
     const { sent, ...shown } = job;
     job.sent = job.done.length;
     return { ...shown, done: job.done.slice(again ? 0 : sent) };
@@ -202,7 +211,7 @@ async (page) => {
                 cut.getContext("2d").drawImage(image, x, y, wide, high, 0, 0, wide * zoom, high * zoom);
               }
             }
-          }, { ...row, zoom: kit.game.touch ? 2 : 1 });
+          }, { zoom: touch() ? 2 : 1, ...row });
         }
         const name = `look-${from / most + 1}`;
         // 只截到最後一列：手機畫面的分頁很長，下面全是空白
@@ -215,7 +224,7 @@ async (page) => {
       }
     } finally {
       await tab.close();
-      await page.bringToFront();
+      if (!page.isClosed || !page.isClosed()) await page.bringToFront();
     }
     return files;
   };
@@ -227,7 +236,7 @@ async (page) => {
   // ---- 投注額 ----
 
   const press = async (page, [x, y]) => {
-    if (kit.game.touch) return page.touchscreen.tap(x, y);
+    if (touch()) return page.touchscreen.tap(x, y);
     await page.mouse.move(x, y);
     await page.waitForTimeout(100);
     await page.mouse.down();
@@ -315,23 +324,28 @@ async (page) => {
   const differ = (before, now) => [...now.filter((path) => !before.includes(path)).map((path) => "多了 " + path), ...before.filter((path) => !now.includes(path)).map((path) => "少了 " + path)];
   const same = (before, now) => !differ(before.keys, now.keys).length && !differ(before.off, now.off).length;
 
-  // 按一次，然後只看不按，看到結算為止：數字變過、按鈕都回到按以前的樣子、餘額隔 2.5 秒讀兩次一樣
+  // 按一次，然後只看不按，看到結算為止
   const round = async (page, bet, before) => {
-    const QUIET = 45000, LONGEST = 600000;
-    const began = Date.now(), ms = () => Date.now() - began, odd = new Set();
+    const began = Date.now();
     bet.at = new Date(began).toLocaleString("sv-SE");
     await press(page, before.points.spin);
-    let last = before, numberAt = 0, winAt = 0, restAt = null, changed = false, front = false;
+    return finish(page, bet, before, { began });
+  };
+
+  // 看到結算為止：數字變過、按鈕都回到按以前的樣子、餘額隔 2.5 秒讀兩次一樣。each 是每看一次要做的事，說有東西蓋在上面就還沒結束
+  const finish = async (page, bet, before, { began, last = before, quiet: QUIET = 45000, each = async () => false }) => {
+    const LONGEST = 600000, from = Date.now() - began, ms = () => Date.now() - began, odd = new Set();
+    let numberAt = from, winAt = from, restAt = null, changed = bet.line.length > 0, front = false;
     while (true) {
       await page.waitForTimeout(100);
-      const now = await read(page), t = ms(), rest = same(before, now) && !now.lost.length;
+      const covered = await each(), now = await read(page), t = ms(), rest = !covered && same(before, now) && !now.lost.length;
       const money = now.balance !== last.balance, win = now.win !== last.win;
       if (money || win) bet.line.push([t, now.balance, now.win]);
       if (win) winAt = t;
       if (money || win || now.record !== last.record) { numberAt = t; odd.clear(); }
       if (!rest) { bet.busy = true; restAt = null; differ(before.keys, now.keys).forEach((one) => odd.add(one)); }
       else if (restAt === null || money) restAt = t;
-      changed = changed || bet.busy || numberAt > 0;
+      changed = changed || bet.busy || numberAt > from;
       last = now;
       // 看不出來有沒有在轉的遊戲多等一會；贏分一直輪流顯示的，餘額停住 15 秒就算
       const need = bet.busy ? 2500 : 8000, still = restAt === null ? 0 : t - restAt;
@@ -342,9 +356,9 @@ async (page) => {
           return { shot, now: end };
         }
       }
-      if (!changed && t > 5000 && !front) { front = true; await page.bringToFront(); }
+      if (!changed && t - from > 5000 && !front) { front = true; await page.bringToFront(); }
       if (t - numberAt > QUIET && !changed) throw new Error(`${QUIET / 1000} 秒畫面都沒有變`);
-      if (t - numberAt > QUIET || t > LONGEST) throw new Error(`${Math.round(t / 1000)} 秒還等不到結算` + (odd.size ? `，按鈕跟按以前不一樣：${[...odd].join("、")}` : ""));
+      if (t - numberAt > QUIET || t - from > LONGEST) throw new Error(`${Math.round(t / 1000)} 秒還等不到結算` + (odd.size ? `，按鈕跟按以前不一樣：${[...odd].join("、")}` : ""));
     }
   };
 
@@ -413,6 +427,182 @@ async (page) => {
       await page.waitForTimeout(2000);
       const end = (await read(page)).balance;
       if (balance !== null && end !== balance) throw new Error(`上一注結算以後，餘額又變了：${balance} 變成 ${end}`);
+    });
+  };
+
+  // ---- 這款遊戲的其他步驟 ----
+
+  const PARTS = ["if", "press", "bet", "until", "gone", "rest", "wait", "read", "look", "limit"], HIGHEST = /max_?(bet|stake)|(bet|stake)_?max|all_?in/i;
+  const tail = (path) => String(path).split("/").pop();
+
+  // 現在看得到的、路徑結尾是這一段的。寫成 [結尾, 字] 的，還要上面的字相同（字可以寫成 /…/）
+  const shown = async (run, want) => {
+    const [name, text] = [].concat(want), { got, moved } = await ask(run.page, run.url, inGame, { ends: [name] });
+    return got.found[name].filter((one) => text === undefined || (text.test ? text.test(one.text || "") : one.text === String(text)))
+      .map((one) => ({ ...one, box: one.box && moved(one.box), point: one.box && middle(moved(one.box)) }));
+  };
+
+  // 下注鍵只給 bets 按，押到最高的都不按
+  const barred = (path) => HIGHEST.test(tail(path)) || (kit.game && typeof kit.game.spin === "string" ? tail(path) === tail(kit.game.spin) : /spin/i.test(tail(path)));
+  const allowed = async (run, { path, point }) => {
+    if (path || !kit.game) return;
+    const spins = Array.isArray(kit.game.spin) ? [[kit.game.spin[0] - 40, kit.game.spin[1] - 40, 80, 80]] : (await shown(run, tail(kit.game.spin)).catch(() => [])).map((one) => one.box);
+    if (spins.some((box) => box && point[0] >= box[0] && point[0] <= box[0] + box[2] && point[1] >= box[1] && point[1] <= box[1] + box[3])) throw new Error(`不能按 ${point.join(", ")}：那裡是下注鍵，下注只用 bets`);
+  };
+
+  // 要點一下才會關的畫面（例如大獎）：出現滿 6 秒，等它跑完了才點。還在畫面上就回傳 true
+  const covers = async (run) => {
+    let there = false;
+    for (const one of run.tap) {
+      const rows = await shown(run, one.want).catch(() => []);
+      if (!rows.length) { one.since = null; continue; }
+      there = true;
+      one.since = one.since || Date.now();
+      if (Date.now() - one.since < 6000 || Date.now() - (one.last || 0) < 3000) continue;
+      one.last = Date.now();
+      await allowed(run, { point: one.at });
+      await press(run.page, one.at);
+      run.taps += 1;
+    }
+    return there;
+  };
+
+  // 已經買了、還沒轉完的：做別的步驟的時候，餘額或贏分變了也記下來
+  const follow = async (run) => {
+    for (const one of Object.values(kit.open || {}).filter(({ bet }) => !bet.after)) {
+      const now = await read(run.page).catch(() => null);
+      if (!now || now.balance === null || (now.balance === one.last.balance && now.win === one.last.win)) continue;
+      one.bet.line.push([Date.now() - one.began, now.balance, now.win]);
+      one.last = now;
+    }
+  };
+
+  // 每 0.2 秒看一次，等到為止
+  const waitFor = async (run, limit, say, test) => {
+    const end = Date.now() + limit * 1000;
+    let why = "";
+    while (true) {
+      try {
+        const got = await test();
+        if (got) return got;
+        why = "";
+      } catch (error) { why = `（${error.message}）`; }
+      if (Date.now() >= end) throw new Error(`等了 ${limit} 秒，${say}${why}`);
+      await covers(run);
+      await follow(run);
+      await run.page.waitForTimeout(200);
+    }
+  };
+
+  // 等到看得到、能按、位置停住了，才按一次
+  const pressIt = async (run, what, limit, first) => {
+    let one = Array.isArray(what) ? { path: null, point: what } : null, place = "";
+    one = one || await waitFor(run, limit, `還不能按「${what}」`, async () => {
+      const rows = await shown(run, what), before = place;
+      if (rows.length > 1) throw new Error(`有 ${rows.length} 個，要寫長一點：${rows.map(({ path }) => path).join("、")}`);
+      place = rows.length ? String(rows[0].point) : "";
+      if (rows.length && !rows[0].on) throw new Error("它是不能按的樣子");
+      return rows.length && place === before ? rows[0] : null;
+    });
+    await allowed(run, one);
+    await first();
+    await press(run.page, one.point);
+    return { path: one.path, point: one.point };
+  };
+
+  const cash = async (run) => (kit.game ? num((await read(run.page).catch(() => ({}))).balance) : NaN);
+
+  kit.steps = async (page, steps, { url, dir, area, tap = [], wait } = {}) => {
+    free();
+    const bought = context.checklistPressed = context.checklistPressed || new Set();
+    // 全部看過，有一個不能做就都不做
+    steps.forEach((step, at) => {
+      const n = `第 ${at + 1} 步`;
+      if (typeof step === "function") return;
+      const odd = Object.keys(step).filter((part) => !PARTS.includes(part));
+      if (odd.length) throw new Error(`${n} 看不懂：${odd.join("、")}。可以寫的有 ${PARTS.join("、")}`);
+      if (typeof step.press === "string" && barred(step.press)) throw new Error(`${n} 不能按「${step.press}」：下注只用 bets，押到最高的不按`);
+      if (step.bet && !step.press) throw new Error(`${n} 寫了 bet，沒有寫 press`);
+      if (step.bet && bought.has(step.bet)) throw new Error(`${step.bet} 已經按過一次，沒有再按；再買一次就換檔名`);
+      if ((step.bet || step.rest) && !kit.main) throw new Error(`${n} 以前，先在主畫面用 check 確認過`);
+      if (step.rest && !(kit.open || {})[step.rest] && !steps.slice(0, at).some((one) => one.bet === step.rest)) throw new Error(`${n} 的 ${step.rest} 沒有買過`);
+    });
+    if (dir) kit.dir = dir;
+    if (!url || !kit.dir) throw new Error("要寫 url 與 dir");
+    kit.open = kit.open || {};
+    const run = { page, url, taps: 0, tap: tap.map(([want, at]) => ({ want, at })) };
+
+    return start(page, "steps", wait, async (job) => {
+      const rows = [], small = area && area[2] * 2 <= (await windowOf(page))[0];
+      Object.assign(job, { left: steps.length, bets: {} });
+      const one = async (step, n, mark) => {
+        if (typeof step === "function") {
+          const got = await step(run.page);
+          if (got && typeof got.frames === "function") run.page = got;
+          else if (got !== undefined) mark.got = got;
+          return;
+        }
+        const limit = step.limit || 30;
+        if (step.if && !(await shown(run, step.if).catch(() => [])).length) { mark.skipped = true; return; }
+        if (step.press) {
+          const had = step.bet ? NaN : await cash(run);
+          mark.press = await pressIt(run, step.press, limit, async () => {
+            if (!step.bet) return;
+            const before = await read(run.page), bet = { name: step.bet, at: null, before: before.balance, line: [], after: null, win: null, record: null, busy: false };
+            await picture(run.page, step.bet + "-0");
+            bought.add(step.bet);
+            const began = Date.now();
+            bet.at = new Date(began).toLocaleString("sv-SE");
+            kit.open[step.bet] = { bet, began, before: { ...before, ...kit.main }, last: before };
+            job.bets[step.bet] = bet;
+          });
+          mark.had = had;
+        }
+        if (step.until) await waitFor(run, limit, `沒有看到「${[].concat(step.until).join("」是「")}」`, async () => (await shown(run, step.until)).length);
+        if (step.gone) await waitFor(run, limit, `「${[].concat(step.gone).join("」是「")}」還在`, async () => !(await shown(run, step.gone)).length);
+        if (step.wait) await run.page.waitForTimeout(step.wait);
+        if (step.rest) {
+          const { bet, ...open } = kit.open[step.rest];
+          job.bets[step.rest] = bet;
+          await finish(run.page, bet, open.before, { began: open.began, last: open.last, quiet: 180000, each: () => covers(run) });
+          bet.line = short(bet.line);
+        }
+        if (mark.had !== undefined) {
+          const has = await cash(run), had = mark.had;
+          delete mark.had;
+          if (has < had) throw new Error(`按了「${step.press}」以後餘額變少：${had} 變成 ${has}。先查注單；這一下本來就會扣錢的，要寫 bet`);
+        }
+        if (step.read === true) mark.read = Object.fromEntries(Object.entries(await read(run.page)).filter(([name]) => WORDS.includes(name)));
+        else if (step.read) {
+          mark.read = {};
+          for (const want of step.read) { const texts = (await shown(run, want)).map(({ text }) => text); mark.read[want] = texts.length > 1 ? texts : texts.length ? texts[0] : null; }
+        }
+        if (step.look) {
+          const name = step.look === true ? "" : step.look, file = name || (small ? "" : `look-${n}`), shot = await picture(run.page, file);
+          if (small) rows.push({ text: `${n} ${name}`.trim(), zoom: 1, cuts: [{ jpeg: shot.toString("base64"), boxes: [area] }] });
+          else job.look.push(`evidence/${file}.jpg`);
+        }
+      };
+      let problem = null;
+      try {
+        for (const [at, step] of steps.entries()) {
+          const from = Date.now(), mark = { n: at + 1, at: new Date(from).toLocaleTimeString("sv-SE") }, taps = run.taps;
+          try {
+            await one(step, at + 1, mark);
+          } catch (error) {
+            throw new Error(`第 ${at + 1} 步：${error.message}`);
+          }
+          mark.ms = Date.now() - from;
+          if (run.taps > taps) mark.taps = run.taps - taps;
+          job.done.push(mark);
+          job.left -= 1;
+        }
+      } catch (error) {
+        problem = error;
+        await picture(run.page, "look").then(() => job.look.push("evidence/look.jpg"), () => {});
+      }
+      await sheet(run.page, rows, 6).then((files) => job.look.push(...files), (error) => { problem = problem || error; });
+      if (problem) throw problem;
     });
   };
 

@@ -78,7 +78,7 @@ class Item {
 }
 let busy = false, record = 100;
 const events = [];  // 照順序發生的事：切到最前面、存圖、按了哪個按鈕
-const press = (item) => { events.push(item.name); if (item.key.interactable) item.act(); };
+const press = (item) => { events.push(item.name); if (!item.key || item.key.interactable) item.act(); };
 const stake = new Item("Value", { box: [1300, 60, 120, 40], text: world.stakes[world.at] });
 const balance = new Item("Value", { box: [300, 60, 200, 40], text: money(world.balance) });
 const win = new Item("Value", { box: [800, 60, 200, 40], text: "<color=#fff>0.00</color>" });
@@ -148,9 +148,10 @@ const main_ = { url: () => "https://dev-demo.example.com/play", evaluate: inPage
 const frame = { url: () => "https://game-a.example.com/slot?login=ONLYINURL", evaluate: async (...a) => { alive(); return inFrame(...a); },
   frameElement: async () => ({ boundingBox: async () => ({ x: 100, y: 50, width: 1800, height: 900 }) }) };
 let hand = [0, 0];
+const covers = [popup], more = [];  // 蓋在上面的視窗；主畫面上別的按鈕
 const hit = () => {  // 滑鼠現在指到哪個按鈕：用頁面的位置倒算回遊戲的座標
   const x = (hand[0] - 100 - 100) / 1600 * 1920, y = (900 - (hand[1] - 50)) / 900 * 1080;
-  const buttons = popup.active ? [popup.children[1]] : keys;
+  const cover = covers.find((one) => one.active), buttons = cover ? cover.children.filter((one) => one.active && one.act) : [...keys, ...more];
   return buttons.find(({ box: [left, bottom, wide, high] }) => x >= left && x <= left + wide && y >= bottom && y <= bottom + high);
 };
 const mouse = { move: async (x, y) => { hand = [x, y]; }, down: async () => {}, up: async () => { alive(); const item = hit(); if (item) press(item); } };
@@ -298,6 +299,150 @@ class Stakes(KitCase):
 
     def test_the_places_must_be_checked_first(self):
         self.assertIn("check", self.run_js("await load(page); show(await refused(() => context.kit.stakes(page)));"))
+
+
+# 主畫面以外的樣子：開始的畫面、選單打開的投注紀錄、購買免費遊戲的視窗、轉完以後要點一下才會關的大獎畫面
+SCREENS = GAME + r"""
+const times = {};
+const close = (what) => new Item("CloseButton", { box: [1500, 900, 60, 60], button: true, act: () => { what().active = false; } });
+const title = new Item("Title", { on: false, children: [new Item("StartButton", { on: !world.loading, box: [860, 200, 200, 80], button: true, act: () => { title.active = false; } })] });
+const history = new Item("History", { on: false, children: [new Item("Row", { text: "R100 0.20" }), close(() => history)] });
+const freeLeft = new Item("Left", { text: "" }), free_ = new Item("Free", { on: false, children: [freeLeft] });
+const big = new Item("BigWin", { on: false, children: [new Item("Light", { box: [0, 0, 1920, 1080], act: () => { times.tap = clock; big.active = false; world.balance += 30; balance.label.string = money(world.balance); keys.forEach((item) => { item.key.interactable = true; }); buy.active = true; } })] });
+const pay = () => {
+  shop.active = false; buy.active = false; world.balance -= 20; balance.label.string = money(world.balance); win.label.string = "0.00";
+  keys.forEach((item) => { item.key.interactable = false; });
+  free_.active = true;
+  for (let k = 0; k <= 3; k++) later(k * 3000, () => { freeLeft.label.string = String(3 - k); win.label.string = money(k * 10); });
+  later(10000, () => { free_.active = false; big.active = true; times.big = clock; if (world.early) { keys.forEach((item) => { item.key.interactable = true; }); buy.active = true; } });
+};
+const shop = new Item("Shop", { on: false, children: [new Item("Price", { text: "20.00" }), new Item("BuyNow", { box: [900, 300, 200, 80], button: true, act: pay }), close(() => shop)] });
+const buy = new Item("BuyButton", { box: [500, 200, 150, 80], button: true, act: () => later(400, () => { shop.active = true; }) });
+const top_bet = new Item("MaxBetButton", { box: [1100, 200, 80, 40], button: true, act: () => {} });
+const twins = [0, 1].map((n) => new Item("TwinButton", { box: [200 + n * 200, 400, 80, 40], button: true, act: () => {} }));
+const fee = new Item("FeeButton", { box: [700, 400, 80, 40], button: true, act: () => { world.balance -= 1; balance.label.string = money(world.balance); } });
+menu.act = () => later(700, () => { history.active = true; });
+scene.children[0].children.push(title, history, free_, big, shop, buy, top_bet, ...twins.map((one, n) => new Item("Side" + n, { children: [one] })), fee);
+covers.unshift(title, history, shop, big); more.push(buy, top_bet, ...twins, fee);
+title.active = Boolean(world.loading); if (world.loading) later(world.loading, () => { title.children[0].active = true; });
+const HERE = { url: A.url, dir: DIR, area: [700, 50, 500, 900] };
+const did = (r) => r.done.map(({ n, press, read }) => [n, press && press.path, read]);
+const real = () => events.filter((name) => /^[A-Z]/.test(name));
+"""
+
+
+class Steps(KitCase):
+    PAGE = SCREENS
+
+    def test_a_list_of_steps_is_done_in_one_call(self):
+        got = self.run_js("""await load(page); const r = await context.kit.steps(page, [
+          { press: "StartButton", until: "SpinButton", look: "g1-main" }, { press: "MenuButton", until: "History", read: ["History/Row"], look: "g1-history" },
+          { press: "History/CloseButton", gone: "History", look: true } ], HERE); show({ r, did: did(r), real: real(), shots, drawn: drawn() });""", loading=5000)
+        self.assertEqual([got["r"]["finished"], got["r"]["problem"]], [True, None])
+        self.assertEqual(got["real"], ["StartButton", "MenuButton", "CloseButton"])  # 等到看得到才按，每一個只按一次
+        self.assertEqual(got["did"], [[1, "Canvas/Title/StartButton", None], [2, "Canvas/MenuButton", {"History/Row": "R100 0.20"}], [3, "Canvas/History/CloseButton", None]])
+        self.assertEqual(got["shots"], ["C:/run/evidence/g1-main.jpg", "C:/run/evidence/g1-history.jpg", "C:/run/evidence/look-1.jpg"])
+        self.assertEqual([row[0] for row in got["drawn"]], ["1 g1-main", "2 g1-history", "3"])  # 拼在一張，看一次就好
+        self.assertEqual(got["r"]["look"], ["evidence/look-1.jpg"])
+
+    def test_pictures_as_wide_as_the_window_are_not_put_together(self):  # 拼在一起字會太小
+        got = self.run_js('await load(page); show(await context.kit.steps(page, [{ look: "g1-main" }, { look: true }], { url: A.url, dir: DIR }));')
+        self.assertEqual(got["look"], ["evidence/g1-main.jpg", "evidence/look-2.jpg"])
+
+    def test_something_that_never_comes_stops_the_rest(self):
+        got = self.run_js("""await load(page); const r = await context.kit.steps(page, [
+          { press: "MenuButton", until: "Settings", limit: 5 }, { press: "BuyButton" } ], HERE); show({ r, real: real(), shots });""")
+        self.assertIn("第 1 步", got["r"]["problem"])
+        self.assertIn("Settings", got["r"]["problem"])
+        self.assertEqual([got["real"], got["r"]["left"]], [["MenuButton"], 2])  # 停下來的那一步也還沒做完
+        self.assertIn("evidence/look.jpg", got["r"]["look"])  # 停下來那時候的畫面
+
+    def test_the_spin_and_the_highest_stake_are_never_pressed(self):  # 下注只用 bets
+        for what in ('"SpinButton"', "[1683, 833]", '"MaxBetButton"'):
+            with self.subTest(what=what):
+                got = self.run_js("const kit = await ready(); const say = await refused(async () => { const r = await kit.steps(page, [{ press: 'MenuButton' }, { press: " + what + " }], HERE); throw new Error(r.problem); }); show({ say, spins, real: real() });")
+                self.assertEqual(got["spins"], [])
+                self.assertNotIn("SpinButton", got["real"])
+                self.assertNotIn("MaxBetButton", got["real"])
+                self.assertIn("不能按", got["say"])
+                self.assertEqual(got["real"], ["MenuButton"] if what.startswith("[") else [])  # 看名稱就知道不能按的，前面的也不做
+
+    def test_a_list_that_cannot_be_done_is_refused_before_anything_is_pressed(self):
+        for steps, word in (('[{ press: "MenuButton" }, { press: "SpinButton" }]', "不能按"), ('[{ press: "MenuButton" }, { pres: "BuyButton" }]', "pres"), ('[{ press: "BuyButton", bet: "g1-buy1" }]', "check"), ('[{ press: "MenuButton" }, { rest: "g1-buy9" }]', "check")):
+            with self.subTest(steps=steps):
+                got = self.run_js("await load(page); show({ say: await refused(() => context.kit.steps(page, " + steps + ", HERE)), real: real() });")
+                self.assertIn(word, got["say"])
+                self.assertEqual(got["real"], [])
+        self.assertIn("g1-buy9 沒有買過", self.run_js('const kit = await ready(); show(await refused(() => kit.steps(page, [{ rest: "g1-buy9" }], HERE)));'))
+
+    def test_a_button_that_is_still_moving_or_cannot_be_pressed_yet_is_waited_for(self):
+        slide = """const from = clock, shift = () => Math.max(0, 600 - (clock - from) / 5); buy.convertToWorldSpaceAR = (p) => ({ x: 575 + shift() + p.x, y: 240 + p.y }); """
+        lock = "buy.key.interactable = false; later(4000, () => { buy.key.interactable = true; }); "
+        for before in (slide, lock):
+            with self.subTest(before=before):
+                got = self.run_js("await load(page); " + before + 'const r = await context.kit.steps(page, [{ press: "BuyButton", until: "Shop" }], HERE); show({ r, real: real() });')
+                self.assertEqual([got["r"]["problem"], got["real"]], [None, ["BuyButton"]])
+        got = self.run_js("await load(page); buy.key.interactable = false; " + 'const r = await context.kit.steps(page, [{ press: "BuyButton", limit: 3 }], HERE); show({ r, real: real() });')
+        self.assertIn("不能按", got["r"]["problem"])
+        self.assertEqual(got["real"], [])
+
+    def test_two_with_the_same_name_are_not_guessed(self):
+        got = self.run_js('await load(page); const r = await context.kit.steps(page, [{ press: "TwinButton", limit: 2 }], HERE); show({ r, real: real() });')
+        self.assertIn("有 2 個", got["r"]["problem"])
+        self.assertEqual(got["real"], [])
+        self.assertEqual(self.run_js('await load(page); await context.kit.steps(page, [{ press: "Side1/TwinButton" }], HERE); show(real());'), ["TwinButton"])
+
+    def test_money_that_was_taken_without_saying_so_stops_it(self):
+        got = self.run_js('const kit = await ready(); const r = await kit.steps(page, [{ press: "FeeButton", wait: 500 }, { press: "MenuButton" }], HERE); show({ r, real: real() });')
+        self.assertIn("餘額變少", got["r"]["problem"])
+        self.assertEqual(got["real"], ["FeeButton"])
+
+    def test_a_step_that_is_only_sometimes_needed(self):
+        got = self.run_js('await load(page); const r = await context.kit.steps(page, [{ if: "StartButton", press: "StartButton" }, { press: "MenuButton", until: "History" }], HERE); show({ r, real: real() });')
+        self.assertEqual([got["r"]["problem"], got["real"], got["r"]["done"][0]["skipped"]], [None, ["MenuButton"], True])
+
+    BUY = """const kit = await ready(); const list = [{ press: "BuyButton", until: "Shop", read: ["Price"], look: "g1-shop" },
+      { press: "BuyNow", bet: "g1-buy1", until: "Free" }, { until: ["Free/Left", "1"] }, { rest: "g1-buy1", look: true }], more_ = { ...HERE, tap: [["BigWin", [900, 300]]], wait: 400 }; """
+
+    def test_a_purchase_is_pressed_once_and_followed_to_the_end(self):
+        got = self.run_js(self.BUY + "const r = await kit.steps(page, list, more_); show({ r, real: real(), shots });")
+        self.assertEqual([got["r"]["finished"], got["r"]["problem"]], [True, None])
+        self.assertEqual(got["real"], ["BuyButton", "BuyNow", "Light"])  # 大獎畫面等它跑完才點一下
+        one = got["r"]["bets"]["g1-buy1"]
+        self.assertEqual([one["before"], one["win"], [row[1] for row in one["after"]]], ["1,000.00", "30.00", ["1,010.00", "1,010.00"]])
+        self.assertEqual([one["line"][0][1:], one["line"][-1][1:]], [["980.00", "0.00"], ["1,010.00", "30.00"]])  # 先扣價格，最後加總贏分
+        for name in ("g1-buy1-0", "g1-buy1-1"):  # 按之前與結算後各一張
+            self.assertIn(f"C:/run/evidence/{name}.jpg", got["shots"])
+        self.assertRegex(one["at"], r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$")
+
+    def test_the_big_picture_is_left_to_finish_and_nothing_is_over_while_it_is_there(self):
+        got = self.run_js(self.BUY + "const r = await kit.steps(page, list, more_); show({ r, times });", early=True)
+        self.assertGreaterEqual(got["times"]["tap"] - got["times"]["big"], 6000)
+        self.assertEqual([row[1] for row in got["r"]["bets"]["g1-buy1"]["after"]], ["1,010.00", "1,010.00"])  # 按鈕早就恢復了，錢是點掉以後才加的
+
+    def test_the_same_purchase_is_never_pressed_twice(self):
+        got = self.run_js(self.BUY + "await kit.steps(page, list, more_); const before = real().length; show({ say: await refused(() => kit.steps(page, list, more_)), before, now: real().length });")
+        self.assertIn("已經按過一次", got["say"])
+        self.assertEqual(got["before"], got["now"])
+
+    def test_a_step_of_its_own_may_go_to_another_tab(self):
+        got = self.run_js("""await load(page); const other = { ...page, name: "other", isClosed: () => false }; const seen = [];
+          const r = await context.kit.steps(page, [async (tab) => { seen.push(tab === page); return other; }, async (tab) => { seen.push(tab === other); return { wallet: "12.00" }; }, { press: "MenuButton", until: "History" }], HERE);
+          show({ seen, r });""")
+        self.assertEqual([got["seen"], got["r"]["problem"], got["r"]["done"][1]["got"]], [[True, True], None, {"wallet": "12.00"}])
+
+    def test_the_tab_of_the_game_may_close_on_the_way(self):  # 離開遊戲以後，遊戲的分頁會自己關掉
+        got = self.run_js("""await load(page); const lobby = { ...page, isClosed: () => false, waitForTimeout: sleep, screenshot: async () => Buffer.from("lobby") }; context.pages = () => [lobby];
+          const r = await context.kit.steps(page, [{ look: true }, async (tab) => { await tab.waitForTimeout(3000); gone = true; page.isClosed = () => true; return lobby; }, async (tab) => { await tab.waitForTimeout(3000); return "站點錢包 12.00"; }], HERE);
+          show({ r });""")
+        self.assertEqual([got["r"]["finished"], got["r"]["problem"], got["r"]["done"][2]["got"]], [True, None, "站點錢包 12.00"])
+
+    def test_one_way_to_write_all_the_games_of_a_provider(self):  # 每一款只有前面不同
+        code = """const every = { url: A.url, stake: "*/Bet/Value", balance: "*/Balance/Value", win: "*/Win/Value", record: "*/Order/OrderID", spin: "*/SpinButton", plus: "*/PlusButton", minus: "*/MinusButton" };
+          const kit = await ready(every), r = await kit.bets(page, { first: "g1-b1", stakes: ["0.20", "2.00"] }); show({ r, spins });"""
+        got = self.run_js(code, wins=[0.5], copy=True)
+        self.assertEqual([got["spins"], got["r"]["problem"], got["r"]["done"][0]["record"]], [["0.20", "2.00"], None, "R101"])
+        self.assertIn("有 2 個", self.run_js('await load(page); show(await refused(() => context.kit.check(page, { ...A, plus: "*/TwinButton" }, DIR)));'))
 
 
 class Bets(KitCase):
