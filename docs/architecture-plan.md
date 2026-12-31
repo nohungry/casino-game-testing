@@ -51,7 +51,7 @@ flowchart TD
     RY -- "有" --> R0["讀 location.href = lobby_url<br/>讀 window viewport"]
     R0 --> RVP{"viewport == yaml.spin.viewport?"}
     RVP -- "否" --> RFAIL["⛔ 停下問使用者：調回原本的視窗大小，或照現在的大小重新校準"]
-    RVP -- "是" --> RS["看主機名決定怎麼下注 (stake_mode)<br/>測試環境：每款遊戲抽幾種投注額；其他：只下最低的"]
+    RVP -- "是" --> RS["看主機名決定怎麼下注 (stake_mode)<br/>測試環境：問使用者抽測（建議）或只下最低的；其他：只下最低的"]
     RS --> R1["抓遊戲清單 · 套 --range · 分批 (batch.size)"]
     R1 --> R2["建 report_dir · 寫 run-meta.json<br/>(嵌最近 calib-meta 的 calibration)"]
     R2 --> LOOP

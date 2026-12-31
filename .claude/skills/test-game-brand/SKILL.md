@@ -46,10 +46,11 @@ description: 批次測試第三方電子遊戲平台的某個品牌。三個 mod
 - **跨線問題 → 停下**：還在登入頁/後台/不是目標站點/多站分頁分不清 → 提示使用者放到對的頁面後再跑。**Skill 不跨站導航、不登入。**
 - 確認停在目標品牌列表頁後，記當前 URL 為 `lobby_url`。
 - 接著做上方「瀏覽器就緒」步驟 5（讀 viewport 比對 yaml，不一致就停下問使用者）。
-- **決定這次怎麼下注（`stake_mode`）**：讀 `location.hostname`，執行 `python3 scripts/pick_stakes.py environment --host <主機名>`，照輸出的 `stake_mode`：
-  - `sample`＝測試環境：每款遊戲抽幾種投注額，全部遊戲合起來每一種都要下過。
-  - `lowest`＝沒有測試標記：只下最低的投注額。
-  - 使用者說這次是模擬正式環境、或這次測捕魚（一場記一列，看不出下的是哪一種）→ 不管程式的結果，一律 `lowest`。
+- **決定這次怎麼下注（`stake_mode`），任何下注前（canary 與批次以前）定下來**：讀 `location.hostname`，執行 `python3 scripts/pick_stakes.py environment --host <主機名>`，看輸出的 `stake_mode`：
+  - `sample`＝測試環境：**每次開跑前問使用者**這次用哪一種——抽測（`sample`，建議：每款遊戲抽幾種投注額，全部遊戲合起來每一種都要下過）或只下最低注（`lowest`：較高的投注額不會測到）。
+  - `lowest`＝沒有測試標記：只下最低的投注額，不問，也不得改成 `sample`。
+  - 使用者說這次是模擬正式環境、或這次測捕魚（一場記一列，看不出下的是哪一種）→ 不管程式的結果，一律 `lowest`，不問。
+  - 其他不問的情況：使用者的指令或這次對話已經說了用哪一種（照他說的；非測試站仍只能 `lowest`）；接著跑上次中斷的 run（步驟 4，沿用原本 `run-meta.json` 的 `stake_mode`）；`--dry-run` 不下注（照程式輸出的值寫）。
   開跑前告訴使用者這次用哪一種。規則見 `CLAUDE.md`「注額規則」。
 
 ### 3. 抓遊戲清單
@@ -131,7 +132,7 @@ description: 批次測試第三方電子遊戲平台的某個品牌。三個 mod
   開跑時已指定範圍且實跑＝預定範圍 → 腳本直接放行並提示「依指定範圍只跑 M/N 款」，不用問。
 - 🔴 **兩版報告都產**：彙整完成後，依 `/qa-report` 流程**只派一次** `qa-report-writer`（`variant=full`，草擬一次 `qa-report-input.json` 並產完整版）；精簡版**不再派 writer**（兩次草擬會互相覆蓋同一份輸入檔），由編排層直接用同一份輸入跑 `uv run .claude/skills/qa-report/gen_qa_report.py "<report_dir>" --input "<report_dir>/qa-report-input.json" --reviewer "<reviewer>" --variant simple`（無 uv 用 `python3`）。兩版：完整版 `qa-report.html` 與精簡核對版 `qa-report-simple.html` 兩份都要有；單獨手動叫 `/qa-report` 且不指定版型時只產完整版。
 - 腳本輸出的 JSON（各 status 計數、PASS 總 delta）拿來回報使用者；🔴 明確標示「乾淨通過」數（腳本 JSON `clean_pass`；附條件通過 `conditional_pass`、非通過 `fail`、未知 `unknown`、缺截圖 `missing_shot`（款數；缺截圖的列數是 `missing_shot_rows`）另列，`clean_pass`＋`conditional_pass`＋`missing_shot`＋`fail`＋`unknown`＝總款數；`all_green` 為 false 不得說全綠）＝ 下注成立（立即扣款或投注紀錄多一筆）且結算算術成立（`win` 讀不到時以推估標記）的款數，**不是只 click 成功的款數**。既有 `run-meta.json` 其他欄不動。
-- 完成訊息也要寫投注額測到哪裡：照 `run-summary.md` 開頭的那幾句（可以選的有幾種、下過幾種、哪些沒下；或只下最低的投注額）。
+- 完成訊息也要寫投注額測到哪裡：照 `run-summary.md` 開頭的那幾句（可以選的有幾種、下過幾種、哪些沒下；只下最低注時照抄「看不出是不是最低注」那一句與幾列不比，不要寫成已確認只下最低注）。
 
 ### run mode 驗收（Test 2）
 歷史驗收基準（含具體品牌/數值）見 `docs/acceptance-fixtures.md`——具體值屬歷史紀錄、非預設，勿當校準參數用。
