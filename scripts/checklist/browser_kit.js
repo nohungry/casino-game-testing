@@ -7,7 +7,7 @@
 //   stakes(page)                     把可選的投注額一格一格走一遍，拼成一張圖
 //   bets(page, { first, stakes, film })  一注一注下完：每一注先核對、只按一次、看到結算才換下一注；有不對就停。film 是第一注連拍，看動畫用
 //   set(page, 投注額)                把投注額換回某一種
-//   steps(page, [步驟……], { url, dir })  這款遊戲的其他步驟一次做完：開始、選單、紀錄、購買免費遊戲
+//   steps(page, [步驟……], { url, dir })  這款遊戲的其他步驟一次做完：載入時連拍、開始、選單、紀錄、購買免費遊戲
 //   pages(page, { site, dir, pages })  後台一頁一頁打開、填條件、按查詢、等結果回來、把數字讀出來
 //   more(page)                       上一件事還沒做完時，接著等、接著拿
 //
@@ -442,7 +442,7 @@ async (page) => {
 
   // ---- 這款遊戲的其他步驟 ----
 
-  const PARTS = ["if", "press", "bet", "until", "gone", "rest", "wait", "read", "look", "limit"], HIGHEST = /max_?(bet|stake)|(bet|stake)_?max|all_?in/i;
+  const PARTS = ["if", "press", "bet", "until", "gone", "rest", "wait", "read", "look", "film", "limit"], HIGHEST = /max_?(bet|stake)|(bet|stake)_?max|all_?in/i;
   const tail = (path) => String(path).split("/").pop();
 
   // 現在看得到的、路徑結尾是這一段的。寫成 [結尾, 字] 的，還要上面的字相同（字可以寫成 /…/）
@@ -487,6 +487,18 @@ async (page) => {
     }
   };
 
+  // 連拍：等的時候拍下來，並記下畫面上每一種字第一次出現的時間。前 12 張每 0.5 秒一張，之後每 2 秒。拍不到不影響這一步
+  const filmed = async (run) => {
+    const film = run.film, at = film && Date.now() - film.from;
+    if (!film || film.frames.length >= 24 || at - film.taken < (film.frames.length < 12 ? 500 : 2000)) return;
+    film.taken = at;
+    const shot = await picture(run.page).catch(() => null);
+    if (shot) film.frames.push({ text: String(at), zoom: Math.min(1, 860 / film.box[2]), cuts: [{ jpeg: shot.toString("base64"), boxes: [film.box] }] });
+    const said = await Promise.all(run.page.frames().filter((frame) => frame.url().includes(run.url)).map((frame) => frame.evaluate(() => (document.body ? document.body.innerText : "")).catch(() => "")));
+    const drawn = await kit.scan(run.page, run.url).then(({ texts }) => texts.map(([, text]) => text), () => []);
+    for (const text of [...said.join("\n").split("\n"), ...drawn].map((one) => one.trim().slice(0, 100))) if (text && !film.words.some(([, old]) => old === text)) film.words.push([at, text]);
+  };
+
   // 每 0.2 秒看一次，等到為止
   const waitFor = async (run, limit, say, test) => {
     const end = Date.now() + limit * 1000;
@@ -498,6 +510,7 @@ async (page) => {
         why = "";
       } catch (error) { why = `（${error.message}）`; }
       if (Date.now() >= end) throw new Error(`等了 ${limit} 秒，${say}${why}`);
+      await filmed(run);
       await covers(run);
       await follow(run);
       await run.page.waitForTimeout(200);
@@ -532,6 +545,7 @@ async (page) => {
       if (odd.length) throw new Error(`${n} 看不懂：${odd.join("、")}。可以寫的有 ${PARTS.join("、")}`);
       if (typeof step.press === "string" && barred(step.press)) throw new Error(`${n} 不能按「${step.press}」：下注只用 bets，押到最高的不按`);
       if (step.bet && !step.press) throw new Error(`${n} 寫了 bet，沒有寫 press`);
+      if (step.film !== undefined && typeof step.film !== "string") throw new Error(`${n} 的 film 要寫檔名，例如 g2-load`);
       if (step.bet && pressed.has(inRun(step.bet, dir))) throw new Error(`${step.bet} 已經按過一次，沒有再按；再買一次就換檔名`);
       if ((step.bet || step.rest) && !kit.main) throw new Error(`${n} 以前，先在主畫面用 check 確認過`);
       if (step.rest && !(kit.open || {})[step.rest] && !steps.slice(0, at).some((one) => one.bet === step.rest)) throw new Error(`${n} 的 ${step.rest} 沒有買過`);
@@ -542,8 +556,8 @@ async (page) => {
     const run = { page, url, taps: 0, tap: tap.map(([want, at]) => ({ want, at })) };
 
     return start(page, "steps", wait, async (job) => {
-      const rows = [], small = area && area[2] * 2 <= (await windowOf(page))[0];
-      Object.assign(job, { left: steps.length, bets: {} });
+      const rows = [], films = [], size = await windowOf(page), small = area && area[2] * 2 <= size[0];
+      Object.assign(job, { left: steps.length, bets: {}, words: {} });
       const one = async (step, n, mark) => {
         if (typeof step === "function") {
           const got = await step(run.page);
@@ -552,6 +566,8 @@ async (page) => {
           return;
         }
         const limit = step.limit || 30;
+        run.film = step.film && { name: step.film, from: Date.now(), taken: -Infinity, box: area || [0, 0, ...size], frames: [], words: job.words[step.film] = [] };
+        if (run.film) films.push(run.film);
         if (step.if && !(await shown(run, step.if).catch(() => [])).length) { mark.skipped = true; return; }
         if (step.press) {
           const had = step.bet ? NaN : await cash(run);
@@ -569,7 +585,10 @@ async (page) => {
         }
         if (step.until) await waitFor(run, limit, `沒有看到「${[].concat(step.until).join("」是「")}」`, async () => (await shown(run, step.until)).length);
         if (step.gone) await waitFor(run, limit, `「${[].concat(step.gone).join("」是「")}」還在`, async () => !(await shown(run, step.gone)).length);
-        if (step.wait) await run.page.waitForTimeout(step.wait);
+        for (const end = Date.now() + (step.wait || 0); Date.now() < end;) {
+          await filmed(run);
+          await run.page.waitForTimeout(Math.max(0, Math.min(run.film ? 200 : Infinity, end - Date.now())));
+        }
         if (step.rest) {
           const { bet, ...open } = kit.open[step.rest];
           job.bets[step.rest] = bet;
@@ -611,6 +630,7 @@ async (page) => {
         await picture(run.page, "look").then(() => job.look.push("evidence/look.jpg"), () => {});
       }
       await sheet(run.page, rows, 6).then((files) => job.look.push(...files), (error) => { problem = problem || error; });
+      for (const film of films) await sheet(run.page, film.frames, 8, film.name).then((files) => job.look.push(...files), () => {});
       if (problem) throw problem;
     });
   };

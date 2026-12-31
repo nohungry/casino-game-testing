@@ -136,7 +136,7 @@ const canvas = { width: 3600, height: 1800, getBoundingClientRect: () => ({ left
 const camera = { enabled: true, cullingMask: -1, getWorldToScreenPoint: (p) => ({ x: p.x, y: p.y }) };
 const cc = { director: { getScene: () => scene }, game: { canvas }, v2: (x, y) => ({ x, y }), ENGINE_VERSION: V3 ? "3.8.8" : "2.4.6",
   view: { getVisibleSize: () => ({ width: 1920, height: 1080 }), getViewportRect: () => ({ x: 200, y: 0, width: 3200, height: 1800 }) }, Camera: V3 ? undefined : { main: camera, cameras: [camera] } };
-const inFrame = side({ cc: world.plain ? undefined : cc, document: { querySelector: () => canvas }, get window() { return this; }, innerWidth: 1800, innerHeight: 900 });
+const inFrame = side({ cc: world.plain ? undefined : cc, document: { querySelector: () => canvas, body: { get innerText() { return world.page || ""; } } }, get window() { return this; }, innerWidth: 1800, innerHeight: 900 });
 const marks = [];
 const top_ = { innerWidth: 2000, innerHeight: 1000, document: {
   createElement: () => ({ style: {}, remove() { marks.splice(marks.indexOf(this), 1); } }), documentElement: { appendChild: (mark) => marks.push(mark) },
@@ -322,7 +322,9 @@ const top_bet = new Item("MaxBetButton", { box: [1100, 200, 80, 40], button: tru
 const twins = [0, 1].map((n) => new Item("TwinButton", { box: [200 + n * 200, 400, 80, 40], button: true, act: () => {} }));
 const fee = new Item("FeeButton", { box: [700, 400, 80, 40], button: true, act: () => { world.balance -= 1; balance.label.string = money(world.balance); } });
 menu.act = () => later(700, () => { history.active = true; });
-scene.children[0].children.push(title, history, free_, big, shop, buy, top_bet, ...twins.map((one, n) => new Item("Side" + n, { children: [one] })), fee);
+const debug = new Item("Debug", { on: Boolean(world.debug), children: [new Item("Text", { text: "load asset: a" })] });
+if (world.debug) later(world.debug, () => { debug.active = false; world.page = "";});
+scene.children[0].children.push(debug, title, history, free_, big, shop, buy, top_bet, ...twins.map((one, n) => new Item("Side" + n, { children: [one] })), fee);
 covers.unshift(title, history, shop, big); more.push(buy, top_bet, ...twins, fee);
 title.active = Boolean(world.loading); if (world.loading) later(world.loading, () => { title.children[0].active = true; });
 const HERE = { url: A.url, dir: DIR, area: [700, 50, 500, 900] };
@@ -436,6 +438,47 @@ class Steps(KitCase):
           const r = await context.kit.steps(page, [{ look: true }, async (tab) => { await tab.waitForTimeout(3000); gone = true; page.isClosed = () => true; return lobby; }, async (tab) => { await tab.waitForTimeout(3000); return "站點錢包 12.00"; }], HERE);
           show({ r });""")
         self.assertEqual([got["r"]["finished"], got["r"]["problem"], got["r"]["done"][2]["got"]], [True, None, "站點錢包 12.00"])
+
+    FILM = """await load(page); %s const r = await context.kit.steps(page, [{ %s, film: "g1-load" }, { press: "StartButton", until: "SpinButton" }], { ...HERE, wait: 400 });
+      show({ r, real: real(), film: (tabs.sheets || []).map((rows) => rows.map((row) => [Number(row.text), row.zoom, row.cuts[0].boxes[0]])) });"""
+
+    def test_the_loading_screen_is_filmed_from_its_first_moment(self):  # 只出現一兩秒的字，進遊戲以後才拍就看不到
+        for wait in ('until: "StartButton"', "wait: 5500"):  # 讀不到畫面的遊戲，寫等多久
+            with self.subTest(wait=wait):
+                got = self.run_js(self.FILM % ("", wait), loading=5000, debug=1500, page="Loading\n10%")
+                self.assertEqual([got["r"]["problem"], got["real"]], [None, ["StartButton"]])
+                times = [row[0] for sheet in got["film"] for row in sheet]
+                self.assertTrue(times[0] < 300 and times[-1] > 4000 and all(b - a >= 500 for a, b in zip(times, times[1:])), times)
+                self.assertEqual([len(sheet) for sheet in got["film"]][0], 8)  # 一張圖最多 8 格，字才看得清楚
+                self.assertEqual(got["film"][0][0][1:], [1, [700, 50, 500, 900]])
+                self.assertEqual(got["r"]["look"], [f"evidence/g1-load-{n + 1}.jpg" for n in range(len(got["film"]))])
+                words = got["r"]["words"]["g1-load"]
+                self.assertEqual([[text for at, text in words if at < 300].count(one) for one in ("load asset: a", "Loading", "10%")], [1, 1, 1])
+                self.assertEqual(len(words), len({text for _, text in words}))  # 同樣的字只記第一次
+
+    def test_the_whole_window_is_filmed_when_no_place_is_given(self):
+        got = self.run_js('await load(page); const r = await context.kit.steps(page, [{ wait: 900, film: "g1-load" }, { wait: 3000 }], { url: A.url, dir: DIR }); show({ ms: r.done.map((one) => one.ms), film: tabs.sheets.map((rows) => rows.map((row) => [row.zoom, row.cuts[0].boxes[0]])) });')
+        self.assertEqual(got["film"], [[[860 / 2000, [0, 0, 2000, 1000]]] * 2])  # 兩張並排剛好一個畫面寬
+        self.assertTrue(900 <= got["ms"][0] < 1200 and got["ms"][1] == 3000, got["ms"])
+
+    def test_the_film_is_kept_when_the_game_never_opens(self):
+        got = self.run_js(self.FILM % ("", 'until: "Never", limit: 90'), debug=1500)
+        self.assertIn("第 1 步", got["r"]["problem"])
+        times = [row[0] for sheet in got["film"] for row in sheet]
+        self.assertEqual([len(times), got["real"]], [24, []])
+        self.assertGreater(times[-1], 25000)  # 前面拍得密，後面拍得疏
+        self.assertIn("evidence/g1-load-1.jpg", got["r"]["look"])
+        self.assertIn("load asset: a", [text for _, text in got["r"]["words"]["g1-load"]])
+
+    def test_a_loading_film_that_fails_does_not_stop_the_steps(self):
+        got = self.run_js(self.FILM % ('page.screenshot = async () => { throw new Error("拍不到"); };', 'until: "StartButton"'), loading=3000)
+        self.assertEqual([got["r"]["problem"], got["real"], got["film"], got["r"]["look"]], [None, ["StartButton"], [], []])
+
+    def test_the_name_of_the_film_must_be_said(self):
+        for name in ("true", "[0, 0, 9, 9]"):
+            got = self.run_js("await load(page); show({ say: await refused(() => context.kit.steps(page, [{ press: 'MenuButton', film: " + name + " }], HERE)), real: real() });")
+            self.assertEqual(got["real"], [])
+            self.assertIn("film 要寫檔名", got["say"])
 
     def test_one_way_to_write_all_the_games_of_a_provider(self):  # 每一款只有前面不同
         code = """const every = { url: A.url, stake: "*/Bet/Value", balance: "*/Balance/Value", win: "*/Win/Value", record: "*/Order/OrderID", spin: "*/SpinButton", plus: "*/PlusButton", minus: "*/MinusButton" };
