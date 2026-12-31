@@ -62,7 +62,7 @@ run-summary「覆蓋率」：未寫 `planned_list_idx` 時＝清單內跑過的�
 - 通過類（`PASS` 與附條件通過）列的 `rounds` 必須 >=1；非通過列可填實際嘗試輪數、`0` 或 `null`（沒量到）。
 - `rounds` 與 `round` 不得同列並存；`rounds` 不得是 list（已不接受的寫法）；局號不可寫進 `round`（用 `round_id`）。
 - 同款（判定規則見最後一節：`code` 優先，其次 `list_idx`，其次正規化 `name`；union-find 分組）若既有 `rounds` 列又有 `round` 列＝混用，驗證器報錯；
-  同款同 `round` 重複出現且後者沒有 `retest_of`＝報錯；大廳把同一款遊戲列兩次（`code` 相同、`list_idx` 不同）時，各自從 `round` 1 編起，不算重複。
+  同款同 `round` 重複出現且後者沒有 `retest_of`＝報錯；大廳把同一款遊戲列兩次時，各自從 `round` 1 編起，但要 `full-game-list.json` 證明：兩列的 `list_idx` 都在清單內（清單 idx 不重複），兩項都有 `code`、彼此相同且等於列的 `code`，才不算重複。證明不了（清單編號填錯、沒有清單或壞清單、清單項沒有 `code`）＝報錯：`list_idx` 填錯就改正，真的重測就帶 `retest_of`。
 
 ## 截圖（`screenshots`，必填）
 - 每列必填，值是**檔名陣列**，檔名相對 `report_dir/screenshots/`，每列至少 1 張；失敗列的失敗截圖（如 `g{idx}-fail.png`）也要列進該列。
@@ -200,7 +200,7 @@ runner 文件 `.claude/agents/game-batch-runner.md` 的 status 清單區塊必�
 | `status_vocab` | status 在分級表內 |
 | `required_fields` | `idx` 整數、`name` 非空；`list_idx` 缺＝警告 |
 | `row_shape` | `rounds` 整數 或 `round` 整數，二選一 |
-| `shape_mix` | 同款列形混用、同款同 `list_idx` 同輪重複（沒有 `list_idx` 就當成重複） |
+| `shape_mix` | 同款列形混用、同款同輪重複（`list_idx` 不同時，清單兩項的 `code` 相同且等於列的 `code` 才不算；沒有 `list_idx` 就當成重複） |
 | `idx_order` | `idx` 整數、唯一、遞增 |
 | `idx_vs_spin_time` | `idx` 順序與 `spin_time` 一致；無法解析的非空值報錯；可比不足 2 列標「未驗」 |
 | `retest_nested` | 巢狀 `retest` 物件 |

@@ -215,16 +215,51 @@ class ValidatorChecks(Base):
         self.assertClean(res)                                                        # 必綠：明確 retest_of
 
     def test_same_game_listed_twice(self):
-        """大廳把同一款遊戲列了兩次（code 相同、清單序不同）：各自從第 1 輪起算，不是重複。"""
+        """大廳把同一款遊戲列了兩次（清單兩項同一個 code）：各自從第 1 輪起算，不是重複。"""
         def pr(idx, place, rnd):
             r = nrow(idx, list_idx=place, code="K5", round=rnd)
             del r["rounds"]
             return r
-        self.assertClean(self.v([pr(1, 5, 1), pr(2, 5, 2), pr(3, 9, 1), pr(4, 9, 2)]))
-        self.assertRed(self.v([pr(1, 5, 1), pr(2, 9, 1), pr(3, 9, 1)]), "shape_mix")     # 同一個清單序才是重複
-        self.assertRed(self.v([pr(1, 5, 1), pr(2, None, 1)]), "shape_mix")               # 不知道是哪一個，當成重複
-        self.assertRed(self.v([pr(1, None, 1), pr(2, 5, 1)]), "shape_mix")
-        self.assertRed(self.v([pr(1, [5], 1), pr(2, "5", 1)]), "shape_mix")              # 清單序不是整數，等於不知道
+        twice = [{"idx": 5, "code": "K5"}, {"idx": 9, "code": "K5"}]
+        self.assertClean(self.v([pr(1, 5, 1), pr(2, 5, 2), pr(3, 9, 1), pr(4, 9, 2)], glist=twice))
+        self.assertRed(self.v([pr(1, 5, 1), pr(2, 9, 1), pr(3, 9, 1)], glist=twice), "shape_mix")   # 同一個清單序才是重複
+        self.assertRed(self.v([pr(1, 5, 1), pr(2, None, 1)], glist=twice), "shape_mix")             # 不知道是哪一個，當成重複
+        self.assertRed(self.v([pr(1, None, 1), pr(2, 5, 1)], glist=twice), "shape_mix")
+        self.assertRed(self.v([pr(1, [5], 1), pr(2, "5", 1)], glist=twice), "shape_mix")            # 清單序不是整數，等於不知道
+
+    def test_two_list_numbers_need_the_list_to_prove_it(self):
+        """A 測兩次、第二次的清單編號填成 B 的：清單證明不了大廳把 A 列了兩次，就是重複。"""
+        def pr(idx, place, **kw):
+            r = nrow(idx, list_idx=place, code="KA", round=1, **kw)
+            del r["rounds"]
+            return r
+        rows = [pr(1, 1), pr(2, 2)]
+        a, b = {"idx": 1, "code": "KA"}, {"idx": 2, "code": "KB"}
+        for name, glist in (("other game", [a, b]), ("no list", None), ("no code", [a, {"idx": 2}]), ("neither has code", [{"idx": 1}, {"idx": 2}]),
+                            ("not in list", [a]), ("duplicate list idx", [a, {"idx": 2, "code": "KA"}, {"idx": 2, "code": "KA"}]),
+                            ("list codes are another game", [{"idx": 1, "code": "KB"}, {"idx": 2, "code": "KB"}]),
+                            ("entries not objects", [1, 2]), ("broken", {"nope": 1}),
+                            ("unenumerable", {"source": "unenumerable", "games": []})):
+            with self.subTest(name):
+                res = self.v(rows, glist=glist)
+                self.assertRed(res, "shape_mix")
+                msg = res["checks"]["shape_mix"]["examples"][0]["msg"]
+                self.assertIn("list_idx 填錯就改正", msg)
+                self.assertIn("retest_of", msg)
+        # 必綠：清單真的把 A 列了兩次（型別與前後空白不同也算同一個 code）
+        self.assertClean(self.v(rows, glist=[a, {"idx": "2", "code": " KA "}]))
+        # 必綠：真的重測就帶 retest_of（沒有清單也一樣）
+        self.assertClean(self.v([pr(1, 1, status="SPIN_NO_DELTA", delta=0.0), pr(2, 2, status="PASS_ON_RETEST", retest_of=1)]))
+
+    def test_two_list_numbers_without_report_dir_stay_as_before(self):
+        """直接呼叫 run_checks、沒傳清單：照舊；傳 None（沒有清單）才當成重複。"""
+        items = []
+        for idx in (1, 2):
+            r = nrow(idx, list_idx=idx, code="KA", round=1)
+            del r["rounds"]
+            items.append((idx, r))
+        self.assertEqual(vg.run_checks(items, [], False, 2, NEW)["shape_mix"].violations, [])
+        self.assertEqual(len(vg.run_checks(items, [], False, 2, NEW, glist=None)["shape_mix"].violations), 1)
 
     def test_idx_order(self):
         self.assertRed(self.v([nrow(1), nrow(2), nrow(2, code="x", list_idx=9)]), "idx_order")   # 重複

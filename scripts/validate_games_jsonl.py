@@ -24,8 +24,8 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".claude", "skills", "qa-report"))
 from report_common import (CLEAN_PASS, CONDITIONAL_PASS, FAIL, RETEST_STATUSES, UNKNOWN,  # noqa: E402
-                           classify_status, esc, game_groups, game_groups_ex, is_int, is_retest_status, money, resolve_shots,
-                           retest_links, shot_listing, shot_pick, SHOT_STATE_TEXT, win_is_estimated)
+                           classify_status, esc, game_groups, game_groups_ex, is_int, is_retest_status, lkey, load_game_list_ex,
+                           money, resolve_shots, retest_links, shot_listing, shot_pick, SHOT_STATE_TEXT, win_is_estimated)
 
 SCHEMA_VERSION = 2
 SAMPLING_SINCE = "2026-12-29"  # 這天開始才有抽測投注額；更早測的 run-meta.json 不會有 stake_mode
@@ -205,7 +205,20 @@ def _rec_up(g, k):
     return ra > rb if k == "fishing" else ra == rb + 1
 
 
-def run_checks(items, bad, truncated_tail, nonblank, meta=None, report_dir=None):
+NOT_GIVEN = object()        # run_checks 沒傳清單（純記憶體呼叫）；跟「這個 run 沒有清單」（None）不同
+
+
+def _list_codes(glist):
+    """清單序 → 清單項的 code；只收清單序沒有重複、也有 code 的項。"""
+    found = {}
+    for e in glist or []:
+        k = lkey(e.get("idx"))
+        if k is not None:
+            found.setdefault(k, []).append("" if e.get("code") is None else str(e["code"]).strip())
+    return {k: v[0] for k, v in found.items() if len(v) == 1 and v[0]}
+
+
+def run_checks(items, bad, truncated_tail, nonblank, meta=None, report_dir=None, glist=NOT_GIVEN):
     C = {c: Check(c) for c in CHECK_IDS}
     rows = [g for _, g in items]
     lines = [n for n, _ in items]
@@ -275,9 +288,11 @@ def run_checks(items, bad, truncated_tail, nonblank, meta=None, report_dir=None)
             c.viol(lines[i], idx_of(i), f"通過類列的 rounds 必須 >=1（實際 {g['rounds']}）；0 輪不可能是通過")
 
     # shape_mix：同款（report_common.game_groups）混用 rounds 列與 round 列；同款同輪重複且後者沒有 retest_of。
-    # 大廳把同一款遊戲列兩次時，清單序不同的各自從第 1 輪起算；沒有清單序就當成重複
+    # 大廳把同一款遊戲列兩次時，清單序不同的各自從第 1 輪起算；要清單兩項的 code 相同、也等於列的 code 才算，
+    # 否則（清單序填錯、沒有清單或 code）與沒有清單序一樣當成重複。沒傳清單時不比清單
     c = C["shape_mix"]
     groups, ambiguous = game_groups_ex(rows)
+    listed = None if glist is NOT_GIVEN else _list_codes(glist)
     for pos in ambiguous:
         c.viol(lines[pos], idx_of(pos), "沒有 code、卻同時對得上多個不同 code 的款（list_idx／名稱相同）：已自成一款、未併入任何款", "warn")
     for ps in groups:
@@ -293,10 +308,16 @@ def run_checks(items, bad, truncated_tail, nonblank, meta=None, report_dir=None)
         for p in ps:
             r, place = rows[p].get("round"), rows[p].get("list_idx")
             if is_int(r):
-                place, places = place if is_int(place) else None, seen.setdefault(r, set())
-                if (place in places or places and None in {place, *places}) and rows[p].get("retest_of") is None:
-                    c.viol(lines[p], idx_of(p), f"同款 {label!r} 的 round={r} 重複出現（重測須用 retest_of 明確標記）")
-                places.add(place)
+                place, places = place if is_int(place) else None, seen.setdefault(r, {})     # 清單序 → 那一列的 code
+                code = "" if rows[p].get("code") is None else str(rows[p]["code"]).strip()
+                if places and rows[p].get("retest_of") is None:
+                    if place in places or None in {place, *places}:
+                        c.viol(lines[p], idx_of(p), f"同款 {label!r} 的 round={r} 重複出現（重測須用 retest_of 明確標記）")
+                    elif listed is not None and not (code and listed.get(place) == code
+                                                     and all(listed.get(q) == code == other for q, other in places.items())):
+                        c.viol(lines[p], idx_of(p), f"同款 {label!r} 的 round={r} 記在不同的清單編號（list_idx），清單證明不了大廳把這款列了兩次"
+                               "（清單兩項的 code 要相同、也等於列的 code）：list_idx 填錯就改正；真的重測就帶 retest_of")
+                places[place] = code
 
     # idx_order（依檔案順序）
     c = C["idx_order"]
@@ -711,7 +732,12 @@ def validate(report_dir):
         res.update(rc=2, fatal=str(e), profile=None, profile_source=None)
         return res
     res["rows"], res["bad_lines"] = len(items), len(bad)
-    C = run_checks(items, bad, trunc, nonblank, meta, report_dir=report_dir)
+    try:
+        glist = load_game_list_ex(os.path.join(report_dir, "full-game-list.json"))[0]   # 不可列舉的標記檔回空清單
+        _list_codes(glist)
+    except Exception:  # noqa: BLE001  壞清單由產生器報錯；這裡當成沒有清單（證明不了）
+        glist = None
+    C = run_checks(items, bad, trunc, nonblank, meta, report_dir=report_dir, glist=glist)
     for cid in CHECK_IDS:
         j = C[cid].to_json()
         res["checks"][cid] = j
