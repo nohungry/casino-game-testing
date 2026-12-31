@@ -47,7 +47,7 @@
      已知盲區：spin_time 與 betid 都是空的批次若被重複 append，偵測不到，會多出重試列並吃掉重試額度。
 適用範圍：電子、一款一輪、有餘額可驗；真人、捕魚、other 以遊戲內／平台紀錄為閘門，不適用（餘額與 delta 規則不同）：
   run-meta 的 flow_kind 不是 spin，或批次內任一列的 flow_kind 不是 spin（含 spin 批次混入一列 live），一律整批拒收（退出 2、不建 run-meta、不動結果檔）。
-  抽測投注額（run-meta 的 stake_mode 是 sample）時一款遊戲下好幾注、一注記一列，也不適用，同樣整批拒收；有寫 stake_mode 就只收 lowest。
+  抽測投注額（run-meta 的 stake_mode 是 sample）時一款遊戲下好幾注、一注記一列，也不適用，同樣整批拒收；有寫 stake_mode 就只收 lowest；沒寫照收（自動建 run-meta 時也不代填），寫完在 stderr 提醒補寫。
   runner 有回傳而命令列沒給的 gid、game_type 原樣保留；命令列給了則以命令列為準。
   截圖（只警告、照常寫入、不改退出碼）：寫入當下用與驗證器同一份 resolve_shots 逐列檢查；本批某列的檔名已被檔內同款舊列
      使用也警告（重跑可能覆蓋了上一次的圖）。
@@ -58,6 +58,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import sys
 import tempfile
 
@@ -213,6 +214,16 @@ def check_meta(report_dir, existing_rows, flow_kind_arg=None):
     if flow_kind_arg is not None and flow_kind_arg != meta["flow_kind"]:
         raise BatchError(f"--flow-kind={flow_kind_arg} 與 run-meta.json 的 flow_kind={meta['flow_kind']!r} 不同；不覆蓋、不寫入。")
     return False
+
+
+def warn_no_stake_mode(report_dir):
+    """run-meta 沒寫 stake_mode 照收，只在 stderr 提醒（不代填）：沒寫的 run 報告不算全綠。"""
+    with open(os.path.join(report_dir, "run-meta.json"), encoding="utf-8") as f:
+        if "stake_mode" in json.load(f):
+            return
+    print(f"⚠ run-meta.json 沒有寫 stake_mode：本工具照收（只下最低注），但沒補寫的話報告不算全綠（抽測上線前的舊測試除外）。補寫："
+          f"python3 scripts/init_run_meta.py --report-dir {shlex.quote(report_dir)} --flow-kind spin "
+          "--extra '{\"stake_mode\": \"lowest\"}'", file=sys.stderr)
 
 
 def build_row(r, i, idx, gid_prefix, game_type, warnings):
@@ -618,6 +629,7 @@ def main(argv=None):
                   f"可能是真的少錢而非晚入帳；驗證器看不出來，請以後台對帳確認。")
     for w in warnings:
         print(f"⚠ {w}")
+    warn_no_stake_mode(a.report_dir)
     return 0
 
 

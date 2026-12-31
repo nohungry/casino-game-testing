@@ -539,6 +539,16 @@ class Ledger(Base):
 class FirstBatchFlag(Base):
     META = META2
 
+    def test_missing_stake_mode_is_a_reminder_only(self):
+        for meta, warned in ((META2, True), ({**META2, "stake_mode": "lowest"}, False)):
+            with self.subTest(warned=warned):
+                d = self.run_dir(meta=meta, state=None)
+                r = d.mk("--first-batch", n="2")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(d.batch(), [1, 2])
+                self.assertEqual("沒有寫 stake_mode" in r.stderr, warned, r.stderr)
+                self.assertNotIn("stake_mode", r.stdout)
+
     def test_run_meta_without_ledger_or_rows_needs_flag_and_hint(self):
         d = self.run_dir(meta=self.META, state=None)
         r = d.mk()

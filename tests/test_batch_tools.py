@@ -1137,6 +1137,25 @@ class RunMeta(Base):
         self.assertFalse(os.path.exists(d.meta))
 
 
+class StakeModeReminder(Base):
+    """run-meta 沒寫 stake_mode：照收，只在 stderr 提醒補寫，stdout 與退出碼不變，不代填。"""
+
+    def test_warns_on_stderr_only_when_missing(self):
+        written = self.mk(meta={**META2, "stake_mode": "lowest"})
+        quiet = written.append([res(1)])
+        self.assertEqual((quiet.returncode, "stake_mode" in quiet.stderr), (0, False))
+        for name, meta in (("missing", META2), ("auto created", None)):
+            with self.subTest(name):
+                d = self.mk(meta=meta)
+                r = d.append([res(1)])
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("沒有寫 stake_mode", r.stderr)
+                self.assertIn('--extra \'{"stake_mode": "lowest"}\'', r.stderr)
+                self.assertNotIn("stake_mode", r.stdout)
+                self.assertEqual(r.stdout.replace("已建立 run-meta.json（schema_version=2、flow_kind=spin）\n", ""), quiet.stdout)
+                self.assertNotIn("stake_mode", d.read_meta())
+
+
 class ScreenshotsWarning(Base):
     def test_runner_without_screenshots_warns_loudly_but_still_writes(self):
         d = self.mk(meta=META2)
