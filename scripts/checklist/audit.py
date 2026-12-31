@@ -26,7 +26,7 @@ compare：讀複查代理寫的 readings.json，跟原本的結果比對，寫�
   - 漏判讀、同一項判讀兩次、寫了包裡沒有的項目、判讀的字不對，整包都不算，什麼都不寫；改好 readings.json 可以再比對一次。
   - 混入的空白圖沒抓出來，這一包就作廢（記在 .key-<編號>.json 的 void），之後改 readings.json 也不能再用。
   - 不同意的只記錄，不改原本的結果；那個對象會變成沒測，由執行的代理重看截圖，用 corrects 再寫一筆。
-    每一筆紀錄的 ts 是記下的時間：晚於它才寫的更正才當成複查過（同一秒的不算）。
+    每一筆紀錄的 last_seq 是記下時 checks.jsonl 最後一筆的編號：編號比它大的更正，才是之後寫的，當成複查過。
 
 最後一行輸出：prepare 是 {"ok", "package", "dir", "entries", "planted", "left"}；compare 是 {"ok", "agree", "disagree"}，
 或 {"ok": false, "problems": [代碼]}（代碼的意思見 LABELS）。
@@ -247,13 +247,13 @@ def do_compare(a):
     if problems:
         return common.fail(problems, common.EXIT_FAIL, LABELS)
     readings = {reading["audit_id"]: reading for reading in written}
-    states = []
+    last_seq, states = checks_validate.last_seq(common.read_jsonl(os.path.join(a.session, CHECKS))[0]), []
     for audit_id, row in key["real"].items():
         reading = readings[audit_id]
         states.append("agree" if reading["reading"] == row["expected"] else "disagree")
         common.append_jsonl(log, {
             "seq": row["seq"], "row_sha256": row["row_sha256"], "state": states[-1], "reading": reading["reading"], "seen": reading["seen"],
-            "reason": reading["reason"], "package": a.package, "planted": len(key["planted"]), "ts": common.now_ts()})
+            "reason": reading["reason"], "package": a.package, "planted": len(key["planted"]), "last_seq": last_seq, "ts": common.now_ts()})
     common.emit({"ok": True, "agree": states.count("agree"), "disagree": states.count("disagree")})
     return common.EXIT_OK
 

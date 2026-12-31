@@ -15,11 +15,6 @@ def summarise(session, home=None):
     return run("summary.py", "--session", session, env={"CHECKLIST_HOME": home} if home else None)
 
 
-def clock(ahead):
-    """這段期間（with）程式記下的時間，比現在晚 ahead 秒；負的是早幾秒。只對同一個行程裡執行的程式（call、add_row、review_all）有用。"""
-    return mock.patch("common.now_ts", lambda: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + ahead)))
-
-
 class DataInALine(unittest.TestCase):
     """清單、畫面、測試人員與代理寫的字放進報告：一定只有一行，而且照原樣顯示。"""
 
@@ -1362,8 +1357,7 @@ class Summary(unittest.TestCase):
         """複查看到的不同，AI 重看截圖以後用 corrects 再寫一筆：原本寫什麼、更正成什麼、原因、兩邊的截圖、複查看到什麼都列出來；不用再複查一次。"""
         def extra(s):
             add_row(self, s, "case/1", observed={"looked_at": "入口", "seen": "圖正常"})
-            with clock(-60):  # 複查的意見是一分鐘以前記下的：之後才寫的更正，才是看過意見、重看截圖寫的
-                review_all(self, s, real="fail", seen="圖是別間的")
+            review_all(self, s, real="fail", seen="圖是別間的")
             seen = {"looked_at": "入口", "seen": "是別間的圖"}
             self.times(1, "case/1", verdict="fail", observed=seen, corrects=[1], note="重看截圖，圖是別間遊戲商的")(s)
             self.assertIsNone(last_json(call("audit.py", "prepare", "--session", s))["package"])  # 更正的這一筆不用再複查

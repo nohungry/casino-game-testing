@@ -19,6 +19,12 @@ def clock(ahead):
     return mock.patch("common.now_ts", lambda: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + ahead)))
 
 
+def frozen_clock():
+    """這段期間（with）程式記下的時間都是同一秒。跟 clock 一樣，只對同一個行程裡執行的程式有用。"""
+    now = time.strftime("%Y-%m-%d %H:%M:%S")
+    return mock.patch("common.now_ts", lambda: now)
+
+
 def AT(minute, second=0):
     """樣本的時間：10 點幾分幾秒。第 n 筆結果列在第 n 分鐘寫入，它的複查在同一分鐘的第 30 秒記下（比下一筆早）。"""
     return f"2026-12-29 10:{minute:02d}:{second:02d}"
@@ -51,13 +57,14 @@ def FIXED(seq, by):
     return {**R(seq, None, audit=False, valid=False, evaluated=False), "problems": ["corrected"], "corrected_by": by}
 
 
-def A(sha, state="agree", ts=None):
+def A(sha, state="agree", ts=None, last_seq=None):
     """一筆複查，跟 audit.py 寫的一樣記著是第幾筆結果列的（雜湊是 h<編號> 的那一筆；其他的雜湊不屬於任何一筆）。
 
     ts 是複查結果記下的時間；沒給就是那一筆結果列寫入之後 30 秒，比下一筆結果列早。
+    last_seq 是記下時 checks.jsonl 最後一筆的編號；沒給就是以前的紀錄，沒有這一欄。
     """
     seq = int(sha[1:]) if sha[1:].isdigit() else 0
-    return {"seq": seq, "row_sha256": sha, "state": state, "ts": ts or AT(seq, 30)}
+    return {"seq": seq, "row_sha256": sha, "state": state, "ts": ts or AT(seq, 30), **({} if last_seq is None else {"last_seq": last_seq})}
 
 
 def U(seq, verdict, answer=None, rows=None, disagreed=False):
@@ -205,6 +212,9 @@ class TargetState(unittest.TestCase):
         # 更正要寫在那一次不同意記下以後才算：之前就寫好的（例如複查包做好以後、比對以前），AI 沒看過複查的意見，照常要複查
         ("corrected_before_the_disagreement_was_recorded", [FIXED(1, 2), P(2, 1)], [], [A("h1", "disagree", AT(2, 30))], False, "unaudited", None),
         ("corrected_in_the_same_second_as_the_disagreement", [FIXED(1, 2), P(2, 1)], [], [A("h1", "disagree", AT(2))], False, "unaudited", None),
+        # 複查有記下當時最後一筆的編號：同一秒寫的也分得出先後
+        ("corrected_in_the_same_second_after_the_disagreement", [FIXED(1, 2), P(2, 1)], [], [A("h1", "disagree", AT(2), last_seq=1)], False, "pass", None),
+        ("corrected_in_the_same_second_before_the_disagreement", [FIXED(1, 2), P(2, 1)], [], [A("h1", "disagree", AT(2), last_seq=2)], False, "unaudited", None),
         ("corrected_a_second_after_the_disagreement", [FIXED(1, 2), P(2, 1)], [], [A("h1", "disagree", AT(1, 59))], False, "pass", None),
         ("corrected_before_the_disagreement_then_reviewed", [FIXED(1, 2), P(2, 1)], [], [A("h1", "disagree", AT(2, 30)), A("h2", ts=AT(3))], False, "pass", None),
         (
@@ -314,7 +324,7 @@ class ReviewOf(unittest.TestCase):
         for name, recorded, want in (
             ("long_before", AT(1, 30), "agree"),
             ("a_second_before", AT(2, 59), "agree"),
-            ("the_same_second", AT(3), None),  # 時間只記到秒，分不出先後：當成之前
+            ("the_same_second", AT(3), None),  # 這些是以前的紀錄，只有時間：同一秒的分不出先後，當成之前
             ("a_second_after", AT(3, 1), None),
             ("long_after", AT(9), None),
             ("the_day_before", "2026-12-28 23:59:59", "agree"),
@@ -325,6 +335,15 @@ class ReviewOf(unittest.TestCase):
                 self.assertEqual((states.review_of(row, audits), states.looked_again(row, audits)), (want, want == "agree"))
         audits = [A("h1", "disagree", AT(9)), A("h1", "disagree", AT(2))]  # 不同意過兩次：有一次在這一筆之前就算
         self.assertEqual(states.review_of(row, audits), "agree")
+
+    def test_the_number_kept_by_the_review_decides_not_the_clock(self):
+        """複查記下了當時最後一筆的編號（last_seq）：編號比它大的才是之後寫的。時間是同一秒、比較早、比較晚都不影響。"""
+        row = P(3, 1)
+        for last_seq, want in ((1, "agree"), (2, "agree"), (3, None), (4, None)):
+            for recorded in (AT(2), AT(3), AT(4)):
+                with self.subTest(last_seq=last_seq, recorded=recorded):
+                    audits = [A("h1", "disagree", recorded, last_seq)]
+                    self.assertEqual((states.review_of(row, audits), states.looked_again(row, audits)), (want, want == "agree"))
 
     def test_an_agreement_recorded_earlier_is_not_a_disagreement(self):
         """只看不同意的那一次是什麼時候記下的：同一筆之前被同意過，不會讓後來的不同意變成「之前」。"""
@@ -786,6 +805,28 @@ class Build(unittest.TestCase):
         rule()  # 知道事前確認說有，還是決定沒有：更正在這個裁決以前，不用再問
         self.assertEqual((item(), self.st(s, home)["completion"]), (("no_feature", "ruled"), "complete"))
 
+    def test_a_review_in_the_same_second_as_the_ruling_is_ordered_by_the_number(self):
+        """事前確認的「是」要複查過才算。跟裁決整項沒有這個功能在同一秒記下的複查，要分得出先後：
+
+        裁決以後才記下的，事前確認是那時候才變成「是」，要再問一次；裁決以前就記下的，測試人員已經知道，不用再問。
+        """
+        for name, last, want in (("the_review_came_later", "review", ("pending_human", "precheck_says_exists")), ("the_ruling_came_later", "ruling", ("no_feature", "ruled"))):
+            with self.subTest(name):
+                s, home = self.full(entries=edit("是否有大廳#1", governs=[self.ANIM]), skip=("是否有大廳#1", "遊戲動畫#1"))
+                self.games("遊戲動畫#1", MAIN, s, **self.NF)
+                review_all(self, s)
+                self.assertEqual(add_row(self, s, "是否有大廳#1", observed={"answer": "是"}).returncode, 0)
+                review = lambda: self.assertEqual(review_all(self, s), 1)
+                ruling = lambda: self.assertEqual(call("checks_append.py", "ruling", "--session", s, "--item", self.ANIM, "--provider", "甲", "--verdict", "no_feature",
+                                                       stdin="照測試人員說的", home=home).returncode, 0)
+                with frozen_clock():
+                    for step in (ruling, review) if last == "review" else (review, ruling):
+                        step()
+                times = [jsonl(s, log)[-1]["ts"] for log in ("audit.jsonl", "checks.jsonl")]
+                self.assertEqual(times[0], times[1])  # 樣本真的是同一秒
+                found = self.st(s, home)
+                self.assertEqual((found["prechecks"][self.PRE]["answer"], found["checklist"][self.ANIM]["state"], found["checklist"][self.ANIM]["reason"]), ("是", *want))
+
     def test_a_precheck_that_says_it_exists_only_matters_when_nothing_was_found(self):
         s, home = self.full(entries=edit("是否有大廳#1", governs=[self.ANIM]))
         p = self.st(s, home)
@@ -1160,8 +1201,7 @@ class Build(unittest.TestCase):
         """複查看到的不同：算沒測，但不用重測（不在 to_test），列在 to_correct。AI 重看截圖、用 corrects 再寫一筆就算數，不用再複查，也不問測試人員。"""
         s, home = self.full(skip=("case/1",))
         add_row(self, s, "case/1")
-        with clock(-60):
-            review_all(self, s, real="fail")  # 複查代理從截圖讀出來的是未通過；一分鐘以前記下的，之後寫的更正才分得出先後
+        review_all(self, s, real="fail")  # 複查代理從截圖讀出來的是未通過
         p = self.st(s, home)
         case = p["cases"]["case/1"]
         self.assertEqual((case["state"], case["reason"], case["unfinished"], case["to_test"], case["to_correct"]),
@@ -1202,8 +1242,7 @@ class Build(unittest.TestCase):
         """複查不同意過的那一筆，只有第一筆更正它的不用複查；再寫一筆引用它的寫不進去，更正「更正它的那一筆」要照常複查。"""
         s, home = self.full(skip=("case/1",))
         wrong = last_json(add_row(self, s, "case/1"))["seq"]
-        with clock(-60):
-            review_all(self, s, real="fail")
+        review_all(self, s, real="fail")
         case = lambda: (lambda found: (found["state"], found["reason"]))(self.st(s, home)["cases"]["case/1"])
         second = last_json(add_row(self, s, "case/1", corrects=[wrong], note="重看截圖：入口圖有顯示"))["seq"]
         self.assertEqual(case(), ("pass", None))

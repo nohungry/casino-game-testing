@@ -40,7 +40,7 @@ class Audit(unittest.TestCase):
         d = os.path.join(s, "audit", f"package-{j['package']}")
         return d, load(d, "package.json"), load(s, "audit", f".key-{j['package']}.json")
 
-    def answer(self, d, pkg, key, planted="cannot_judge", real=None, drop=None, seen="看到…", extra=(), s=None):
+    def answer(self, d, pkg, key, planted="cannot_judge", real=None, drop=None, seen="看到…", extra=(), s=None, how=run):
         rs = [
             {
                 "audit_id": e["audit_id"],
@@ -52,10 +52,11 @@ class Audit(unittest.TestCase):
             if e["audit_id"] != drop
         ] + list(extra)
         write_json(os.path.join(d, "readings.json"), rs)
-        return self.compare(pkg, s)
+        return self.compare(pkg, s, how)
 
-    def compare(self, pkg, s=None):
-        return run("audit.py", "compare", "--session", s or self.s, "--package", str(pkg["package"]))
+    def compare(self, pkg, s=None, how=run):
+        """how 是用命令列執行（run），或在同一個行程裡執行（call）：要控制程式記下的時間時用後面那一種。"""
+        return how("audit.py", "compare", "--session", s or self.s, "--package", str(pkg["package"]))
 
     def log(self, s=None):
         return jsonl(s or self.s, "audit.jsonl")
@@ -313,10 +314,11 @@ class Audit(unittest.TestCase):
         j = last_json(call("audit.py", "prepare", "--session", s))
         return [] if j["package"] is None else sorted(row["seq"] for row in load(s, "audit", f".key-{j['package']}.json")["real"].values())
 
-    def disagreed_earlier(self, s):
-        """複查不同意，而且是一分鐘以前記下的：之後寫的更正，時間才會晚於它。時間只記到秒，同一秒寫的分不出先後。"""
-        with clock(-60):
-            review_all(self, s, real="fail")
+    def without_the_number(self, s):
+        """把複查紀錄改成以前的樣子：沒有記下當時最後一筆結果列的編號（last_seq）。"""
+        lines = self.log(s)
+        self.assertTrue(all("last_seq" in line for line in lines))  # 對照：現在寫的每一筆都有
+        write_text(os.path.join(s, "audit.jsonl"), "".join(json.dumps({key: value for key, value in line.items() if key != "last_seq"}, ensure_ascii=False) + "\n" for line in lines))
 
     def test_a_corrected_row_is_not_reviewed_but_the_row_that_corrects_it_is(self):
         s = self.fresh("case/1")
@@ -331,7 +333,7 @@ class Audit(unittest.TestCase):
     def test_a_row_written_after_the_reviewer_disagreed_is_not_reviewed_again(self):
         """複查看到的不同，AI 重看截圖以後用 corrects 寫的那一筆就照它的算；不然會一直複查下去。"""
         s = self.fresh("case/1")
-        self.disagreed_earlier(s)
+        review_all(self, s, real="fail")
         self.assertEqual(self.waiting(s), [])  # 不同意的那一筆複查過了，等 AI 重看
         self.correct(s)  # 重看以後還是通過
         self.assertEqual(self.waiting(s), [])
@@ -349,12 +351,46 @@ class Audit(unittest.TestCase):
         self.assertEqual(self.waiting(s), [2])
         self.assertLess(jsonl(s, "checks.jsonl")[1]["ts"], self.log(s)[0]["ts"])  # 樣本真的是更正在前、不同意在後
 
-    def test_a_correction_written_in_the_same_second_as_the_disagreement_is_reviewed(self):
-        """時間只記到秒：同一秒寫的分不出是在不同意之前還是之後，當成之前，照常複查。"""
+    def test_each_review_keeps_how_far_the_results_had_got(self):
+        """比對的時候，記下 checks.jsonl 最後一筆的編號（結果列與裁決都算）：之後寫的，編號一定比它大。"""
+        s = self.fresh("case/1", ("遊戲入口圖#1", "G1"))
+        d, pkg, key = self.prepare(s)
+        self.correct(s)  # 複查包做好以後才寫的第 3 筆：比對的時候已經有了
+        self.assertEqual(self.answer(d, pkg, key, s=s).returncode, 0)
+        self.assertEqual([(line["seq"], line["last_seq"]) for line in self.log(s)], [(1, 3), (2, 3)])
+
+    def test_a_correction_written_after_the_disagreement_counts_whatever_the_clock_says(self):
+        """時間只記到秒，電腦的時間也可能被調過：先後看編號。比對以後才寫的更正，同一秒寫的也算數，不用再複查一次。"""
+        for name, ahead in (("the_same_second", 0), ("the_clock_was_set_back", -1), ("a_second_later", 1)):
+            with self.subTest(name):
+                s = self.fresh("case/1")
+                review_all(self, s, real="fail")
+                recorded = common.epoch_of(self.log(s)[0]["ts"])
+                with mock.patch("common.now_ts", lambda: common.ts_of(recorded + ahead)):
+                    self.correct(s)
+                self.assertEqual(self.waiting(s), [])
+
+    def test_a_correction_written_before_the_disagreement_is_reviewed_whatever_the_clock_says(self):
+        """反過來：複查包做好以後、比對以前就寫好的更正，AI 沒看過複查的意見。跟比對在同一秒，或時間看起來比較晚，都照常複查。"""
+        for name, ahead in (("the_same_second", 0), ("a_second_earlier", -1), ("the_clock_was_set_back", 1)):
+            with self.subTest(name):
+                s = self.fresh("case/1")
+                d, pkg, key = self.prepare(s)
+                compared = time.time()
+                with mock.patch("common.now_ts", lambda: common.ts_of(compared + ahead)):
+                    self.correct(s)
+                with mock.patch("common.now_ts", lambda: common.ts_of(compared)):
+                    self.assertEqual(self.answer(d, pkg, key, real="fail", s=s, how=call).returncode, 0)
+                self.assertEqual([(line["seq"], line["state"], line["ts"]) for line in self.log(s)], [(1, "disagree", common.ts_of(compared))])
+                self.assertEqual(self.waiting(s), [2])
+
+    def test_a_review_recorded_by_an_older_version_is_ordered_by_the_time(self):
+        """以前的複查紀錄沒有記編號，只能看時間：同一秒寫的分不出先後，當成之前，照常複查。"""
         for name, ahead, waiting in (("the_same_second", 0, [2]), ("a_second_earlier", -1, [2]), ("a_second_later", 1, [])):
             with self.subTest(name):
                 s = self.fresh("case/1")
                 review_all(self, s, real="fail")
+                self.without_the_number(s)
                 recorded = common.epoch_of(self.log(s)[0]["ts"])
                 with mock.patch("common.now_ts", lambda: common.ts_of(recorded + ahead)):
                     self.correct(s)
@@ -363,7 +399,7 @@ class Audit(unittest.TestCase):
     def test_only_the_first_correction_of_a_row_the_reviewer_disagreed_with_is_not_reviewed(self):
         """同一筆不同意過的列不能一再被引用：第二筆要更正它的寫不進去；改成更正第一筆更正的，就是沒有人不同意過的結果，要複查。"""
         s = self.fresh("case/1")
-        self.disagreed_earlier(s)
+        review_all(self, s, real="fail")
         second = self.correct(s)
         r = add_row(self, s, "case/1", corrects=[1], note="再引用一次不同意過的那一筆")
         self.assertEqual((r.returncode, len(jsonl(s, "checks.jsonl"))), (2, 2), r.stdout)
@@ -374,7 +410,7 @@ class Audit(unittest.TestCase):
     def test_a_second_correction_in_an_old_log_is_reviewed(self):
         """舊的紀錄裡，同一筆不同意過的列被兩筆更正：只有第一筆不用複查。"""
         s = self.fresh("case/1")
-        self.disagreed_earlier(s)
+        review_all(self, s, real="fail")
         self.correct(s)
         self.assertEqual(add_row(self, s, "case/1").returncode, 0)
         self.assertEqual(self.waiting(s), [3])  # 對照：還沒有寫 corrects 的第三筆本來就要複查

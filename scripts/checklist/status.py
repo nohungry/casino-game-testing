@@ -40,7 +40,7 @@ import settings
 from common import Refused
 from plan_validate import names_with_role
 from states import (  # noqa: F401（其他程式由這裡取用）
-    OPEN, REASON_LABELS, RESULTS, STATE_LABELS, STATES, UNTESTABLE, WITHOUT_RESULT, as_ruled, combine, reopened, roll_up, target_state)
+    OPEN, REASON_LABELS, RESULTS, STATE_LABELS, STATES, UNTESTABLE, WITHOUT_RESULT, as_ruled, combine, recorded_before, reopened, roll_up, target_state)
 from targets import NO_TARGET, ProviderTargets, basis_of, target_name
 
 OUTPUT = "status.json"
@@ -237,7 +237,7 @@ class ProviderStatus:
         裁決時的答案，用當時已經有的結果列、裁決與複查重算。當時還算數、之後才被更正的結果列，現在看不出當時的值：
         算不出當時是不是「是」，就當成之後才變的，再問一次。
         """
-        audits = [audit for audit in self.data.audits if audit["ts"] <= ruling["ts"]]
+        audits = [audit for audit in self.data.audits if recorded_before(audit, ruling)]
         for question in self.questions_answered_yes(item_id):
             rows = [row for row in self.rows if row["key"][0] == question and row["seq"] < ruling["seq"]]
             rulings = [each for each in self.rulings if each["item_id"] == question and each["seq"] < ruling["seq"]]

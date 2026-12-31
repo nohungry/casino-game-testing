@@ -177,7 +177,7 @@ class Session:
         self.questions = checks_validate.precheck_questions(self.snapshot)
         records = common.read_jsonl(self.path(CHECKS))[0]
         self.rows = [record for record in records if record["type"] == "row"]
-        self.next_seq = max((record.get("seq", 0) for record in records), default=0) + 1
+        self.next_seq = checks_validate.last_seq(records) + 1
         self.changes = common.read_jsonl(self.path(CHANGES))[0]
 
     def path(self, name):
