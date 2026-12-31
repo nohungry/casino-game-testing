@@ -229,8 +229,11 @@ class Buglist:
         self.rows = {row: line for row, line in lines.items() if row > header}
         self.bugs = [row for row in self.rows if self.text(row, "no") or self.text(row, "text")]
         self.last = self.bugs[-1] if self.bugs else header
+        self.numbers = [int(text) for row in self.bugs if re.fullmatch("[0-9]+", text := self.text(row, "no"))]
+        self.in_order = all(one < other for one, other in zip(self.numbers, self.numbers[1:]))
         self.hidden = [row for row in capture["hidden_rows"] if row > header]
         self.sees_every_row = not capture["hidden_known"]  # 下載的檔案，隱藏的列也在裡面
+        self.read_at = capture["captured_at"]
 
     def lines(self, row, name):
         """一格的每一行。"""
@@ -246,13 +249,19 @@ class Buglist:
 
     def next_number(self, used):
         """下一筆的編號。used 是這次登記過的：那一列被刪掉以後也不再用，截圖的檔名才不會相同。"""
-        numbers = [int(text) for row in self.bugs if re.fullmatch("[0-9]+", text := self.text(row, "no"))]
-        if self.bugs and not numbers:
+        if self.bugs and not self.numbers:
             raise Refused("Buglist 的編號那一欄沒有數字，不知道下一筆是幾號；請測試人員看過編號，再重新讀取")
-        in_order = all(one < other for one, other in zip(numbers, numbers[1:]))
-        if self.hidden and not (in_order and self.hidden[-1] < self.last):
+        if self.hidden and not (self.in_order and self.hidden[-1] < self.last):
             raise Refused(f"{self.hidden_text()}，不知道裡面有沒有編號更大的 Bug；請測試人員清除篩選（或取消隱藏），再重新讀取")
-        return max([*numbers, *used], default=0) + 1
+        return max([*self.numbers, *used], default=0) + 1
+
+    def would_show(self, number):
+        """編號是 number 的那一筆要是還在表單上，一定讀得到：沒有隱藏的列，而且讀到了最後，或後面還有編號更大的。
+
+        最後面的列被篩選掉時，擷取檔裡看不出來；表單剛好寫滿、最後一筆後面沒有別的列，看起來也是這樣。
+        """
+        to_the_end = self.sees_every_row or self.last + 1 in self.rows
+        return not self.hidden and (to_the_end or self.in_order and number < max(self.numbers, default=0))
 
     def hidden_text(self):
         return f"第 {'、'.join(map(str, self.hidden))} 列看不到"

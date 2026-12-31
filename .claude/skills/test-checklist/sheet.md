@@ -188,7 +188,8 @@
 `bug.json` 怎麼寫見 `SKILL.md`「十一」。問題說明怎麼寫、圖片的規則、在截圖上標紅框的做法，照 [`bugs.md`](bugs.md)。Bug 的紀錄都放在第一站的資料夾。
 
 1. 重新讀 Buglist 分頁。`bugs.py write` 與 `bugs.py rows` 的 `--before` 都用這一次的擷取檔名稱。
-2. `python3 scripts/checklist/bugs.py rows --session '<第一站>' --before '<名稱>'`：把寫好的做成一批，並列出要上傳的截圖（`upload`）與圖片欄要加的檔名（`image_cells`）。`skipped` 是這次沒有寫的與原因。
+2. `python3 scripts/checklist/bugs.py rows --session '<第一站>' --before '<名稱>'`：把寫好的做成一批，並列出要上傳的截圖（`upload`）與圖片欄要加的檔名（`image_cells`）。`skipped` 是這次沒有寫的與原因。`removed` 是這次才發現被測試人員從表單刪掉的：不用問他，程式不會再登記。
+   - `notes` 說看不出是不是刪掉了：照它說的處理，重新讀一次再執行。
    - `notes` 說表單沒有「裝置」這一欄：公版的 Buglist 有這一欄，這本表單是以前複製的，才會少。告訴測試人員是哪一本，請他照公版補上；不要改寫進問題說明。
 3. 上傳截圖（下一節）。這次沒有給圖片資料夾就跳過，圖片欄留空。
 4. 照「寫」把這一批寫進去。圖片欄不用貼，下一步另外做。只補圖片的時候沒有要貼上的格子，`bugs.py rows` 會說，直接做下一步。

@@ -317,7 +317,7 @@ class WholeSession:
         self.ok("audit.py", "off", "--session", self.first, stdin="不用再複查了")
 
     def register_a_bug(self):
-        """清單沒有的問題記下來，測試人員說不登記；確定的那一個寫說明、做成一批、寫進 Buglist、核對。"""
+        """清單沒有的問題記下來，測試人員說不登記；確定的那一個寫說明、做成一批、寫進 Buglist、核對。他從表單刪掉，後來又復原。"""
         finding, bug = self.examples["finding.json"], self.examples["bug.json"]
         self.shots([*finding["shots"], *bug["shots"]])
         found = self.ok("bugs.py", "finding", "--session", self.first, "--file", self.put("finding.json", finding), real=True)
@@ -328,6 +328,11 @@ class WholeSession:
         batch = self.ok("bugs.py", "rows", "--session", self.first, "--before", before)["batch"]
         self.paste(batch)
         self.ok("bugs.py", "done", "--session", self.first, "--batch", str(batch))
+        shown = self.sheets["14"]
+        for rows, removed in (([row for row in shown if row[0] != "2"], [2]), (shown, [])):
+            self.sheets["14"] = rows
+            looked = self.ok("bugs.py", "rows", "--session", self.first, "--before", self.read("14"))
+            self.tc.assertEqual([bug["no"] for bug in looked["removed"]], removed, looked)
 
     def fill_the_form(self):
         """補全檢表的表頭、核對，填結果，填投注紀錄（範例的那一份），把一項補測的項目加進 Case 分頁。"""
@@ -482,7 +487,7 @@ class EveryField(unittest.TestCase):
         self.assertEqual(types("checks.jsonl"), ["row", "ruling", "void_line"])
         self.assertEqual(types("plan-changes.jsonl"), ["skip", "substitute", "unskip"])
         self.assertEqual(types("settings-journal.jsonl"), ["close", "open"])
-        self.assertEqual(types("bugs.jsonl"), ["batch", "decided", "written"])
+        self.assertEqual(types("bugs.jsonl"), ["batch", "decided", "on_sheet", "written"])
         checked = load(first, "checks-validated.json")
         self.assertEqual((len(checked["bad_lines"]), len(checked["voided_lines"]), len(checked["rulings"])), (1, 1, 1))
         self.assertEqual(sorted({problem for row in checked["rows"] for problem in row["problems"]}), ["corrected"])

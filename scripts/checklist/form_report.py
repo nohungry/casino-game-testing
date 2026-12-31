@@ -21,7 +21,7 @@ class BugReport:
 
     # 開頭那一行的說法 → 算在裡面的狀態（bug_records.STATES）
     WORDS = {"已登記": ("registered",), "確定、還沒登記完": ("to_write", "written", "in_batch", "add_site"), "待測試人員決定": ("ask",),
-             "還要再測或複查": ("to_do",), "不登記": ("declined", "not_a_bug", "same_as")}
+             "還要再測或複查": ("to_do",), "測試人員刪除": ("removed",), "不登記": ("declined", "not_a_bug", "same_as")}
 
     def __init__(self, session, provider, site, usable):
         self.site, self.usable, self.found, self.decided, self.problem = site, usable, [], [], None

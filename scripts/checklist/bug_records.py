@@ -4,9 +4,9 @@
 
 紀錄（只增加，不改寫）：
   findings.jsonl      每一站各自的：不屬於任何項目的問題。
-  bugs.jsonl          放在第一站的資料夾：written 寫好的說明（或替登記過的補的截圖）、decided 測試人員的決定、batch 哪幾筆做成了一批。
-                      那一批核對過（sheet_batch.py check），寫成的就是已經登記，不另外記。
-  declined-bugs.json  放在共用資料夾：測試人員決定過不登記的，以後的測試也算。
+  bugs.jsonl          放在第一站的資料夾：written 寫好的說明（或替登記過的補的截圖）、decided 測試人員的決定、batch 哪幾筆做成了一批、
+                      on_sheet 登記的那一列不見了，或又回來了。那一批核對過（sheet_batch.py check），寫成的就是已經登記，不另外記。
+  declined-bugs.json  放在共用資料夾：測試人員決定過不登記的，與他直接從表單刪掉的，以後的測試也算。
 
 測試人員的決定只算他當時看到的那幾款遊戲、那幾站（covers），之後多看到的要再問。以前決定過不登記的，同一項而且看到的很像才照舊；
 同一項但看到的不同，可能是另一個問題，也要再問。
@@ -29,6 +29,7 @@ STATES = {
     "in_batch": "已經做成一批",
     "registered": "已經登記",
     "add_site": "已經登記，另一站也看到",
+    "removed": "測試人員刪除",
     "to_do": "還沒測完",
     "ask": "要請測試人員決定",
     "declined": "測試人員決定過不登記",
@@ -72,21 +73,30 @@ class Log:
         self.read()
 
     def read(self):
-        """每個問題最新的說明（written）、替登記過的補的截圖（added）與決定（decided）；已經登記的（registered），還沒核對的批次（pending）。"""
-        self.written, self.added, self.decided, self.batches = {}, {}, {}, {}
+        """每個問題最新的說明（written）、替登記過的補的截圖（added）、決定（decided），與登記的那一列還在不在表單上（rows）；
+        已經登記的（registered）與用過的編號（numbers），還沒核對的批次（pending），上次看表單是哪時候讀的（last_read）。"""
+        self.written, self.added, self.decided, self.rows, self.batches, again = {}, {}, {}, {}, {}, set()
         for record in read_log(self.session, BUGS):
             key = record.get("key")
             if record["type"] == "batch":
                 self.batches[record["batch"]] = record["bugs"]
             elif record["type"] == "written":
                 (self.added if record["way"] == "shots" else self.written)[key] = record
+            elif record["type"] == "on_sheet":
+                self.rows[key] = record
             else:
                 self.decided[key] = record
-                if record["register"] and self.written.get(key, {}).get("way") != "text":  # 原本寫不登記的，要重新寫說明
+                gone = record["register"] and not self.rows.get(key, {"there": True})["there"]
+                if gone:  # 從表單刪掉以後，他說還是要登記：從寫說明開始，用新的編號
+                    again.add((key, self.rows.pop(key)["no"]))
+                    self.added.pop(key, None)
+                if gone or record["register"] and self.written.get(key, {}).get("way") != "text":  # 原本寫不登記的，也要重新寫說明
                     self.written.pop(key, None)
         self.checked, numbers = sheet_batch.checked(self.session), sheet_batch.numbers(self.session)
-        self.registered = {bug["key"]: bug for n in sorted(self.batches) for bug in self.registered_in(n)}
+        done = [bug for n in sorted(self.batches) for bug in self.registered_in(n)]
+        self.registered, self.numbers = {bug["key"]: bug for bug in done if (bug["key"], bug["no"]) not in again}, {bug["no"] for bug in done}
         self.pending = {n: bugs for n, bugs in self.batches.items() if n in numbers and n not in self.checked}  # 批次檔壞了而刪掉的，要再做一批
+        self.last_read = max([*(self.checked[n]["read_at"] for n in self.batches if n in self.checked), *(row["read_at"] for row in self.rows.values())], default="")
 
     def registered_in(self, n):
         """第 n 批裡登記了的；還沒核對的是空的。補上去的圖片（images）沒有放好時，那幾張不算，之後還要補。"""
@@ -99,6 +109,16 @@ class Log:
             found += [] if set(bug["cells"]) & lost else [bug]
         return found
 
+    def registered_as(self, text):
+        """表單上說明是 text 的那一列，是這次登記的哪一筆：後來換過說明的，以前的那幾版也算。不是這次登記的是 None。"""
+        return next((self.registered[bug["key"]] for bugs in self.batches.values() for bug in bugs
+                     if bug["key"] in self.registered and sheet_batch.same(bug["text"], text)), None)
+
+    def is_removed(self, key):
+        """登記的那一列，上次看的時候已經不在表單上。"""
+        bug, row = self.registered.get(key), self.rows.get(key)
+        return bool(bug and row) and row["no"] == bug["no"] and not row["there"]
+
     def add(self, kind, **content):
         common.append_jsonl(os.path.join(self.session, BUGS), {"type": kind, "ts": common.now_ts(), **content})
         self.read()
@@ -109,8 +129,9 @@ def finding_key(record, label):
 
 
 def said_before(entry):
-    """以前決定不登記的一筆，給人看的說明。"""
-    return f"在 {entry['at']} 決定過不登記「{entry['quote']}」（{entry['texts'][0]}）"
+    """以前決定不登記的一筆，給人看的說明。quote 是 None 的，是測試人員直接從表單刪掉的。"""
+    how = "從表單刪掉過" if entry["quote"] is None else f"決定過不登記「{entry['quote']}」"
+    return f"在 {entry['at']} {how}（{entry['texts'][0]}）"
 
 
 def place_of(entry):
@@ -211,6 +232,8 @@ class Run:
         batch = next((n for n, bugs in self.log.pending.items() if one["key"] in [each["key"] for each in bugs]), None)
         if batch:
             return "in_batch", f"在第 {batch} 批，還沒核對完"
+        if self.log.is_removed(one["key"]):  # 他說過什麼、後來又在哪裡看到，都一樣
+            return "removed", f"第 {bug['no']} 號，{self.log.rows[one['key']]['read_at']} 讀的表單上已經沒有"
         if declined:
             return declined[0], declined[1] + (f"；已經登記成第 {bug['no']} 號，要拿掉的話由測試人員刪除" if bug else "")
         if bug:
@@ -228,7 +251,10 @@ class Run:
         same_as = written["same_as"]
         if isinstance(same_as, int):
             return "same_as", f"表單第 {same_as} 列：{written['text']}"
-        if same_as not in found or self.state_of(found[same_as], found)[0] not in REGISTERING:
+        state, why = self.state_of(found[same_as], found) if same_as in found else (None, "")
+        if state == "removed":  # 表單上那一列刪掉的，算在它併過去的那一筆；這一筆跟著不登記
+            return "declined", f"併到 {same_as}，{why}"
+        if state not in REGISTERING:
             return "to_write", f"原本併到 {same_as}，那一筆現在不登記，要重新寫"
         return "same_as", f"併到 {same_as}"
 
@@ -265,6 +291,21 @@ class Run:
         bug = self.log.registered.get(one["key"])
         return [shot for shot in one["shots"] if not bug or shot not in bug["shots"]]
 
+    def item_hash(self, one):
+        """這一項內容的雜湊，現在不算未通過的也查得到；不屬於任何項目的是 None。"""
+        item_id = one["key"].removeprefix(one["provider"] + ":")
+        return next((site.data.index[item_id]["hash"] for site in self.sites if site.data and item_id in site.data.index), None)
+
+    def texts_of(self, one):
+        """這個問題寫過、看到過的說明。"""
+        written, added = self.log.written.get(one["key"]), self.log.added.get(one["key"], {})
+        said = [*([written["text"]] if written and written["way"] == "text" else []), *([added["text"]] if "text" in added else [])]
+        return list(dict.fromkeys([*said, *(entry["text"] for entry in one["seen"])]))
+
+    def declined_entry(self, one, quote, at):
+        """記進共用紀錄的一筆，以後的測試也不再登記；測試人員直接從表單刪掉、沒有說話的，quote 是 None。"""
+        return {"provider": one["provider"], "item_hash": self.item_hash(one), "texts": self.texts_of(one) or [one["label"]], "quote": quote, "at": at}
+
     def state_of_declined(self, one):
         """測試人員決定過不登記的（狀態, 說明）；沒有就是 None。這次說要登記的、已經登記的，以前的決定不算。"""
         decided = self.log.decided.get(one["key"])
@@ -297,9 +338,9 @@ class Run:
         return [entry for entry in self.declined if entry["provider"] == one["provider"] and entry["item_hash"] in hashes]
 
     def changes(self, one):
-        """登記以後變了的地方。"""
+        """登記以後變了的地方；從表單刪掉的不用看。"""
         bug = self.log.registered.get(one["key"])
-        if not bug:
+        if not bug or self.log.is_removed(one["key"]):
             return []
         gone = [f"{label}現在不算未通過（{one['other_sites'].get(label, '測試人員決定不登記')}）" for label in bug["sites"] if label not in one["sites"]]
         games = [game for game in one["games"] if game not in bug["games"]]

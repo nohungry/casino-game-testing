@@ -8,7 +8,7 @@
   python3 scripts/checklist/bugs.py ask     --session <資料夾> --provider <遊戲商>               印出要請測試人員決定的，並存成 bugs-<遊戲商>.json
   python3 scripts/checklist/bugs.py decide  --session <資料夾> --key <key> --register yes|no     測試人員的決定；原話由標準輸入送
   python3 scripts/checklist/bugs.py write   --session <資料夾> --before <擷取檔> --file <檔案>   寫一個問題的說明與截圖；再寫一次就換掉
-  python3 scripts/checklist/bugs.py rows    --session <資料夾> --before <擷取檔>                 把寫好的做成一批，列出要上傳的截圖
+  python3 scripts/checklist/bugs.py rows    --session <資料夾> --before <擷取檔>                 看登記過的還在不在表單上；把寫好的做成一批，列出要上傳的截圖
   python3 scripts/checklist/bugs.py done    --session <資料夾> --batch <編號>                    那一批核對以後，列出登記了哪幾筆
 
 順序：propose → write（to_write 的）、ask → decide → write（要登記的）→ rows → 照它印的步驟寫進表單、核對 → done。
@@ -22,9 +22,10 @@ propose 的 state：
   in_batch     已經做成一批，還沒核對完
   registered   已經登記；changed 列出登記以後變了的地方，請測試人員看。另一種裝置也看到的，用 write 補那一次測試的截圖（寫 key 與 shots），再用 rows
   add_site     已經登記，後來另一站也看到：用 write 給那一站的截圖（寫 key 與 shots），再用 rows 加上站點
+  removed      登記過，後來表單上沒有那一列了：測試人員刪掉的，不再登記，也不用問他原因。他說還是要登記時用 decide --register yes，再從 write 開始，用新的編號
   to_do        還要再測一次，或還沒複查
   ask          不確定、不屬於任何項目，或決定過不登記以後又在別的遊戲看到、看到的不同：請測試人員決定
-  declined     測試人員決定過不登記（這次或以前）；他說要登記時用 decide --register yes
+  declined     測試人員決定過不登記（這次或以前），或以前的測試登記過、被他從表單刪掉；併到刪掉的那一筆的也是。他說要登記時用 decide --register yes
   not_a_bug    寫過 not_a_bug，不登記
   same_as      跟表單上的一筆、或這次的另一筆相同，不另外登記
 
@@ -38,7 +39,7 @@ propose 的 state：
              後面這四個是跟下注有關的問題用的，AI 看畫面照抄；程式不查任何紀錄、不核對，只把它們排成說明後面的幾行。
              有注單號就寫注單的日期，沒有（例如後台沒有這張注單）就寫下注的日期。四個只要寫了一個，member 與 bet_date 就都要寫。
              遊戲商與遊戲的名稱由程式加在前面，遊戲很多時放在最後一行；名稱與下注的這幾行，text 都不要寫。
-           same_as：表單的列號，或這次另一筆寫好的 key；併到這次另一筆的，shots* 是要一起放上去的截圖，裝置寫在那一筆
+           same_as：表單的列號，或這次另一筆寫好的 key；併到這次另一筆的，shots* 是要一起放上去的截圖，裝置寫在那一筆。那一筆被測試人員刪掉了，這一筆就跟著不登記
              表單那一列的裝置只寫另一種的，rows 會把它改成 PC/MB，device* 同上；截圖不會放進表單，要補在那一列就對登記它的那一次測試執行 write
            not_a_bug：game_art_english 遊戲美術裡的英文、vague_message 中文但說得模糊的提示、not_provided 「遊戲商未提供」的欄位、
              reel_click_spins 點轉輪區會直接轉一局
@@ -47,7 +48,7 @@ propose 的 state：
     rows 會把裝置改成 PC/MB。補錯了、不用補了：還沒執行 rows 以前，寫 [] 再執行一次
     原本的說明不夠完整，加寫新的 text，rows 會換掉原本的；different 與下注的四個欄位可以跟著寫，下注的沒有寫就留著原本的那幾行。別的欄位不能寫
 
-會擋下的：不確定、也沒有測試人員同意的；測試人員決定過不登記的（以後的測試也算）；登記過、又沒有要補的；跟表單上同一間遊戲商的 Bug、
+會擋下的：不確定、也沒有測試人員同意的；測試人員決定過不登記的、從表單刪掉的（以後的測試也算）；登記過、又沒有要補的；跟表單上同一間遊戲商的 Bug、
   或這次寫好的另一筆很像，卻沒有寫 same_as 或 different 的；沒有截圖的，截圖不是這次測試的（上面說的另一次測試除外）；登記以後有人改過說明，卻寫了新的 text 的；寫了注單號、局號、帳號或日期，卻沒有 member 與 bet_date 的；
   text 裡有 = & ; 的（瀏覽器工具會把這種內容遮住，讀回來核對不了）。
 只提醒、不擋下的：計畫寫這一項要下注才測得到（needs 有 bet），說明卻沒有下注帳號與日期。提醒印在前面，也放在 write 輸出的 reminders。
@@ -56,10 +57,11 @@ propose 的 state：
   finding {"key"}；write {"key", "state", "text", "reminders": [提醒，沒有是 []]}；decide {"key", "state", "text"}；ask {"to_decide": [key], "file"}；
   propose {"candidates": [{"key", "label", "state", "why", "games", "sites", "other_sites", "seen", "changed"}], "sites": 不能用的站與原因}；
   rows {"batch": 編號，沒有要寫的是 null, "bugs", "devices": 表單上改了裝置的 [{"no", "cell", "was", "value"}], "upload": {"folder", "files"},
-        "image_cells": [{"cell", "add"}], "skipped": 這次沒有寫的與原因, "notes"}；
+        "image_cells": [{"cell", "add"}], "removed": 這次才發現被測試人員刪掉的 [{"no", "key"}], "skipped": 這次沒有寫的與原因, "notes"}；
   done {"registered", "not_registered"}
 退出碼：0 成功；2 輸入不對，或不能做（沒有寫紀錄，也沒有做成批次）。
 """
+import contextlib
 import datetime
 import itertools
 import os
@@ -74,7 +76,7 @@ import plan_approve
 import runs
 import sheet_batch
 import sheet_capture
-from bug_records import FINDINGS, NOT_A_BUG, REGISTERING, STATES, Run, finding_key, place_of, read_declined, said_before, save_declined
+from bug_records import FINDINGS, NOT_A_BUG, REGISTERING, STATES, Run, finding_key, place_of, said_before, save_declined
 from bug_rules import COLUMNS, Buglist, alike, bet_lines
 from checks_append import is_image
 from common import Refused, norm
@@ -234,7 +236,7 @@ def do_ask(run, a):
     found = [run.shown(one) for one in run.candidates(a.provider).values()]
     parts = (("ask", "要請你決定要不要登記到 Buglist", [one for one in found if one["state"] == "ask"]),
              ("to_do", "還沒測完，現在不用決定", [one for one in found if one["state"] == "to_do"]),
-             ("left_out", "沒有登記，請看一下對不對", [one for one in found if one["state"] in ("not_a_bug", "same_as", "declined")]),
+             ("left_out", "沒有登記，請看一下對不對", [one for one in found if one["state"] in ("not_a_bug", "same_as", "declined", "removed")]),
              ("changed", "已經登記，後來有變化", [one for one in found if one["changed"]]))
     for _, title, listed in parts:
         if listed:
@@ -257,19 +259,18 @@ def lines_about(number, one):
 
 
 def do_decide(run, a):
-    one, _ = run.find(a.key)
-    written, added, register = run.log.written.get(a.key), run.log.added.get(a.key, {}), a.register == "yes"
-    said = [*([written["text"]] if written and written["way"] == "text" else []), *([added["text"]] if "text" in added else [])]
-    texts = list(dict.fromkeys([*said, *(entry["text"] for entry in one["seen"])]))
-    with common.locked_home():  # 先改共用的紀錄：寫不進去就什麼都不記，再執行一次就好
-        run.declined = read_declined()
-        if register:
-            changed = [*run.declined_like(one["provider"], texts), *run.declined_item(one)]
-            run.declined = [entry for entry in run.declined if entry not in changed]
-        else:
-            item_hash = next((entry["item_hash"] for entry in one["seen"]), None)
-            run.declined.append({"provider": one["provider"], "item_hash": item_hash, "texts": texts or [one["label"]], "quote": a.quote, "at": common.now_ts()})
-        save_declined(run.declined)
+    one, found = run.find(a.key)
+    register = a.register == "yes"
+    if register and run.log.is_removed(a.key) and not one["seen"]:
+        raise Refused(f"{one['label']}：{one['why']}，而且現在不算未通過，沒有要登記的；結果不對的話，先更正結果")
+    if register:
+        if run.log.is_removed(a.key):
+            forget_removed(run, one, found)
+        changed = [*run.declined_like(one["provider"], run.texts_of(one)), *run.declined_item(one)]
+        run.declined = [entry for entry in run.declined if entry not in changed]
+    else:
+        run.declined.append(run.declined_entry(one, a.quote, common.now_ts()))
+    save_declined(run.declined)  # 先改共用的紀錄：寫不進去就什麼都不記，再執行一次就好
     run.log.add("decided", key=a.key, register=register, quote=a.quote, covers=[place_of(entry) for entry in one["seen"]])
     return result_of(run, a.key)
 
@@ -374,7 +375,9 @@ def written_as_text(run, sheet, one, found, request):
     if not common.is_said(request["different"]):
         problems += [f"跟{where}很像：同一個問題就寫 same_as，不同的寫 different 說明不同在哪裡" for where, _ in similar]
     if one["key"] not in run.log.decided:
-        problems += [f"很像的問題{said_before(entry)}；測試人員說要登記的話，先執行 decide" for entry in run.declined_like(one["provider"], [text])]
+        merge = "；那一筆是這次測試登記的，就改寫 same_as（它的 key），這一筆跟著不登記"
+        problems += [f"很像的問題{said_before(entry)}{merge if entry['quote'] is None else ''}；測試人員說要登記的話，先執行 decide"
+                     for entry in run.declined_like(one["provider"], [text])]
     lines, wrong, reminders = lines_for_bets(one, request)
     content = {"text": text, "bug_type": request["type"], **chosen, "lines": lines, "different": request["different"], "similar": [known for _, known in similar]}
     return content, problems + wrong, reminders
@@ -388,7 +391,7 @@ def written_as_same(run, sheet, one, found, request):
             return {}, [f"表單第 {same_as} 列不是{one['provider']}的 Bug"], []
         content = {"same_as": same_as, "text": sheet.text(same_as, "text"), "device": device}
         return content, list(choice_problems(sheet, "device", device)) if device else [], [NOT_ON_THE_ROW.format(same_as)] if request["shots"] else []
-    ready = same_as != one["key"] and same_as in found and found[same_as]["state"] in REGISTERING
+    ready = same_as != one["key"] and same_as in found and (found[same_as]["state"] in REGISTERING or run.log.is_removed(same_as))
     problems = [] if ready else [f"{same_as} 還沒寫好，不能併過去；先寫那一筆，再寫這一筆的 same_as"]
     return {"same_as": same_as}, problems + ([f"併到這次的另一筆，裝置寫在 {same_as} 那一筆；這裡不要寫 device"] if device else []), []
 
@@ -465,6 +468,84 @@ def do_write(run, a):
     return {**result_of(run, one["key"]), "reminders": reminders}
 
 
+# ---- 登記過的還在不在表單上 ----
+
+
+def on_the_sheet(run, sheet, bug, removed):
+    """登記的一筆（bug）在表單上：有說明完全相同的列，或有它的編號。測試人員會改寫說明，也可能改編號，有一樣還在就算。
+
+    已經刪掉的（removed），它的編號可能給了別的 Bug：說明也要很像，才是那一筆回來了。
+    """
+    names = run.names(bug["provider"])
+    want = problem_only(bug["text"], names)
+    return any(sheet_batch.same(bug["text"], sheet.text(row, "text")) or sheet.text(row, "no") == str(bug["no"]) and (not removed or alike(sheet.problem(row, names), want))
+               for row in sheet.bugs)
+
+
+def rows_on_sheet(run, sheet, name):
+    """登記過的每一筆，還在不在剛讀的表單上：（跟上次看的不同的, 要說的話）。前面的是 on_sheet 紀錄，由 remember_rows() 記下來。
+
+    沒有讀到的列看不出來，不算刪掉（Buglist.would_show）。
+    """
+    registered = run.log.registered
+    if registered and sheet.read_at < run.log.last_read:
+        return [], [f"lists/raw/{name}.json 是上次核對或上次看以前讀的，沒有看登記過的還在不在；要看的話，重新讀取分頁，再執行一次"]
+    moved, unsure = [], []
+    for key, bug in registered.items():
+        removed = run.log.is_removed(key)
+        there = on_the_sheet(run, sheet, bug, removed)
+        if there != removed:  # 跟上次看的一樣
+            continue
+        if there or sheet.would_show(bug["no"]):
+            moved.append({"key": key, "no": bug["no"], "there": there, "read_at": sheet.read_at})
+        else:
+            unsure.append(bug["no"])
+    gone, back = ([record["no"] for record in moved if record["there"] is there] for there in (False, True))
+    notes = ((gone, "第 {} 號不在表單上了，標成測試人員刪除：不會再登記，也不用問他原因"), (back, "第 {} 號又在表單上了，改回已經登記"),
+             (unsure, "沒有看到第 {} 號，看不出是不是刪掉了：請測試人員清除篩選（或取消隱藏）；沒有篩選的話，在最後一筆下面加一列空白的。重新讀取分頁，再執行一次"))
+    return moved, [text.format("、".join(map(str, sorted(numbers)))) for numbers, text in notes if numbers]
+
+
+def with_merged(run, one, found):
+    """登記過的這一筆，與併到它的別的項目：same_as 寫的是它的 key，或它在表單上的那一列。"""
+    yield one
+    for key, each in found.items():
+        written = run.log.written.get(key, {})
+        to = written.get("same_as")
+        bug = run.log.registered_as(written["text"]) if isinstance(to, int) else None
+        if to == one["key"] or bug and bug["key"] == one["key"]:
+            yield each
+
+
+def forget_removed(run, one, found):
+    """刪掉的這一筆又要算了：它與併到它的別的項目，都從共用的紀錄拿掉。測試人員說過話的（有 quote）不動。"""
+    for each in with_merged(run, one, found):
+        like, item_hash = run.declined_like(each["provider"], run.texts_of(each)), run.item_hash(each)
+        run.declined = [entry for entry in run.declined if not (entry["quote"] is None and entry["item_hash"] == item_hash and entry in like)]
+
+
+def mark_rows(run, moved):
+    """照剛看到的樣子算：哪幾筆不在表單上了、哪幾筆又回來了。這裡還沒有存，存的是 remember_rows()。
+
+    刪掉的也放進共用的紀錄，以後的測試才不會再登記；回來的從那裡拿掉。併到那一筆的別的項目也各記一筆：以後的測試在那幾項看到，是同一個問題。
+    """
+    for record in moved:
+        one, found = run.find(record["key"])
+        if record["there"]:
+            forget_removed(run, one, found)
+        else:
+            run.declined += [run.declined_entry(each, None, record["read_at"]) for each in with_merged(run, one, found)]
+    run.log.rows.update({record["key"]: record for record in moved})
+
+
+def remember_rows(run, moved):
+    """把 mark_rows() 標的存起來。先存共用的紀錄：寫不進去就什麼都不記，再執行一次就好。"""
+    if moved:
+        save_declined(run.declined)
+    for record in moved:
+        run.log.add("on_sheet", **record)
+
+
 # ---- 寫進表單 ----
 
 
@@ -488,7 +569,7 @@ class Batch:
                 self.add_device(one, written)
             elif one["state"] == "add_site" or (written and written["way"] == "text" and one["state"] in ("to_do", "ask")):
                 self.skip(one, f"{STATES[one['state']]}（{one['why']}）")
-        number = sheet.next_number([bug["no"] for bug in run.log.registered.values()]) if new else None
+        number = sheet.next_number(run.log.numbers) if new else None
         for offset, row in enumerate(sheet.blank_rows(len(new))):
             self.add_new(*new[offset], number + offset, row)
 
@@ -549,9 +630,13 @@ class Batch:
 
     def add_device(self, one, written):
         """跟表單上的一列是同一個問題：那一列只寫另一種裝置的，改成兩種都有。看不出原本是哪一種的不改，只提醒。"""
-        row = self.sheet.row_about(written["same_as"], written["text"], self.run.names(one["provider"]))
+        names, bug = self.run.names(one["provider"]), self.run.log.registered_as(written["text"])
+        row = self.sheet.row_about(written["same_as"], written["text"], names)
+        if row is None and bug:  # 是這次登記的，後來由程式換過說明：用現在的說明找
+            row = self.sheet.row_about(written["same_as"], sheet_batch.as_shown(bug["text"]), names)
         if row is None:
-            return self.skip(one, f"表單上找不到原本第 {written['same_as']} 列的那個問題（{written['text']}），沒有看它的裝置；重新執行 write，same_as 寫現在的列號")
+            return self.skip(one, f"表單上找不到原本第 {written['same_as']} 列的那個問題（{written['text']}），沒有看它的裝置；重新執行 write，same_as 寫現在的列號，"
+                                  "測試人員刪掉的就不用再寫")
         self.see_device(row, device_of(self.run, written, self.sheet.text(row, "type")), written.get("device") or common.platform_of(self.run.session))
 
     def see_device(self, row, mine, tested):
@@ -583,14 +668,10 @@ class Batch:
 
     def notes(self):
         """寫入以前要讓人知道的事。"""
-        cols, registered = self.sheet.cols, self.run.log.registered.values()
         if self.sheet.hidden:
             yield f"{self.sheet.hidden_text()}，沒有比對內容是否重複"
-        else:
-            yield from (f"之前登記的第 {bug['no']} 號不在表單上了；是測試人員刪掉的話，問他原因，執行 decide --register no，以後才不會再登記"
-                        for bug in registered if not self.sheet.row_of(bug["no"]))
         yield from self.unclear.values()
-        lacking = [title for name, title in COLUMNS.items() if name not in cols]
+        lacking = [title for name, title in COLUMNS.items() if name not in self.sheet.cols]
         if lacking:
             yield f"表單沒有這幾欄，沒有寫：{'、'.join(lacking)}"
 
@@ -606,12 +687,16 @@ STEPS = """\
 
 def do_rows(run, a):
     gid, tab, sheet = read_buglist(run.session, a.before)
+    moved, about_rows = rows_on_sheet(run, sheet, a.before)
+    mark_rows(run, moved)  # 做得成這一批，才由 remember_rows() 存起來
     folder = image_folder(run.session)
     batch = Batch(run, sheet, folder)
-    result = {"batch": None, "bugs": [], "devices": [], "upload": None, "image_cells": [], "skipped": batch.skipped, "notes": list(batch.notes())}
+    result = {"batch": None, "bugs": [], "devices": [], "upload": None, "image_cells": [], "removed": [{"no": each["no"], "key": each["key"]} for each in moved if not each["there"]],
+              "skipped": batch.skipped, "notes": [*about_rows, *batch.notes()]}
     for line in (*result["notes"], *(f"這次沒有寫 {each['label']}：{each['why']}" for each in batch.skipped)):
         print(f"注意：{line}")
     if not (batch.bugs or batch.devices):
+        remember_rows(run, moved)
         print("沒有要登記的")
         return result
     images = common.absolute(os.path.join(run.session, IMAGES))
@@ -621,6 +706,7 @@ def do_rows(run, a):
         shutil.copyfile(path, os.path.join(images, name))
     n = sheet_batch.new(run.session, PURPOSE, gid, tab, a.before, batch.cells, [{key: cell[key] for key in ("row", "col", "value", "about")} for cell in batch.recomputed])["n"]
     run.log.add("batch", batch=n, bugs=batch.bugs)
+    remember_rows(run, moved)
     cells = [{"cell": common.a1(cell["row"], cell["col"]), "add": cell["add"]} for cell in batch.recomputed]
     upload = {"folder": images, "files": list(batch.images)} if batch.images else None
     devices = [{"no": sheet.text(cell["row"], "no"), "cell": common.a1(cell["row"], cell["col"]), "was": cell["was"], "value": cell["value"]} for cell in batch.devices.values()]
@@ -656,22 +742,22 @@ def build_parser():
     ap = common.ArgParser(description=__doc__.split("\n")[0])
     actions = ap.add_subparsers(dest="action", required=True)
 
-    def action(name, do, text, writes=True, **arguments):
-        """writes：會寫進紀錄或表單，要先核對計畫的確認紀錄。"""
+    def action(name, do, text, writes=True, shared=False, **arguments):
+        """writes：會寫進紀錄或表單，要先核對計畫的確認紀錄。shared：也會改共用的紀錄（declined-bugs.json）。"""
         p = actions.add_parser(name, help=text)
         p.add_argument("--session", required=True, help="session_init.py 建立的資料夾")
         for argument, options in arguments.items():
             p.add_argument("--" + argument, required=True, **options)
-        p.set_defaults(do=do, writes=writes)
+        p.set_defaults(do=do, writes=writes, shared=shared)
 
     file, provider = {"help": "AI 寫的 JSON 檔"}, {"help": "遊戲商"}
     before = {"type": sheet_capture.capture_name, "help": "剛讀的 Buglist 擷取檔名稱（在第一站的 lists/raw 裡，不含 .json）"}
     action("finding", do_finding, "記下不屬於任何項目的問題", file=file)
     action("propose", do_propose, "列出看到的每一個問題與狀態", writes=False, provider=provider)
     action("ask", do_ask, "整理給測試人員決定的", writes=False, provider=provider)
-    action("decide", do_decide, "測試人員的決定；原話由標準輸入送", key={"help": "哪一個問題"}, register={"choices": ("yes", "no"), "help": "要不要登記"})
+    action("decide", do_decide, "測試人員的決定；原話由標準輸入送", shared=True, key={"help": "哪一個問題"}, register={"choices": ("yes", "no"), "help": "要不要登記"})
     action("write", do_write, "寫一個問題的說明與截圖", before=before, file=file)
-    action("rows", do_rows, "把寫好的做成一批", before=before)
+    action("rows", do_rows, "看登記過的還在不在，把寫好的做成一批", shared=True, before=before)
     action("done", do_done, "列出那一批登記了哪幾筆", writes=False, batch={"type": int, "help": "批次的編號"})
     return ap
 
@@ -683,7 +769,10 @@ def perform(a):
         codes = plan_approve.approved(session) if a.writes else []
         if codes:
             return common.fail(codes, labels=plan_approve.LABELS)
-        return do_finding(a) if a.do is do_finding else a.do(Run(session), a)
+        if a.do is do_finding:
+            return do_finding(a)
+        with common.locked_home() if a.shared else contextlib.nullcontext():  # 讀紀錄以前就鎖好：做到一半才發現在等別的程式，會只寫了一部分
+            return a.do(Run(session), a)
 
 
 def main(argv=None):

@@ -42,7 +42,7 @@
 | `finding.json` | 正要記下的、清單上沒有的問題（第 14 節），每次蓋掉。由 AI 寫 |
 | `findings.jsonl` | 清單上沒有的問題 |
 | `bug.json` | 正要寫的一個 Bug 的說明（第 14 節），每次蓋掉。由 AI 寫；放在第一站的資料夾 |
-| `bugs.jsonl` | Bug 的說明、測試人員的決定、做成哪一批。只在第一站的資料夾 |
+| `bugs.jsonl` | Bug 的說明、測試人員的決定、做成哪一批、後來有沒有從表單刪掉。只在第一站的資料夾 |
 | `bugs-<遊戲商>.json` | 最後一次用 `bugs.py ask` 列給測試人員看的問題。只在第一站的資料夾 |
 | `bug-images/` | 要上傳的 Bug 截圖，已經改好檔名。只在第一站的資料夾 |
 | `records.json` | 這一站的投注紀錄（第 15 節）。由 AI 寫 |
@@ -62,7 +62,7 @@
 | `lists-seen.json` | 上次確認過的各份清單，用來列出這次增減了什麼 |
 | `plan-cache.json` | 確認過的測法 |
 | `decisions.json` | 測試人員決定過「這間遊戲商沒有這個功能」的項目 |
-| `declined-bugs.json` | 測試人員決定過不登記的 Bug |
+| `declined-bugs.json` | 測試人員決定過不登記、或從表單刪掉的 Bug |
 | `settings-journal.jsonl` | 每個資料夾改過的後台設定，跟各資料夾裡的那一份相同；清掉 `reports/` 以後還提醒得到 |
 
 資料夾外面另外有兩種：
@@ -694,13 +694,21 @@ Bug 的紀錄都放在第一站的資料夾；`findings.jsonl` 各站記各站�
 | `in_batch` | 已經做成一批，還沒核對完 |
 | `registered` | 已經登記 |
 | `add_site` | 已經登記，後來另一站也看到 |
+| `removed` | 測試人員刪除：登記過，後來表單上沒有那一列了。不再登記，也不用問他原因 |
 | `to_do` | 還沒測完：要再測一次、還沒複查，或複查看到的不同還沒更正 |
 | `ask` | 要請測試人員決定 |
-| `declined` | 測試人員決定過不登記 |
+| `declined` | 測試人員決定過不登記；以前的測試登記過、被他從表單刪掉的，與這次併到刪掉的那一筆的，也算 |
 | `not_a_bug` | 不算 Bug |
 | `same_as` | 跟另一筆相同，不另外登記 |
 
 確定的：同一個對象未通過兩次以上，或測試人員裁決未通過；同一項在兩個以上的對象各看到一次的也算。這次要複查時，還要複查都同意。
+
+測試人員刪掉的（`removed`）由 `bugs.py rows` 看：每次執行都找登記過的那幾筆還在不在剛讀的 Buglist 上，沒有要登記的也看。
+
+- 編號與說明都找不到，才算刪掉。他改寫了說明、改了編號、把那一列換了位置，都不算；編號還在、內容完全不同的，當成他改寫過。
+- 看不出來的不標，寫在 `notes`：有隱藏的列；或最後一筆下面的列沒有讀到（最後面的可能被篩選掉），看到的編號又沒有比它大的，或沒有照順序排。用的擷取檔比上次核對還早時，這次不看。
+- 標了以後，那一列又出現在表單上（說明相同；或編號相同、說明很像），改回 `registered`。
+- 不會把它寫回表單，之後在別款遊戲、別站看到也一樣。測試人員說還是要登記，用 `bugs.py decide --register yes`：從寫說明開始，用新的編號。
 
 ### bug.json
 
@@ -719,7 +727,7 @@ Bug 的紀錄都放在第一站的資料夾；`findings.jsonl` 各站記各站�
 | `device` | 裝置：`PC`、`MOBILE`，或兩種都看到同一個問題的 `PC/MB`。沒有寫就是這次測的那一種；類型是後台畫面的是 `PC`。公版的 Buglist 有「裝置」這一欄；表單少了它，`bugs.py rows` 會在 `notes` 提醒。跟表單上的一列相同（`same_as` 是列號）時也可以寫：那一列只寫另一種的，`bugs.py rows` 把它改成 `PC/MB`。併到這次另一筆的，寫在那一筆，這裡不要寫 |
 | `different` | 程式說跟另一筆很像、其實不同時，寫不同在哪裡 |
 | `bill_nos`、`round_nos`、`member`、`bet_date` | 跟下注有關的問題：注單號、局號的清單，下注帳號，日期（`2026-12-29` 或 `2026/12/29`；有注單號寫注單的日期，沒有就寫下注的日期）。AI 看畫面照抄，程式只排成說明後面的幾行，不查任何紀錄。四個只要寫了一個，`member` 與 `bet_date` 就都要寫 |
-| `same_as` | 跟另一筆相同：表單的列號，或這次另一筆寫好的 `key`。寫列號的，截圖不會放進表單；要補在那一列，照下面的做法 |
+| `same_as` | 跟另一筆相同：表單的列號，或這次另一筆寫好的 `key`（那一筆被測試人員刪掉了，這一筆就跟著不登記）。寫列號的，截圖不會放進表單；要補在那一列，照下面的做法 |
 | `not_a_bug` | 不算 Bug：`game_art_english` 遊戲美術裡的英文、`vague_message` 中文但說得模糊的提示、`not_provided` 「遊戲商未提供」的欄位、`reel_click_spins` 點轉輪區會直接轉一局 |
 
 已經登記過的，之後是補上去，寫 `key` 與 `shots`；原本的說明不夠完整時，加寫新的 `text`：
@@ -740,14 +748,15 @@ Bug 的紀錄都放在第一站的資料夾；`findings.jsonl` 各站記各站�
 | `written` 寫好的說明 | `key`、`way` 哪一種寫法（`text`、`same_as`、`not_a_bug`，或替登記過的補截圖的 `shots`）、`shots[]`（`site`、`path`、`sha256`；另一次測試的多一個 `device`，是那一次測的裝置）。`text` 另有 `text`、`bug_type` 類型、`device` 裝置、`repeat` 測試站複現、`lines` 下注的那幾行、`different`、`similar` 寫的時候表單上很像的那幾筆；`shots` 要換掉說明的，另有 `text`、`lines`、`different`；`same_as` 另有 `same_as`，對到表單的列時多 `text`（那一列的說明）與 `device`（沒有寫是 `null`）；`not_a_bug` 另有 `not_a_bug`。再寫一次，用最新的一筆 |
 | `decided` 測試人員的決定 | `key`、`register` 要不要登記、`quote` 原話、`covers` 當時看到的是哪幾站、哪幾款遊戲；之後多看到的要再問 |
 | `batch` 做成一批 | `batch` 第幾批（`fill/batch-<編號>.json`）、`bugs[]` 這一批的每一筆：`key`、`no` Buglist 的編號、`provider`、`label`、`sites`、`games`、`text` 寫進表單的整段說明、`shots`、`cells` 哪幾格都寫成了才算。替登記過的補圖片時另有 `images`：`cell` 放在哪一格、`shots` 是哪幾張，沒有放好的之後還要補。那一批核對過（`fill/log.jsonl`），寫成的就是已經登記 |
+| `on_sheet` 登記的那一列還在不在 | `key`、`no` Buglist 的編號、`there` 在不在表單上、`read_at` 那時的表單是哪時候讀的。跟上次看的不同才記，用最新的一筆 |
 
 ### bugs-&lt;遊戲商&gt;.json
 
-`bugs.py ask` 每次重寫：`provider`、`generated_at`，以及四組問題：`ask` 要請測試人員決定的、`to_do` 還沒測完的、`left_out` 沒有登記的（不算 Bug、跟另一筆相同、決定過不登記）、`changed` 登記以後有變化的。每一個問題：`key`、`label`、`state`、`why` 說明、`games`、`sites`、`other_sites` 還沒算在這個問題裡的站現在的情況、`changed` 登記以後變了的地方、`seen[]` 每一處看到的（`site`、`target`、`text`、`shots`、`why`）。
+`bugs.py ask` 每次重寫：`provider`、`generated_at`，以及四組問題：`ask` 要請測試人員決定的、`to_do` 還沒測完的、`left_out` 沒有登記的（不算 Bug、跟另一筆相同、決定過不登記、測試人員刪掉的）、`changed` 登記以後有變化的。每一個問題：`key`、`label`、`state`、`why` 說明、`games`、`sites`、`other_sites` 還沒算在這個問題裡的站現在的情況、`changed` 登記以後變了的地方、`seen[]` 每一處看到的（`site`、`target`、`text`、`shots`、`why`）。
 
 ### declined-bugs.json
 
-`bugs[]`：測試人員決定過不登記的，以後的測試也算。每一筆：`provider`、`item_hash` 項目內容的雜湊（清單沒有的問題是 `null`）、`texts` 當時的說明、`quote`、`at`。之後同一間遊戲商、同一項而且說明很像的，不再登記；測試人員說要登記時，那一筆會刪掉。
+`bugs[]`：測試人員決定過不登記的，與他直接從表單刪掉的，以後的測試也算。每一筆：`provider`、`item_hash` 項目內容的雜湊（清單沒有的問題是 `null`）、`texts` 當時的說明、`quote` 原話（直接刪掉、沒有說話的是 `null`）、`at`。從表單刪掉的，併到那一筆的別的項目也各記一筆。之後同一間遊戲商、同一項而且說明很像的，不再登記；測試人員說要登記時，那一筆會刪掉。從表單刪掉的，測試人員說還是要登記、或那一列又出現在表單上時，併到它的那幾筆也一起刪掉（有原話的不動）。
 
 ### bug-images/
 
