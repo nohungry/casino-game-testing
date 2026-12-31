@@ -845,7 +845,8 @@ def main():
                        for k, v in cov.items())
     pass_def = nar.get("method", {}).get("pass_def") or (
         "狀態分級：乾淨通過（PASS）／附條件通過（" + "、".join(sorted(CONDITIONAL_PASS_STATUSES)) +
-        "）／非通過／未知。")
+        "）／非通過／未知。"
+        + ("另列「缺截圖」：下注成立但沒有有效截圖的款，不計入通過。" if nnoshot else ""))
     flow = nar.get("method", {}).get("flow") or [
         {"t": "開遊戲", "d": "於 lobby 以遊戲名定位 tile 啟動該款，依站點型態（新分頁／iframe）切入。"},
         {"t": "過 intro", "d": "進可玩畫面；若仍在介紹頁則補點，截圖確認已進場。"},

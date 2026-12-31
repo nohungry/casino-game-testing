@@ -1144,8 +1144,11 @@ class ScreenshotsWarning(Base):
                       res(5, screenshots=[None]), res(6, screenshots=["g6.png", ""]), res(7, screenshots=[7])])
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(len(d.rows()), 7)                              # 不拒收：款已下注
-        for k in (1, 2, 3, 5, 6, 7):
+        for k in (1, 2, 3, 6):
             self.assertRegex(r.stdout, rf"list_idx=%d：runner 沒有回傳 screenshots" % k)
+        for k in (5, 7):                                                # 有回傳、但元素不是字串：照實說
+            self.assertRegex(r.stdout, rf"list_idx=%d：screenshots 陣列含非字串元素" % k)
+            self.assertNotRegex(r.stdout, rf"list_idx=%d：runner 沒有回傳 screenshots" % k)
         self.assertNotRegex(r.stdout, r"list_idx=4：runner 沒有回傳 screenshots")   # 對照：有回傳的不警告
         rc_, rep = d.validate()                                          # 驗證器那一頭確實紅（缺的 3 列）
         self.assertEqual(rc_, 1)

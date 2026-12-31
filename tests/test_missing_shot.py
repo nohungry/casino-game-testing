@@ -9,13 +9,14 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 import sys
 import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _shots import write_shot  # noqa: E402
-from test_games_schema import NEW, Base, GEN_ART, GEN_DETAIL, GEN_QA, nrow, rc, _read  # noqa: E402
+from test_games_schema import NEW, Base, GEN_ART, GEN_DETAIL, GEN_QA, gl, nrow, rc, vg, _read  # noqa: E402
 from test_batch_tools import APPEND, META2, Dir, res, run  # noqa: E402
 
 MARK = "缺截圖，不計入通過"
@@ -54,8 +55,8 @@ def js(d, script, *args):
 
 
 class Reports(Base):
-    def run_all(self, rows, meta=NEW):
-        d = self.mk(rows, meta, shots=False)
+    def run_all(self, rows, meta=NEW, glist=None):
+        d = self.mk(rows, meta, shots=False, glist=glist)
         for r in rows:
             for n in r.get("screenshots") or []:
                 if n.startswith("ok"):
@@ -78,6 +79,45 @@ class Reports(Base):
                 self.assertFalse(j["all_green"])
                 self.assertIn("缺截圖列 5 列", text[k])
                 self.assertIn("因此不計入通過 4 款", text[k])
+
+    def assert_blocked_by_shot_only(self, j, errors):
+        """不綠的原因是截圖：覆蓋不擋、沒有其他非乾淨款，驗證器錯誤數正好是缺截圖列數。"""
+        self.assertFalse(j["coverage_blocks"], j["coverage_reasons"])
+        self.assertEqual((j["conditional_pass"], j["fail"], j["unknown"]), (0, 0, 0))
+        self.assertEqual(j["schema_errors"], errors)
+
+    def test_only_the_screenshot_file_decides_all_green(self):
+        rows = [nrow(1, screenshots=["ok1.png"]), nrow(2, screenshots=["ok2.png"])]
+        green, _ = self.run_all(rows, glist=gl(2))
+        for k, j in green.items():
+            with self.subTest(positive=k):
+                self.assertTrue(j["all_green"])
+        rows = [rows[0], nrow(2, screenshots=["nope.png"])]
+        red, _ = self.run_all(rows, glist=gl(2))
+        for k, j in red.items():
+            with self.subTest(out=k):
+                self.assertFalse(j["all_green"])
+                self.assert_blocked_by_shot_only(j, 1)
+        d = self.mk(rows, shots=False, glist=gl(2))
+        write_shot(d.rd, "ok1.png")
+        checks = vg.validate(d.rd)["checks"]
+        self.assertEqual([k for k, v in checks.items() if v["errors"]], ["screenshot_evidence"])
+
+    def test_missing_shot_figure_is_shown_in_each_kpi(self):
+        out, text = self.run_all(scenario())                            # 4 款、5 列：數字分得開
+        self.assertIn('<span>缺截圖（不計入通過） <b class="neg">4</b></span>', text["simple"])
+        self.assertIn('<div class="num">4</div><div class="lab">缺截圖款（下注成立但沒有有效截圖，不計入通過）</div>', text["full"])
+        self.assertIn('<span>缺截圖（不計入通過） <b class="neg">4</b></span>', text["detail"])
+
+    def test_missing_shot_outranks_conditional_pass_within_one_game(self):
+        same = dict(code="P", name="P", rounds=None)
+        out, _ = self.run_all([nrow(1, "PASS_WITH_ANOMALY", round=1, screenshots=["ok1.png"], **same),
+                               nrow(2, round=2, **same)])
+        for k, j in out.items():
+            with self.subTest(out=k):
+                clean = j["clean_pass"] if k == "art" else j["pass"]
+                self.assertEqual((clean, j["conditional_pass"], j["missing_shot"], j["fail"], j["unknown"]),
+                                 (0, 0, 1, 0, 0))
 
     def test_status_is_shown_as_is_and_each_missing_row_is_marked(self):
         out, text = self.run_all(scenario())
@@ -107,12 +147,19 @@ class Reports(Base):
     def test_earlier_duplicate_without_shot_follows_last_row_and_says_rows_and_games_apart(self):
         """同款重複執行（沒有 retest_of）：款以最後一行為準；較早的缺圖列照列照標，但沒有任何款因此不算通過。"""
         same = dict(code="D", name="D")
-        out, text = self.run_all([nrow(1, **same), nrow(2, screenshots=["ok2.png"], **same)])
+        full_list = [{"idx": 1, "name": "D"}, {"idx": 2, "name": "D"}]
+        ok_out, _ = self.run_all([nrow(1, screenshots=["ok1.png"], **same), nrow(2, screenshots=["ok2.png"], **same)],
+                                 glist=full_list)
+        out, text = self.run_all([nrow(1, **same), nrow(2, screenshots=["ok2.png"], **same)], glist=full_list)
+        for k, j in ok_out.items():                                       # 正對照：同樣的列與清單，圖都在就全綠
+            with self.subTest(positive=k):
+                self.assertTrue(j["all_green"])
         for k, j in out.items():
             with self.subTest(out=k):
                 self.assertEqual(j["clean_pass"] if k == "art" else j["pass"], 1)
                 self.assertEqual([j[x] for x in COUNT_KEYS], [0, 1])
                 self.assertFalse(j["all_green"])                          # 驗證器仍逐列擋全綠
+                self.assert_blocked_by_shot_only(j, 1)
                 self.assertIn("缺截圖列 1 列", text[k])
                 self.assertIn("因此不計入通過 0 款", text[k])
                 self.assertNotIn("缺截圖 0 款", text[k])
@@ -208,6 +255,27 @@ class AppendShotCheck(unittest.TestCase):
         r = self.append_raw(d, [res(1, screenshots=[])])
         self.assertIn("不得拿別款、別列或事後重截的圖頂替", r.stdout)
         self.assertNotIn("請補截圖檔名", r.stdout)
+
+    def test_non_string_element_is_not_reported_as_not_returned(self):
+        d = self.mk(meta=META2)
+        write_shot(d.rd, "a.png")
+        r = self.append_raw(d, [res(1, screenshots=[7]), res(2, screenshots=["a.png", None]), res(3, screenshots=[])])
+        for i in (1, 2):
+            self.assertIn(f"list_idx={i}：screenshots 陣列含非字串元素", r.stdout)
+            self.assertNotIn(f"list_idx={i}：runner 沒有回傳 screenshots", r.stdout)
+        self.assertIn("list_idx=3：runner 沒有回傳 screenshots", r.stdout)
+
+    def test_cp950_console_still_exits_zero_and_prints_the_warning(self):
+        """繁中 Windows 預設編碼印不出警告符號：資料已寫入就不得以退出碼 1 收場。"""
+        d = self.mk(meta=META2)
+        p = os.path.join(d.rd, "in.json")
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump([res(1, screenshots=["nope.png"])], f)
+        r = subprocess.run([sys.executable, APPEND, "--report-dir", d.rd, "--flow-kind", "spin", p],
+                           capture_output=True, env={**os.environ, "PYTHONIOENCODING": "cp950"})
+        self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+        self.assertEqual(len(d.rows()), 1)
+        self.assertIn("⚠ list_idx=1：截圖 'nope.png' 不合格", r.stdout.decode("utf-8"))
 
     def test_valid_file_no_warning(self):
         d = self.mk(meta=META2)

@@ -310,7 +310,11 @@ def check_shots(row, report_dir, listing, warnings):
     where = f"list_idx={row['list_idx']}"
     shots = row.get("screenshots")
     if not (isinstance(shots, list) and shots and all(isinstance(x, str) and x.strip() for x in shots)):
-        warnings.append(f"{where}：runner 沒有回傳 screenshots（缺欄位、非陣列、空陣列，或含非字串／空字串元素）；每列至少要列 1 張實際存下的截圖，"
+        if isinstance(shots, list) and any(not isinstance(x, str) for x in shots):
+            problem = "screenshots 陣列含非字串元素（每個元素都要是檔名字串）"
+        else:
+            problem = "runner 沒有回傳 screenshots（缺欄位、非陣列、空陣列，或含空字串元素）"
+        warnings.append(f"{where}：{problem}；每列至少要列 1 張實際存下的截圖，"
                         f"否則驗證器的截圖證據檢查會擋全綠（已照常寫入；{SHOT_FIX_RULE}）")
     for raw, (name, state) in zip(shots if isinstance(shots, list) else [], resolve_shots(report_dir, row, listing)[1]):
         if state != "ok" and isinstance(raw, str) and raw.strip():      # 非字串／空白元素已由上面那一條講過
@@ -505,7 +509,16 @@ def assign_retest_of(existing, new, warnings, pass_retries):
         last[k] = r
 
 
+def setup_io():
+    """輸出改用 UTF-8：繁中 Windows 預設的 cp950 印不出警告符號，會在資料寫入後以退出碼 1 收場。被測試換掉、沒有 reconfigure 的串流略過。"""
+    for stream, kw in ((sys.stdout, {}), (sys.stderr, {"errors": "backslashreplace"})):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure:
+            reconfigure(encoding="utf-8", **kw)
+
+
 def main(argv=None):
+    setup_io()
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--report-dir", required=True, help="run 目錄（run-meta.json 所在）")
     ap.add_argument("--results", help="結果檔路徑（預設 <report-dir>/games.jsonl）")

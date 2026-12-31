@@ -70,7 +70,7 @@ tools: Read, Write, Bash
    uv run .claude/skills/qa-report/gen_qa_report.py "<report_dir>" --input "<report_dir>/qa-report-input.json" --reviewer "<reviewer>" --variant "<variant>"
    ```
    - `uv` 若不在 PATH：先 `export PATH="$HOME/.local/bin:$PATH"`。極端情況（無 uv）可退回 `python3 …`（腳本純標準庫，任何 Python 3 皆可跑）。
-   - 它會輸出 `report_dir/qa-report.html`（simple 時 `qa-report-simple.html`）並印出一行 JSON（total/pass/abnormal/…）。🔴 JSON 的 `pass` **只算乾淨通過（`PASS`）**；另有 `conditional_pass`、`fail`、`unknown`、`all_green`、`bad_lines`。`all_green` 為 false（任一附條件通過／非通過／未知／壞行不為 0、**games.jsonl 驗證器有錯或致命（缺 run-meta／缺版本）**、覆蓋不足、投注額還沒下完或看不出是抽測還是只下最低的、或有 idx 非整數的列；JSON 另有 `coverage`、`coverage_reasons`）時，不得寫成全綠或「全數通過」敘述，必須如實點出各項數字。覆蓋不足的處理（是否停下問測試人員）是 `test-game-brand` 編排層的事，你只如實呈現。
+   - 它會輸出 `report_dir/qa-report.html`（simple 時 `qa-report-simple.html`）並印出一行 JSON（total/pass/abnormal/…）。🔴 JSON 的 `pass` **只算乾淨通過（`PASS`）**；另有 `conditional_pass`、`missing_shot`（缺截圖款數）、`missing_shot_rows`（缺截圖列數）、`fail`、`unknown`、`all_green`、`bad_lines`；`pass`＋`conditional_pass`＋`missing_shot`＋`fail`＋`unknown`＝總款數。`all_green` 為 false（任一附條件通過／非通過／未知／壞行不為 0、**games.jsonl 驗證器有錯或致命（缺 run-meta／缺版本）**、覆蓋不足、投注額還沒下完或看不出是抽測還是只下最低的、或有 idx 非整數的列；JSON 另有 `coverage`、`coverage_reasons`）時，不得寫成全綠或「全數通過」敘述，必須如實點出各項數字。覆蓋不足的處理（是否停下問測試人員）是 `test-game-brand` 編排層的事，你只如實呈現。
    - 若腳本報錯（缺 games.jsonl 等）→ 如實回報，不要硬造 HTML。
 
 4. **回報呼叫端**：產出路徑（依 variant，**給絕對路徑**）、腳本印出的關鍵數字、你寫了哪些敘述重點、以及任何資料品質提醒（例如此 run 無 spin_time/win → 明細表該兩欄空白；無注單號（bo_betid/betid）→ 注單號欄空白屬正常，post 對帳後重產即有）。**提醒編排層要向測試人員明確宣告「報告已產生完畢」＋每份絕對路徑**（單檔可離線開；不自動複製到 repo 外，使用者要求才複製）。

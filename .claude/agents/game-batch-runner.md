@@ -49,7 +49,7 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 ## 每款遊戲流程（嚴格照順序）
 對 `games` 裡每一款 `g`：
 
-🔴 **失敗先截圖**：任何提早離開該款的分支（載入失敗 `LOAD_FAIL`、`BAL_UNREADABLE`、`OOPS_UNRECOVERED`、Stuck rule、抽測投注額中途停下這款等），**離開或開新分頁前**先截 `<report_dir>/screenshots/g{idx}-fail.png` 並列進該列的 `screenshots`。截不到（例如分頁卡死）時不要反覆重試：維持不通過（留紅），`note` 寫明截不到；`screenshots` 只列該列已存下的圖，沒有就填 `[]`，不列別款的檔。
+🔴 **失敗先截圖**：任何提早離開該款的分支（載入失敗 `LOAD_FAIL`、`BAL_UNREADABLE`、`OOPS_UNRECOVERED`、Stuck rule、抽測投注額中途停下這款等），**離開或開新分頁前**先截 `<report_dir>/screenshots/g{idx}-fail.png` 並列進該列的 `screenshots`。截不到（例如分頁卡死）時不要反覆重試。截不到是唯一例外：`screenshots` 只列該列已存下的圖（不列別款的檔），一張都沒有就填 `[]`，並在 `note` 寫明原因，驗證器會留紅。遊戲開在新分頁時，要用該 page 物件截圖並給短逾時（MCP 截圖工具截的是自己的當前分頁）。
 
 1. **進入（自動偵測啟動模式，不預設）**：用 `brand_params.launch.selector_pattern`（`{name}` 換成 `g.name`），`use_nth` 為真時取 `.nth(g.nth)` 啟動該款（DOM 卡片用 click / 必要時 `.click()` 冒泡）。啟動後**當下判斷是哪種模式**，不要假設：
    - **頁內 iframe（覆蓋層）**：同頁冒出遊戲 iframe（常見 canvas 遊戲）。URL 不一定變；用 `browser_evaluate` 偵測有無新的遊戲 iframe。後續讀餘額/SPIN/退出都在這個 iframe 之上用**座標**操作。
@@ -98,7 +98,7 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 **沒有觀測到下注成立證據（立即扣款或投注紀錄多一筆，擇一；限 spin，live／other／fishing 只認紀錄證據，見上）就絕對不准標 PASS。** 判準本文只在 `CLAUDE.md`「驗餘額才能 PASS（debit-then-credit 協定）」；只 click SPIN、沒驗下注成立與結算就回報成功，正是先前某品牌 247 款**初跑**時 65 款假 PASS 的根因。兩項證據都沒觀測到、讀不到餘額、不確定 —— 一律不是 PASS。寧可標 `BET_UNCONFIRMED`／`BAL_UNREADABLE` 讓人來看，也不要給假綠燈。
 
 ## Stuck rule（卡住換新分頁，不在原頁 debug）
-任一步驟卡死、或非載入期間 60s 無回應：**開新分頁前先截** `<report_dir>/screenshots/g{idx}-fail.png` 並列進該列（卡死的分頁截不到時不要反覆重試：維持不通過（留紅），`note` 寫明截不到）；再用 `browser_tabs` 開**新分頁** → `browser_navigate` 到 `lobby_url` → 該款標 `STUCK_RECOVERED` → 在新分頁繼續下一款。不要在壞掉的分頁裡反覆重試浪費時間。🔴 **卡住前若已按過 SPIN**（可能已扣款、後台會有落單），須記 `spin_time` 並在 `note` 註明「卡住前已按 SPIN」，供對帳把後台同名多出的單標為「疑似卡住款已扣款」而非單純 extra。
+任一步驟卡死、或非載入期間 60s 無回應：**開新分頁前先截** `<report_dir>/screenshots/g{idx}-fail.png` 並列進該列（卡死的分頁截不到時不要反覆重試；截不到是唯一例外，沒有任何已存下的圖就填 `[]`，並在 `note` 寫明原因，驗證器會留紅）；再用 `browser_tabs` 開**新分頁** → `browser_navigate` 到 `lobby_url` → 該款標 `STUCK_RECOVERED` → 在新分頁繼續下一款。不要在壞掉的分頁裡反覆重試浪費時間。🔴 **卡住前若已按過 SPIN**（可能已扣款、後台會有落單），須記 `spin_time` 並在 `note` 註明「卡住前已按 SPIN」，供對帳把後台同名多出的單標為「疑似卡住款已扣款」而非單純 extra。
 
 ## dry_run
 `flags.dry_run` 為真：只做步驟 1（進入）+ 截 loaded 圖，**不 SPIN、不動餘額**，status 標 `DRY_RUN`，delta 留 null。用來驗清單抓取與座標對不對，不花籌碼。
@@ -108,7 +108,7 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 ```json
 {"idx":1,"list_idx":1,"id":"g001","code":"70001","gid":null,"name":"香蕉農場","nth":0,"rounds":1,"status":"PASS","before_bal":1000.00,"immediate_bal":950.00,"after_bal":950.00,"delta":-50.00,"bet":50.00,"win":0.00,"bet_debited":true,"bet_record_seen":null,"win_equals_bet":false,"est_win":null,"betid":null,"round_id":null,"bo_betid":null,"bo_betids":null,"bo_gamename":null,"before_read_time":"2026-06-18 03:28:40","spin_time":"2026-06-18 03:28:45","after_read_time":"2026-06-18 03:28:55","oops_count":0,"retries":0,"screenshots":["g001-loaded.png","g001-bal-before.png","g001-spin.png","g001-bal-after.png"],"note":""}
 ```
-🔴 **runner 不得自行重跑**：批次路徑下，重跑由 `scripts/batch/make_batch.py` 依帳本自動排回（只有「結果檔列上未見下注跡象」的 `LOAD_FAIL`，上限 1 次；`BET_NOT_PLACED` 不自動重跑），或由使用者以 `--rerun <款號,...>` 指定（AI 編排層不得自行帶 `--rerun`）。做過下注步驟（已點下注）之後，任何失敗都不得回 `LOAD_FAIL`。批次回傳要如實回傳；**`LOAD_FAIL` 列只回身分、狀態、說明**，不帶 `rounds_attempted`、`retries`、餘額、`spin_time`、注單號（沒觀測就不要填預設值；帶了就不會被自動重跑）；`bet` 為 0 或 null 仍可自動重跑，但建議不帶。
+🔴 **runner 不得自行重跑**：批次路徑下，重跑由 `scripts/batch/make_batch.py` 依帳本自動排回（只有「結果檔列上未見下注跡象」的 `LOAD_FAIL`，上限 1 次；`BET_NOT_PLACED` 不自動重跑），或由使用者以 `--rerun <款號,...>` 指定（AI 編排層不得自行帶 `--rerun`）。做過下注步驟（已點下注）之後，任何失敗都不得回 `LOAD_FAIL`。批次回傳要如實回傳；**`LOAD_FAIL` 列只回身分、狀態、說明、`screenshots`**，不帶 `rounds_attempted`、`retries`、餘額、`spin_time`、注單號（沒觀測就不要填預設值；帶了就不會被自動重跑）；`bet` 為 0 或 null 仍可自動重跑，但建議不帶。
 
 原列失敗（`LOAD_FAIL`，沒進到量測步驟的值填 null）與其重測＝另補一行（新 `idx`、同 `list_idx`、重測類 status、`retest_of`＝原列 idx），不用巢狀物件：
 ```json
@@ -139,7 +139,7 @@ tools: mcp__playwright__browser_navigate, mcp__playwright__browser_snapshot, mcp
 - `betid`：**遊戲端**注單號（拿不到留 null；`ingame_betid`／`ingame_bet_id` 是別名）；`round_id`：遊戲局號（`ingame_round_id` 是別名；`round` 是輪序，不是局號）；⚠️ 遊戲內的「票面ID」與後台注單號**不是同一個**，不確定來源就放 `note`。後台注單號**不寫這欄**：由 post 對帳（`backoffice-reconciler`）釘回 `bo_betid`（多輪 `bo_betids` 陣列），run 時兩者都留 null 即可；「玩完即對帳」流程當場拿到後台注單號也寫 `bo_betid`。
 - `bo_gamename`（選填）：後台「詳情」彈窗讀到的遊戲名，由 post 對帳釘回；run 時留 null。
 - `before_read_time` / `spin_time` / `after_read_time`：格式一律 `YYYY-MM-DD HH:MM:SS`（Bash `date '+%Y-%m-%d %H:%M:%S'`，與後台 `betTime` 同格式/同時區，供對帳精準對時）；三者時間遞增。`spin_time` 要貼近 SPIN 點擊瞬間。
-- 🔴 `screenshots`（**必填，每列至少 1 張**）：檔名陣列，相對 `report_dir/screenshots/`，純檔名（不含 `/`、`\`、`..`，副檔名 png／jpg／jpeg）。**列出你實際存檔的截圖**，不固定張數與名稱（常見：`g{idx}-loaded`／`stake`（確認投注額那張）／`bal-before`／`spin`／`bal-after`；抽測投注額時每一注是 `stake`／`bal-before`／`spin`／`bal-after`，第一注再加 `loaded`）。**失敗列也要列**（`LOAD_FAIL`、`BET_UNCONFIRMED` 等的失敗截圖，例如 `g{idx}-fail.png`，不得只存檔而不寫進該列）；檔案必須真的存在、非空、是圖檔，驗證器 `screenshot_evidence` 逐檔檢查，不合格＝錯誤、不算全綠。真人（一輪一列）每輪至少 1 張、捕魚（一場一列）每場至少 1 張；同一張截圖（例如整桌注單紀錄頁）可被多列共用。不得從 `idx` 推檔名，不得列沒存的檔。
+- 🔴 `screenshots`（**必填，每列至少 1 張**；截不到是唯一例外，填 `[]` 並在 `note` 寫明原因，驗證器會留紅）：檔名陣列，相對 `report_dir/screenshots/`，純檔名（不含 `/`、`\`、`..`，副檔名 png／jpg／jpeg）。**列出你實際存檔的截圖**，不固定張數與名稱（常見：`g{idx}-loaded`／`stake`（確認投注額那張）／`bal-before`／`spin`／`bal-after`；抽測投注額時每一注是 `stake`／`bal-before`／`spin`／`bal-after`，第一注再加 `loaded`）。**失敗列也要列**（`LOAD_FAIL`、`BET_UNCONFIRMED` 等的失敗截圖，例如 `g{idx}-fail.png`，不得只存檔而不寫進該列）；檔案必須真的存在、非空、是圖檔，驗證器 `screenshot_evidence` 逐檔檢查，不合格＝錯誤、不算全綠。真人（一輪一列）每輪至少 1 張、捕魚（一場一列）每場至少 1 張；同一張截圖（例如整桌注單紀錄頁）可被多列共用。不得從 `idx` 推檔名，不得列沒存的檔。
 
 status 合法值（唯一定義處是 `.claude/skills/qa-report/report_common.py` 的分級表；下列區塊必須與它一致，有測試守住）。runner 主動寫的以 `PASS`／`PASS_WITH_ANOMALY`／`BET_UNCONFIRMED`／`BET_NOT_PLACED`／`BAL_UNREADABLE`／`OOPS_UNRECOVERED`／`LOAD_FAIL`／`STUCK_RECOVERED`／`DRY_RUN` 為主（`BET_UNCONFIRMED`＝下注未確認：立即扣款與投注紀錄皆未觀測到、沒有正面證據；`BET_NOT_PLACED`＝有正面證據沒下注；兩者皆不可標 PASS）；`SPIN_NO_DELTA` 是舊判準遺留的歷史值（分級表仍認、不可當通過），其餘為歷史 run 與補測流程出現過的值。重測類（`PASS_ON_RETEST`、`PASS_MANUAL_RETEST`）必帶 `retest_of`。所有通過類 status（含 `PASS_ON_RETEST`、`PASS_MANUAL_RETEST`、`PASS_PENDING_BO`、`PASS_LATE_SETTLED`）一律必帶 `bet_debited`、`bet_record_seen`（可 null、至少一 true）。
 <!-- status-list:begin -->
