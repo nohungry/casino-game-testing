@@ -13,6 +13,7 @@
 行為：
   - 建立或補寫 <dir>/run-meta.json：schema_version=2、flow_kind；--extra（JSON object）的其餘鍵一併寫入
     （不得含 schema_version／flow_kind；那兩個只由旗標決定）。
+    其中 stake_mode 只收 sample（抽測）或 lowest（只下最低注），其他值退出 2、什麼都不寫。
   - 已存在的 run-meta：只補「缺的鍵」，**不覆蓋既有欄**；既有值與要寫的值不同（schema_version、flow_kind 或 --extra 的鍵）→ 報錯退出 2、
     什麼都不寫。相同值＝冪等（可重複呼叫）。
   - 既有 run-meta 壞檔／非 object → 退出 2，不覆蓋。
@@ -39,6 +40,7 @@ import tempfile
 
 SCHEMA_VERSION = 2
 FLOW_KINDS = ("spin", "live", "fishing", "other")
+STAKE_MODES = ("sample", "lowest")
 
 
 def _has_rows(path):
@@ -78,6 +80,9 @@ def main(argv=None):
         bad = sorted(k for k in extra if k in ("schema_version", "flow_kind", "planned_games"))
         if bad:
             return die(f"--extra 不得含 {bad}（只由旗標決定）")
+        if "stake_mode" in extra and extra["stake_mode"] not in STAKE_MODES:
+            return die(f"--extra 的 stake_mode {extra['stake_mode']!r} 只能是 {'／'.join(STAKE_MODES)}（抽測／只下最低注）；"
+                       "寫進去以後本工具不會覆蓋")
     games = None
     if a.game is not None:
         names = [n.strip() for n in a.game]

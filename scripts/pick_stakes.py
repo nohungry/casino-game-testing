@@ -9,7 +9,8 @@
 
 規則：
   - environment：主機名有測試環境標記（判斷方式同 checklist/config.py）→ stake_mode 是 sample，每款遊戲抽幾種；沒有標記 → lowest，只下最低的。
-    開跑前把 stake_mode 寫進 run-meta.json。使用者說這次是模擬正式環境、或這次測捕魚時，不管這裡的結果，都寫 lowest。
+    開跑前把 stake_mode 寫進 run-meta.json。/test-game-brand run 在測試環境每次開跑前問使用者用 sample（建議）或 lowest（已經說了就不問）。
+    使用者說這次是模擬正式環境、或這次測捕魚時，不管這裡的結果，都寫 lowest。
   - pick：run-meta.json 的 stake_mode 是 sample、lobby_url 是測試環境，才抽。
       --stakes-file  這款遊戲可以選的每一種投注額，JSON 陣列，由低到高，照畫面上的文字：["0.20", "1", "5", "1,000"]
       --games-left   還沒抽過的遊戲有幾款，包含這一款
@@ -73,7 +74,8 @@ def run_problems(report_dir):
         return [f"這次只下最低的投注額（run-meta.json 的 stake_mode 是 {LOWEST}），不用抽"]
     if mode != SAMPLE:
         return [f"run-meta.json 的 stake_mode {f'是 {mode}' if mode else '沒有寫（沒有這個檔、讀不出來也算）'}，看不出要不要抽投注額。"
-                f"先執行 environment 查出是 {SAMPLE} 還是 {LOWEST}，開跑前用 scripts/init_run_meta.py 的 --extra 寫入"]
+                f"不要自己判斷：問使用者用 {SAMPLE} 還是 {LOWEST}（接著跑的舊 run 問上次用哪一種；非測試站、模擬正式環境、捕魚一律 {LOWEST}），"
+                "照回答寫進 run-meta.json（沒有這一欄用 scripts/init_run_meta.py 的 --extra 寫，寫錯的直接改檔）再續跑；要換另一種就開新的 run 資料夾"]
     problems = []
     try:
         host = urlsplit(str(meta.get("lobby_url") or "")).hostname or ""

@@ -709,7 +709,43 @@ def coverage_check(rows, glist, meta, *, unenumerable=False):   # unenumerable �
         out["reason_codes"].append({"code": "bad_idx_rows", "kind": "data_fix", "text": text})
     out["blocks"] = bool(out["reasons"])
     out["display_text"] = _coverage_display(out)
+    if not unenumerable:
+        out["notes"].extend(_code_notes(rows, glist))
     return out
+
+
+def _code_notes(rows, glist, limit=10):
+    """每列的 code 對 list_idx 那一項清單的 code。只提醒：不進 reasons，不影響全綠與覆蓋數字。
+    沒有清單＝沒有可比的對象（覆蓋判定另報）；全部可比且一致時不出聲。"""
+    def norm(v):
+        return "" if v is None else str(v).strip()
+
+    entries = {}
+    for e in glist or []:
+        if isinstance(e, dict) and lkey(e.get("idx")) is not None:
+            entries.setdefault(lkey(e.get("idx")), []).append(norm(e.get("code")))
+    if not glist or not rows:
+        return []
+    compared, wrong = 0, {}
+    for g in rows:
+        found = entries.get(g.get("list_idx")) if is_int(g.get("list_idx")) else None
+        want = found[0] if found and len(found) == 1 else ""      # 清單 idx 重複＝不知道是哪一項，不比
+        got = norm(g.get("code"))
+        if want and got:
+            compared += 1
+        if want and got != want:
+            wrong.setdefault((g["list_idx"], want, got), []).append(g.get("idx"))
+    count = f"{compared}／{len(rows)} 列可比"
+    if wrong:
+        shown = [f"list_idx {k} 清單「{want}」" + (f"≠紀錄「{got}」" if got else "、紀錄沒寫") + f"（{_fmt_rows(ids)}）"
+                 for (k, want, got), ids in list(wrong.items())[:limit]]
+        more = f"…（共 {len(wrong)} 組）" if len(wrong) > limit else ""
+        return [f"遊戲代碼與清單不一致（只提醒，不影響全綠與覆蓋數字；{count}）：{'；'.join(shown)}{more}"]
+    if not compared:
+        return [f"遊戲代碼比對：{count}（清單或紀錄沒有代碼、或對不到清單項），沒有比"]
+    if compared < len(rows):
+        return [f"遊戲代碼比對：{count}，沒有不一致；其餘清單或紀錄沒有代碼、或對不到清單項，沒有比"]
+    return []
 
 
 def _coverage_display(cov):

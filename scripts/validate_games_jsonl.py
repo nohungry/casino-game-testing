@@ -11,7 +11,7 @@ run-meta 壞掉＝致命（rc 2），不降級、不提供強制選項；沒有�
 rc：0 無錯、1 有錯、2 致命（讀不到 games.jsonl／run-meta 缺或壞或版本不是 2／目錄不存在）。
 
 提醒類檢查（arith_settle／immediate_debit）只產生 warning：不改 rc、不擋全綠，報告以黃色提醒框列出 idx。
-投注額測到哪裡（輸出的 stakes，內容見 stake_result）不改 rc：還有沒下的、只下最低的時候下過較高的、或看不出是哪一種，不算全綠。
+投注額測到哪裡（輸出的 stakes，內容見 stake_result）不改 rc：還有沒下的、只下最低的時候下過較高的、或沒寫／寫錯 stake_mode（抽測上線前的舊 run 除外），不算全綠。
 防假通過：每條檢查都輸出 evaluated／skipped／violations 三個數；evaluated==0 標「未評估」而不是通過；
 壞行／疑似截斷／無任何有效列都是明確錯誤；範例清單被截斷時標 examples_truncated 並給總數。
 """
@@ -20,12 +20,13 @@ import datetime
 import json
 import math
 import os
+import shlex
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".claude", "skills", "qa-report"))
 from report_common import (CLEAN_PASS, CONDITIONAL_PASS, FAIL, RETEST_STATUSES, UNKNOWN,  # noqa: E402
-                           classify_status, esc, game_groups, game_groups_ex, is_int, is_retest_status, money, resolve_shots,
-                           retest_links, shot_listing, shot_pick, SHOT_STATE_TEXT, win_is_estimated)
+                           classify_status, esc, game_groups, game_groups_ex, is_int, is_retest_status, lkey, load_game_list_ex,
+                           money, resolve_shots, retest_links, shot_listing, shot_pick, SHOT_STATE_TEXT, win_is_estimated)
 
 SCHEMA_VERSION = 2
 SAMPLING_SINCE = "2026-12-29"  # 這天開始才有抽測投注額；更早測的 run-meta.json 不會有 stake_mode
@@ -205,7 +206,20 @@ def _rec_up(g, k):
     return ra > rb if k == "fishing" else ra == rb + 1
 
 
-def run_checks(items, bad, truncated_tail, nonblank, meta=None, report_dir=None):
+NOT_GIVEN = object()        # run_checks 沒傳清單（純記憶體呼叫）；跟「這個 run 沒有清單」（None）不同
+
+
+def _list_codes(glist):
+    """清單序 → 清單項的 code；只收清單序沒有重複、也有 code 的項。"""
+    found = {}
+    for e in glist or []:
+        k = lkey(e.get("idx"))
+        if k is not None:
+            found.setdefault(k, []).append("" if e.get("code") is None else str(e["code"]).strip())
+    return {k: v[0] for k, v in found.items() if len(v) == 1 and v[0]}
+
+
+def run_checks(items, bad, truncated_tail, nonblank, meta=None, report_dir=None, glist=NOT_GIVEN):
     C = {c: Check(c) for c in CHECK_IDS}
     rows = [g for _, g in items]
     lines = [n for n, _ in items]
@@ -275,9 +289,11 @@ def run_checks(items, bad, truncated_tail, nonblank, meta=None, report_dir=None)
             c.viol(lines[i], idx_of(i), f"通過類列的 rounds 必須 >=1（實際 {g['rounds']}）；0 輪不可能是通過")
 
     # shape_mix：同款（report_common.game_groups）混用 rounds 列與 round 列；同款同輪重複且後者沒有 retest_of。
-    # 大廳把同一款遊戲列兩次時，清單序不同的各自從第 1 輪起算；沒有清單序就當成重複
+    # 大廳把同一款遊戲列兩次時，清單序不同的各自從第 1 輪起算；要清單兩項的 code 相同、也等於列的 code 才算，
+    # 否則（清單序填錯、沒有清單或 code）與沒有清單序一樣當成重複。沒傳清單時不比清單
     c = C["shape_mix"]
     groups, ambiguous = game_groups_ex(rows)
+    listed = None if glist is NOT_GIVEN else _list_codes(glist)
     for pos in ambiguous:
         c.viol(lines[pos], idx_of(pos), "沒有 code、卻同時對得上多個不同 code 的款（list_idx／名稱相同）：已自成一款、未併入任何款", "warn")
     for ps in groups:
@@ -293,10 +309,17 @@ def run_checks(items, bad, truncated_tail, nonblank, meta=None, report_dir=None)
         for p in ps:
             r, place = rows[p].get("round"), rows[p].get("list_idx")
             if is_int(r):
-                place, places = place if is_int(place) else None, seen.setdefault(r, set())
-                if (place in places or places and None in {place, *places}) and rows[p].get("retest_of") is None:
-                    c.viol(lines[p], idx_of(p), f"同款 {label!r} 的 round={r} 重複出現（重測須用 retest_of 明確標記）")
-                places.add(place)
+                place, places = place if is_int(place) else None, seen.setdefault(r, {})     # 清單序 → 那一列的 code
+                code = "" if rows[p].get("code") is None else str(rows[p]["code"]).strip()
+                if places and rows[p].get("retest_of") is None:
+                    if place in places or None in {place, *places}:
+                        c.viol(lines[p], idx_of(p), f"同款 {label!r} 的 round={r} 重複出現（重測須用 retest_of 明確標記）")
+                    elif listed is not None and not (code and listed.get(place) == code
+                                                     and all(listed.get(q) == code == other for q, other in places.items())):
+                        c.viol(lines[p], idx_of(p), f"同款 {label!r} 的 round={r} 記在不同的清單編號（list_idx），清單證明不了大廳把這款列了兩次"
+                               "（清單兩項的 code 要相同、也等於列的 code）：list_idx 填錯就改正；大廳真的列了兩次就在清單那兩項補上相同的 code；"
+                               "真的重測就帶 retest_of")
+                places[place] = code
 
     # idx_order（依檔案順序）
     c = C["idx_order"]
@@ -662,22 +685,67 @@ def load_required_meta(report_dir):
     return meta, warns
 
 
-def not_only_lowest(rows, meta):
-    """只下最低的時候，下過不只一種投注額、或標了不是最低的遊戲，一款一句。
+def why_not_compared(g, meta):
+    """這一列的投注額不能拿來比的原因；可以比就是 None。
     捕魚一列是整場合計，其他型態（體育、彩票）每種玩法的最低注不同，都不比。"""
+    if g.get("status") == "BET_NOT_PLACED":
+        return "沒有下成"
+    if not (_isnum(g.get("bet")) and g["bet"] > 0):
+        return "沒有記下注金額"
+    kind = g.get("flow_kind", meta.get("flow_kind"))
+    if kind == "fishing":
+        return "捕魚一列是整場合計"
+    if kind not in ("spin", "live"):
+        return "其他型態每種玩法的最低注不同"
+    rounds = g.get("rounds")
+    if is_int(g.get("round")) or rounds == 1:
+        return None
+    if isinstance(rounds, list) or (_isnum(rounds) and rounds > 1):
+        return "一列合併多輪"
+    return "記的是 0 輪" if rounds == 0 else "沒有記是幾輪"
+
+
+def not_only_lowest(rows, meta):
+    """只下最低的時候，下過不只一種投注額、或標了不是最低的遊戲，一款一句。"""
     found = []
     for group in game_groups(rows):
-        bets = [g for g in (rows[p] for p in group) if g.get("flow_kind", meta.get("flow_kind")) in ("spin", "live")
-                and (is_int(g.get("round")) or g.get("rounds") == 1) and _isnum(g.get("bet")) and g["bet"] > 0 and g.get("status") != "BET_NOT_PLACED"]
+        bets = [g for g in (rows[p] for p in group) if why_not_compared(g, meta) is None]
         stakes = sorted({round(g["bet"], 4) for g in bets})
         if len(stakes) > 1 or any(g.get("status") == "PASS_BET_NOT_MINIMUM" for g in bets):
             found.append(f"清單第 {bets[0].get('list_idx')} 款遊戲「{bets[0].get('name')}」 {'、'.join(map(money, stakes))}")
     return found
 
 
+def lowest_lines(rows, meta):
+    """只下最低的、又沒看到下過較高的：紀錄裡沒有能證明那是最低注的資料，只說比得了幾款、幾列不比。"""
+    games = sum(any(why_not_compared(rows[p], meta) is None for p in group) for group in game_groups(rows))
+    first = (f"看不出是不是最低注，請看調注截圖（{games} 款遊戲）" if games
+             else "沒有可以比投注額的列，看不出是不是最低注，請看調注截圖")
+    skipped = {}
+    for g in rows:
+        if why := why_not_compared(g, meta):
+            skipped[why] = skipped.get(why, 0) + 1
+    left = [f"另有 {sum(skipped.values())} 列不比投注額：" + "、".join(f"{why} {n} 列" for why, n in skipped.items())] if skipped else []
+    return [first + "；這次用只下最低注模式，較高的投注額沒有抽測", *left]
+
+
+def _from_before_sampling(rows):
+    """看得出整個 run 是抽測上線前測的（那時都只下最低的）：有下注金額的列，spin_time 全部讀得出來且早於上線日；
+    一列下注金額都沒有的，看其他列讀得出來的時間。任何一列（不論有沒有金額）讀得出來的時間不早於上線日，就不是。
+    日期照寫的值比，不換時區。"""
+    def day(g):
+        return g["spin_time"].strip()[:10] if parse_ts(g.get("spin_time")) else None
+
+    if any(d and d >= SAMPLING_SINCE for d in map(day, rows)):
+        return False
+    bets = [day(g) for g in rows if _isnum(g.get("bet")) and g["bet"] > 0]
+    days = bets or [d for d in map(day, rows) if d]
+    return bool(days) and all(days)
+
+
 def stake_result(report_dir, meta, rows=()):
     """投注額測到哪裡：{"ok", "lines"}，ok 是 False 就不算全綠。
-    沒寫 stake_mode、也沒寫站點或是還沒有抽測的時候測的（那時都只下最低的），就是 None（不顯示）。"""
+    沒寫 stake_mode、但看得出是抽測上線前測的，就是 None（不顯示）。"""
     mode = meta.get("stake_mode")
     if mode == "sample":
         import pick_stakes  # 要 Python 3.12 以上，所以只在抽測的 run 載入
@@ -686,10 +754,19 @@ def stake_result(report_dir, meta, rows=()):
         if higher := not_only_lowest(rows, meta):
             return {"ok": False, "lines": ["應該只下最低的投注額，但有遊戲下過較高的",
                                            "下過的投注額（寫錯的，改正那一列的 bet 再重新產生報告）：" + "；".join(higher)]}
-        return {"ok": True, "lines": ["每款遊戲只下最低的投注額，較高的沒有測"]}
-    last = max((str(g.get("spin_time") or "") for g in rows), default="")
-    if mode is None and (not meta.get("lobby_url") or "" < last < SAMPLING_SINCE):
+        return {"ok": True, "lines": lowest_lines(rows, meta)}
+    if mode is None and _from_before_sampling(rows):
         return None
+    if "stake_mode" not in meta:      # 缺這個鍵 init 會補；鍵在但值不對的它不覆蓋，只能直接改檔
+        missing = "run-meta.json 沒有寫 stake_mode，看不出投注額是抽測還是只下最低的"
+        kind = meta.get("flow_kind")
+        if kind not in FLOW_KINDS:      # init 要帶跟檔內相同的 --flow-kind，這裡沒有可以照抄的值
+            return {"ok": False, "lines": [missing, f"先修好 run-meta.json 的 flow_kind（{'／'.join(FLOW_KINDS)}），"
+                                           "再重新產生報告，照那時的指示補 stake_mode"]}
+        command = (f"python3 scripts/init_run_meta.py --report-dir {shlex.quote(report_dir)} --flow-kind {kind} "
+                   "--extra '{\"stake_mode\": \"sample或lowest擇一\"}'")
+        return {"ok": False, "lines": [missing, "照實際的做法選一個（抽測填 sample，只下最低注填 lowest），補寫後重新產生報告。"
+                                       f"在 repo 根執行：{command}；或直接在 run-meta.json 加上 \"stake_mode\""]}
     return {"ok": False, "lines": ["看不出投注額是抽測還是只下最低的：run-meta.json 的 stake_mode 沒有寫或寫錯。"
                                    "照實際的做法寫成 sample（抽測）或 lowest（只下最低），再重新產生報告"]}
 
@@ -711,7 +788,12 @@ def validate(report_dir):
         res.update(rc=2, fatal=str(e), profile=None, profile_source=None)
         return res
     res["rows"], res["bad_lines"] = len(items), len(bad)
-    C = run_checks(items, bad, trunc, nonblank, meta, report_dir=report_dir)
+    try:
+        glist = load_game_list_ex(os.path.join(report_dir, "full-game-list.json"))[0]   # 不可列舉的標記檔回空清單
+        _list_codes(glist)
+    except Exception:  # noqa: BLE001  壞清單由產生器報錯；這裡當成沒有清單（證明不了）
+        glist = None
+    C = run_checks(items, bad, trunc, nonblank, meta, report_dir=report_dir, glist=glist)
     for cid in CHECK_IDS:
         j = C[cid].to_json()
         res["checks"][cid] = j

@@ -818,6 +818,73 @@ class Round8(Gate):
         self.assertIn("清單有效 idx 0 項、其中已跑 0 項", c["reasons"][0])
 
 
+class CodeCheck(Gate):
+    """每列的 code 對清單項的 code：只提醒，不影響全綠與覆蓋數字。"""
+
+    LIST = [{"idx": 1, "code": "C1"}, {"idx": 2, "code": "C2"}]
+
+    def codes(self, rows, glist):
+        return [n for n in self.cov(rows, glist)["notes"] if n.startswith("遊戲代碼")]
+
+    def test_quiet_when_all_match(self):
+        self.assertEqual(self.codes(rows_of(1, 2), self.LIST), [])
+        # 型別與前後空白不算不一致
+        rows = rows_of(1, 2)
+        rows[0]["code"], rows[1]["code"] = 1, " 2 "
+        self.assertEqual(self.codes(rows, [{"idx": 1, "code": " 1"}, {"idx": 2, "code": 2}]), [])
+
+    def test_different_or_missing_code_is_shown_but_not_blocking(self):
+        rows = rows_of(1, 2)
+        rows[1]["code"] = "C9"
+        cov = self.cov(rows, self.LIST)
+        self.assertEqual((cov["blocks"], cov["reasons"], cov["text"]), (False, [], "2/2"))
+        note, = self.codes(rows, self.LIST)
+        for text in ("不影響全綠", "2／2 列可比", "list_idx 2 清單「C2」≠紀錄「C9」（idx 2）"):
+            self.assertIn(text, note)
+        del rows[1]["code"]
+        note, = self.codes(rows, self.LIST)
+        for text in ("1／2 列可比", "list_idx 2 清單「C2」、紀錄沒寫（idx 2）"):
+            self.assertIn(text, note)
+
+    def test_says_how_many_rows_cannot_be_compared(self):
+        note, = self.codes(rows_of(1, 2), [{"idx": 1, "code": "C1"}, {"idx": 2}])
+        self.assertIn("1／2 列可比，沒有不一致", note)
+        rows = rows_of(1, 2)
+        for r in rows:
+            del r["code"]
+        note, = self.codes(rows, gl(2))
+        self.assertIn("0／2 列可比", note)
+        self.assertNotIn("沒有不一致", note)      # 一列都沒比到，不能說沒有不一致
+
+    def test_nothing_to_compare_without_a_list(self):
+        for glist in (None, []):
+            self.assertEqual(self.codes(rows_of(1), glist), [])
+
+    def test_duplicate_list_idx_is_not_compared(self):
+        twice = [{"idx": 1, "code": "KX"}, {"idx": 1, "code": "KY"}, {"idx": 2, "code": "C2"}]
+        note, = self.codes(rows_of(1, 2), twice)
+        self.assertIn("1／2 列可比，沒有不一致", note)
+
+    def test_unenumerable_is_not_compared(self):
+        cov = rc.coverage_check(rows_of(1), [{"idx": 1, "code": "KX"}], NEW, unenumerable=True)
+        self.assertEqual([n for n in cov["notes"] if n.startswith("遊戲代碼")], [])
+
+    def test_shows_ten_groups_and_the_total(self):
+        note, = self.codes(rows_of(*range(1, 13)), [{"idx": i, "code": f"X{i}"} for i in range(1, 13)])
+        self.assertEqual(note.count("≠紀錄"), 10)
+        self.assertIn("…（共 12 組）", note)
+
+    def test_all_three_generators_show_it_and_stay_green(self):
+        rows = rows_of(1, 2)
+        rows[1]["code"] = "C9"
+        d = self.mk(rows, glist=self.LIST)
+        self.assertTrue(self.greens(d))
+        want = "清單「C2」≠紀錄「C9」"
+        for name, text in (("summary", d.art()[1]), ("simple", d.qa("simple")[1]), ("full", d.qa("full")[1]), ("detail", d.detail()[1])):
+            with self.subTest(name):
+                self.assertIn(want, text)
+
+
 class LoadHelpers(unittest.TestCase):
     def test_load_run_meta_never_raises(self):
         with tempfile.TemporaryDirectory() as t:

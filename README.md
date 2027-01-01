@@ -147,7 +147,7 @@ bash scripts/secret-scan.sh --all      # 想手動全庫體檢時
 | `run <brand>` | 停在該品牌的遊戲列表頁 | 讀當前 URL（記為 lobby）→ 沒有校準檔就先校準 → 抓遊戲清單 → 切批 → 逐款遊戲下注、驗餘額 → 出報告 |
 | `post <brand>` | 開後台 bet-report、篩好條件 | 讀當前頁 → 對帳 `games.jsonl` → 寫 `reconcile.md` → 釘回注單號並自動重產報告 |
 
-**投注額**：測試環境（主機名有 dev、stg、test 等標記）每款遊戲隨機抽幾種，全部遊戲合起來每一種都下過，包含最高的；其他站點、或你說這次是模擬正式環境，每款遊戲只下最低的。規則見 [`CLAUDE.md`](CLAUDE.md)「注額規則」。
+**投注額**：測試環境（主機名有 dev、stg、test 等標記）`run` 每次開跑前問你用抽測（建議：每款遊戲隨機抽幾種，全部遊戲合起來每一種都下過，包含最高的）還是只下最低注，你已經說了就不問；其他站點、你說這次是模擬正式環境、或測捕魚，每款遊戲只下最低的，不問。規則見 [`CLAUDE.md`](CLAUDE.md)「注額規則」。
 
 擴充 flag：`--range a-b`（指清單序 `list_idx`）、`--resume-from g042`（NNN 指 `list_idx`）、`--dry-run`。games.jsonl 欄位規格見 [`docs/games-jsonl-schema.md`](docs/games-jsonl-schema.md)。
 
@@ -259,7 +259,7 @@ flowchart TD
     U["🤖 AI 開空白瀏覽器 → 👤 你：導航站點 · 登入 · 停在品牌大廳（AI 讀 viewport 比對；第一次校準請你確認滿版）<br/>(+後台投注報表分頁；Skill 不跨站、不登入)<br/>/test-game-brand run &lt;brand&gt;"] --> Q{"這台電腦有這個品牌的校準檔?"}
     Q -- "沒有" --> CAL["先自動校準<br/>AI 自挑大廳第一款當 sample 探 SPIN座標 · 餘額讀法 · intro · 退出 · 最低投注額試下一注"]
     CAL --> CY[("brands/&lt;brand&gt;.yaml<br/>+ calib-meta.json 校準耗時")]
-    Q -- "有" --> RUN["讀+比對 viewport · 抓清單 · 分批 · 逐款遊戲下注、驗餘額<br/>（測試環境抽測投注額，其他站點只下最低的）"]
+    Q -- "有" --> RUN["讀+比對 viewport · 抓清單 · 分批 · 逐款遊戲下注、驗餘額<br/>（測試環境先問抽測投注額或只下最低的，其他站點只下最低的）"]
     CY --> RUN
     RUN --> RY[("games.jsonl · games.csv<br/>run-summary.md · run-meta.json")]
     RY --> QA["/qa-report（run 結束兩版都產）<br/>gen_qa_report.py 確定性產單檔 HTML"]

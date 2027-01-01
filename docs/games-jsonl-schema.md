@@ -18,7 +18,7 @@
 |---|---|---|
 | `schema_version` | 整數 | 見上節；**必填且只能是 2**，缺欄或其他值＝致命。 |
 | `flow_kind` | 字串 | **型態分流鍵，必填**（`spin`／`live`／`fishing`／`other`）。由編排層開跑前寫入（`init_run_meta.py`），runner 不自報；**缺或非枚舉＝錯誤，不給預設、不從 `game_type` 或遊戲名推定**。`other`＝sports／lottery／單注類等枚舉以外的分類，一律從嚴（與真人同閘門）。**列上可覆寫**：該列自帶 `flow_kind` 時只認列上的值（例：捕魚段的 crash 替補款覆寫成 `spin` 並在 `note` 註明替補；列上值非枚舉＝錯誤，不退回 run 層級）。舊 run 不回填（沒有版本＝致命，見上節）。 |
-| `stake_mode` | 字串 | 這次怎麼選投注額：`sample`＝測試環境，每款遊戲抽幾種，全部遊戲合起來每一種都要下過；`lowest`＝只下最低的。開跑前照 `scripts/pick_stakes.py environment` 的結果寫入。`sample` 時對照 `stake-plan.json` 與 games.jsonl，還有沒下的、餘額不夠而沒有一款遊戲下過的、餘額的變化跟 `bet` 對不上的（只看 `spin` 列），都不算全綠。`lowest` 時同一款遊戲下過不只一種 `bet`、或標了 `PASS_BET_NOT_MINIMUM`，不算全綠（`spin`、`live` 的一列一注才比）。有 `lobby_url` 卻沒有寫、或寫了別的值，也不算全綠；2026-12-29 以前測的不會有這一欄，照舊。 |
+| `stake_mode` | 字串 | 這次怎麼選投注額：`sample`＝測試環境，每款遊戲抽幾種，全部遊戲合起來每一種都要下過；`lowest`＝只下最低的。開跑前寫入：`/test-game-brand run` 在測試環境先問使用者用抽測還是只下最低注，其他情況照 `scripts/pick_stakes.py environment` 的結果（模擬正式環境、捕魚一律 `lowest`）。`init_run_meta.py` 只收這兩個值。`sample` 時對照 `stake-plan.json` 與 games.jsonl，還有沒下的、餘額不夠而沒有一款遊戲下過的、餘額的變化跟 `bet` 對不上的（只看 `spin` 列），都不算全綠。`lowest` 時同一款遊戲下過不只一種 `bet`、或標了 `PASS_BET_NOT_MINIMUM`，不算全綠（`spin`、`live` 的一列一注才比）。沒看到下過較高的時仍可全綠，但報告寫「看不出是不是最低注，請看調注截圖」（紀錄裡沒有能證明那是最低注的資料，例如每款固定下同一個高注看不出來），並寫比得了幾款、幾列不比與原因。沒有寫、或寫了別的值，也不算全綠（沒有寫時報告附 `init_run_meta.py` 的補寫指令；寫錯的值那支工具不覆蓋，直接改 `run-meta.json`）。只豁免 2026-12-29 抽測上線以前的舊 run：有下注金額的列 `spin_time` 全部讀得出來且早於該日；一列下注金額都沒有的，看其他列讀得出來的時間；任何一列（不論有沒有金額）讀得出來的時間不早於該日，就不豁免。限制：時間是紀錄裡自己填的，填成舊日期可以繞過這一條。 |
 | `planned_list_idx` | 非空整數 list | **預定要跑的清單序**（使用者指定，或依使用者指令由 AI 挑出）：指定範圍（1 款、抽樣、`--range`、`--resume-from`；`--resume-from K` ＝K 到清單尾）所含的 `list_idx`，或 AI 自挑款時「挑完、開跑前」寫入的清單序。換款時**只能追加、不能刪除**（原款須留失敗列）。**必須是 `full-game-list.json` idx 的子集**，否則擋綠。未指定範圍就**不寫**（預期＝全清單）；不可列舉清單不需要寫。canary 不寫進 games.jsonl，不算 planned。**對預定清單（init `--game` 寫出，或 run-meta 有 `planned_games`）無效**：一律忽略並在報告加註，預期集合固定為整份預定清單（不判形狀錯，因為 SKILL 流程會讓 AI 寫下合法的 `[1]` 或 `[1,2]`）。 |
 | `planned_source` | 字串 | 使用者指令原文（只用於報告提示，不參與判定）；有 `planned_list_idx` 卻缺或為空時只提示、不擋。 |
 | `partial_confirmed` | object | 測試人員確認：`missing_list_idx`（整數 list，**須與實際缺款完全相同**；對缺款、預期範圍內 0 款、有列缺 `list_idx` 都適用）、`no_list: true`（確認本次無清單）、`list_unusable`（字串，**值須等於當前原因碼** `"empty_list"` 或 `"list_idx_bad"`，確認清單不可用）；`note` 為說明。對不上＝未確認。**對預定清單一律無效**（見下方封閉規則）。 |
@@ -42,6 +42,7 @@
 - `X/N`：清單內跑過 X 款／清單 N 款（未寫 `planned_list_idx`）；
 - `指定範圍 M/K；清單內跑過 X/N`：有 `planned_list_idx` 時；
 - `未知（無清單）`（沒有清單檔）、`未知（空清單）`（清單檔存在但 0 項）、`未知（清單 idx 有誤）`（清單項 idx 缺／壞／重複）、`不可列舉（以對帳為準）`（不可列舉標記檔）。
+**遊戲代碼比對（只提醒）**：每列的 `code` 對它 `list_idx` 那一項清單的 `code`（轉成字串、去頭尾空白後比）。不一致、或清單項有 `code` 而列沒有＝報告列出 `list_idx` 與兩邊的值；清單或列沒有 `code`、對不到清單項、清單 idx 重複的列比不了，報告寫出「N／M 列可比」。全部可比且一致時不顯示；沒有清單時不比。不影響全綠與覆蓋數字。
 清單項必須用 `idx` 欄存清單序（`run_idx`／`lobby_idx` 不當別名；缺 `idx` 時擋綠並提示偵測到的欄名）。清單 `idx` 接受整數或純數字字串（如 `"3"`）；games 列的 `list_idx` 必須是整數（字串不算、視為缺）。
 `partial_confirmed` 放行還要求預期範圍內實跑至少 1 款（有 `planned_list_idx` 看指定範圍內，沒有看清單內），否則擋綠。
 run-summary「覆蓋率」：未寫 `planned_list_idx` 時＝清單內跑過的款／清單款（X/N）；有 `planned_list_idx` 時分開顯示「指定範圍 M/K；清單內跑過 X/N」（M＝預期範圍內跑過、K＝預期款數、X＝清單內跑過、N＝清單款數；實跑超出指定範圍的款另以提示列出）。無清單時顯示「未知（無清單）」。qa 報告另保留「通過類款數」（乾淨＋附條件通過）。
@@ -62,7 +63,7 @@ run-summary「覆蓋率」：未寫 `planned_list_idx` 時＝清單內跑過的�
 - 通過類（`PASS` 與附條件通過）列的 `rounds` 必須 >=1；非通過列可填實際嘗試輪數、`0` 或 `null`（沒量到）。
 - `rounds` 與 `round` 不得同列並存；`rounds` 不得是 list（已不接受的寫法）；局號不可寫進 `round`（用 `round_id`）。
 - 同款（判定規則見最後一節：`code` 優先，其次 `list_idx`，其次正規化 `name`；union-find 分組）若既有 `rounds` 列又有 `round` 列＝混用，驗證器報錯；
-  同款同 `round` 重複出現且後者沒有 `retest_of`＝報錯；大廳把同一款遊戲列兩次（`code` 相同、`list_idx` 不同）時，各自從 `round` 1 編起，不算重複。
+  同款同 `round` 重複出現且後者沒有 `retest_of`＝報錯；大廳把同一款遊戲列兩次時，各自從 `round` 1 編起，但要 `full-game-list.json` 證明：兩列的 `list_idx` 都在清單內（清單 idx 不重複），兩項都有 `code`、彼此相同且等於列的 `code`，才不算重複。證明不了（清單編號填錯、沒有清單或壞清單、清單項沒有 `code`）＝報錯：`list_idx` 填錯就改正；大廳真的列了兩次就在清單那兩項補上相同的 `code`；真的重測就帶 `retest_of`。
 
 ## 截圖（`screenshots`，必填）
 - 每列必填，值是**檔名陣列**，檔名相對 `report_dir/screenshots/`，每列至少 1 張；失敗列的失敗截圖（如 `g{idx}-fail.png`）也要列進該列。
@@ -200,7 +201,7 @@ runner 文件 `.claude/agents/game-batch-runner.md` 的 status 清單區塊必�
 | `status_vocab` | status 在分級表內 |
 | `required_fields` | `idx` 整數、`name` 非空；`list_idx` 缺＝警告 |
 | `row_shape` | `rounds` 整數 或 `round` 整數，二選一 |
-| `shape_mix` | 同款列形混用、同款同 `list_idx` 同輪重複（沒有 `list_idx` 就當成重複） |
+| `shape_mix` | 同款列形混用、同款同輪重複（`list_idx` 不同時，清單兩項的 `code` 相同且等於列的 `code` 才不算；沒有 `list_idx` 就當成重複） |
 | `idx_order` | `idx` 整數、唯一、遞增 |
 | `idx_vs_spin_time` | `idx` 順序與 `spin_time` 一致；無法解析的非空值報錯；可比不足 2 列標「未驗」 |
 | `retest_nested` | 巢狀 `retest` 物件 |
@@ -220,10 +221,10 @@ runner 文件 `.claude/agents/game-batch-runner.md` 的 status 清單區塊必�
 所有檢查一律評估，沒有任何檢查因「舊格式」被略過。
 
 **提醒類檢查（`arith_settle`、`immediate_debit`）一律只產生 warning**：不改 rc、不改 status、不進全綠的阻擋條件
-（全綠只看 `blocks_green` ＝ rc 為 1／2，或投注額還沒下完、應該只下最低的卻下過較高的、看不出是哪一種，見 `stake_mode`）。報告頂端另有**黃色提醒框**列出對不上的 `idx`（超過 30 筆標「顯示 N/M」）。
+（全綠只看 `blocks_green` ＝ rc 為 1／2，或投注額還沒下完、應該只下最低的卻下過較高的、沒寫或寫錯 `stake_mode`（抽測上線前的舊 run 除外），見 `stake_mode`）。報告頂端另有**黃色提醒框**列出對不上的 `idx`（超過 30 筆標「顯示 N/M」）。
 容差 0.01 沿用「`win_equals_bet`／PASS 公式」的既有定義；比較前先取 6 位小數，避免浮點雜訊誤報。`arith_settle` 與 `immediate_debit`
 的「略過」要計入 `skipped`，沒有任何可驗列時標「未評估」而不是通過。
-**產出必標 `schema_version` 與 `flow_kind`**（`scripts/init_run_meta.py` 每段開跑前寫入；批次工具 `append_batch` 自動建 run-meta 時須帶 `--flow-kind spin`，且只接受 spin，`make_batch`／`append_batch` 遇 `live`／`fishing`／`other`（run 或列層級）、或 v2 缺 `flow_kind`，以及 `stake_mode` 是 `sample`（一款遊戲要記好幾列）一律退出 2、不寫任何檔）。`make_batch` 對「沒有 run-meta／壞檔／缺版本」的目錄（含已有結果列的舊目錄）一律退出 2、不寫帳本、不寫 `--out`，提示「舊資料請開新目錄」。缺版本不會被默默當成 2：整份報告致命、不算全綠。
+**產出必標 `schema_version` 與 `flow_kind`**（`scripts/init_run_meta.py` 每段開跑前寫入；批次工具 `append_batch` 自動建 run-meta 時須帶 `--flow-kind spin`，且只接受 spin，`make_batch`／`append_batch` 遇 `live`／`fishing`／`other`（run 或列層級）、或 v2 缺 `flow_kind`，以及 `stake_mode` 是 `sample`（一款遊戲要記好幾列）一律退出 2、不寫任何檔）。`make_batch` 對「沒有 run-meta／壞檔／缺版本」的目錄（含已有結果列的舊目錄）一律退出 2、不寫帳本、不寫 `--out`，提示「舊資料請開新目錄」。`stake_mode` 沒有寫時兩支工具照收、只在 stderr 提醒補寫（不代填）。缺版本不會被默默當成 2：整份報告致命、不算全綠。
 
 **已知盲區與適用範圍**
 - **0901 版 append 的回填列**：舊工具把推估值直接填進 `win`，且沒有 `est_win`／`win_is_estimate` 標記。這類列（`win` 有值、卻無 `est_win`、`win_is_estimate`）**無法與觀測值區分**，報告可能把它計為「畫面讀到中獎」，`arith_settle` 對它恆通過（`win` 由同一公式反推）。不要用 `win_source` 之類自由文字判斷（結構化欄位只放觀測值，裁決不住在自由文字）；這是已知盲區，不是已解決。

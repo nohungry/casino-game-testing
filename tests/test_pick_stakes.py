@@ -696,14 +696,20 @@ class Reports(unittest.TestCase):
         self.expect(run_, False, "可以選的有 4 種，下過 3 種", "餘額的變化對不上")
 
     def test_lowest_only_says_so(self):
-        self.expect(self.played("1", stake_mode="lowest"), True, "只下最低的投注額")
+        """固定下 1,000 也沒有資料能證明是不是最低注：不說只下了最低的，全綠照舊。"""
+        for stake in ("1", "1,000"):
+            with self.subTest(stake):
+                run_ = self.played(stake, stake_mode="lowest")
+                self.expect(run_, True, "看不出是不是最低注，請看調注截圖（1 款遊戲）", "較高的投注額沒有抽測")
+                self.assertNotIn("只下最低的投注額，", self.reports(run_)["summary"][1])
 
     def test_lowest_only_with_several_rounds_or_games(self):
         """同一種下好幾輪、每款遊戲最低的不同，都還是只下最低的。"""
         run_ = self.played("1", "1", stake_mode="lowest")
         run_.write("full-game-list.json", [{"idx": 1, "name": "遊戲1"}, {"idx": 2, "name": "遊戲2"}])
         run_.bet(2, "5")
-        self.expect(run_, True, "只下最低的投注額，較高的沒有測")
+        self.expect(run_, True, "看不出是不是最低注，請看調注截圖（2 款遊戲）")
+        self.assertEqual(len(vg.validate(run_.dir)["stakes"]["lines"]), 1)
 
     def test_lowest_only_but_more_was_bet(self):
         """只下最低的時候，同一款遊戲有兩種投注額、或標了不是最低的，不能說只下了最低的。"""
@@ -714,21 +720,36 @@ class Reports(unittest.TestCase):
                 for stake in stakes:
                     run_.bet(1, stake, status)
                 self.expect(run_, False, "應該只下最低的投注額", f"「遊戲1」 {amounts}")
-                self.assertNotIn("較高的沒有測", self.reports(run_)["summary"][1])
+                self.assertNotIn("看不出是不是最低注", self.reports(run_)["summary"][1])
 
     def test_lowest_only_leaves_out_what_is_not_one_stake(self):
         """捕魚一列是整場合計、其他型態每種玩法的最低注不同、沒有下成的：都不拿來比。"""
-        for name, meta, over in (("fishing", {"flow_kind": "fishing"}, {"round": None, "rounds": 1}), ("other", {"flow_kind": "other"}, {}),
-                                 ("several rounds in one row", {}, {"round": None, "rounds": 5}), ("not placed", {}, {"status": "BET_NOT_PLACED"})):
+        for name, meta, over, why in (("fishing", {"flow_kind": "fishing"}, {"round": None, "rounds": 1}, "捕魚一列是整場合計"),
+                                      ("other", {"flow_kind": "other"}, {}, "其他型態每種玩法的最低注不同"),
+                                      ("several rounds in one row", {}, {"round": None, "rounds": 5}, "一列合併多輪"),
+                                      ("not placed", {}, {"status": "BET_NOT_PLACED"}, "沒有下成")):
             with self.subTest(name):
                 run_ = Run(self, stake_mode="lowest", **meta)
                 run_.bet(1, "1", **{key: value for key, value in over.items() if key != "status"})
                 run_.bet(1, "5", **over)
-                self.assertTrue(vg.validate(run_.dir)["stakes"]["ok"])
+                found = vg.validate(run_.dir)["stakes"]
+                self.assertTrue(found["ok"])
+                placed = name == "not placed"      # 這一種只有第二列沒下成，第一列照樣可以比
+                self.assertIn("（1 款遊戲）" if placed else "沒有可以比投注額的列，看不出是不是最低注", found["lines"][0])
+                skipped = 1 if placed else 2
+                self.assertEqual(found["lines"][1], f"另有 {skipped} 列不比投注額：{why} {skipped} 列")
         run_ = Run(self, stake_mode="lowest", flow_kind="live")
         run_.bet(1, "1")
         run_.bet(1, "5")
         self.assertFalse(vg.validate(run_.dir)["stakes"]["ok"])
+
+    def test_lowest_only_says_what_was_recorded_when_there_is_no_amount(self):
+        """沒記下注金額不等於沒下成：照觀測到的說。"""
+        run_ = Run(self, stake_mode="lowest")
+        run_.bet(1, "1")
+        run_.bet(2, "1", bet=None)
+        run_.bet(3, "1", bet=0)
+        self.assertEqual(vg.validate(run_.dir)["stakes"]["lines"][1], "另有 2 列不比投注額：沒有記下注金額 2 列")
 
     def test_unclear_way_of_betting_is_not_green(self):
         """忘了寫、或寫錯 stake_mode：可能只測了最低的，不能算全綠。"""
@@ -737,23 +758,115 @@ class Reports(unittest.TestCase):
                 self.expect(self.played("1", stake_mode=mode), False, "stake_mode")
 
     def test_runs_from_before_sampling_stay_the_same(self):
-        """還沒有抽測的時候測的，沒有 stake_mode：那時每款遊戲都只下最低的，報告照舊。"""
-        run_ = self.played(stake_mode=None)
-        run_.bet(1, "1", spin_time="2026-12-28 23:59:59")
-        run_.bet(1, "1", spin_time=None)
-        self.expect(run_, True)
-        self.assertIs(vg.validate(run_.dir)["stakes"], None)
-        run_.bet(1, "1", spin_time="2026-12-29 00:00:00")
-        self.expect(run_, False, "stake_mode")
-        run_ = Run(self, stake_mode=None)
-        run_.bet(1, "1", spin_time=None)  # 看不出是什麼時候測的
-        self.assertFalse(vg.validate(run_.dir)["stakes"]["ok"])
+        """還沒有抽測的時候測的，沒有 stake_mode：下過注的列都早於上線日，報告照舊（有沒有站點網址都一樣）。"""
+        for lobby in (LOBBY, None):
+            with self.subTest(lobby=lobby):
+                run_ = self.played(stake_mode=None, lobby_url=lobby)
+                run_.bet(1, "1", spin_time="2026-12-28 23:59:59")
+                run_.bet(1, "1", spin_time="2026-12-28T23:59:59")
+                self.expect(run_, True)
+                self.assertIs(vg.validate(run_.dir)["stakes"], None)
+                self.assertNotIn("投注額", "".join(vg.banner_md(vg.validate(run_.dir))))
 
-    def test_runs_that_never_said_anything_stay_the_same(self):
-        run_ = Run(self, stake_mode=None, lobby_url=None)
-        run_.bet(1, "1")
-        self.assertIs(vg.validate(run_.dir)["stakes"], None)
-        self.assertNotIn("投注額", "".join(vg.banner_md(vg.validate(run_.dir))))
+    def test_no_stake_mode_is_not_green_without_proof_it_is_old(self):
+        """沒寫 stake_mode、下過注的列看不出全是上線前的：沒有站點網址也不略過。"""
+        for name, times in (("new", ("2026-12-30 00:00:00",)), ("first day", ("2026-12-29 00:00:00",)),
+                            ("first day in another time zone", ("2026-12-29T07:00:00+08:00",)),
+                            ("one new", ("2026-12-28 00:00:00", "2026-12-30 00:00:00")), ("one without time", ("2026-12-28 00:00:00", None)),
+                            ("time only", ("12:00:00",)), ("garbage", ("0000",))):
+            for lobby in (LOBBY, None):
+                with self.subTest(name, lobby=lobby):
+                    run_ = Run(self, stake_mode=None, lobby_url=lobby)
+                    for spin_time in times:
+                        run_.bet(1, "1", spin_time=spin_time)
+                    found = vg.validate(run_.dir)["stakes"]
+                    self.assertFalse(found["ok"])
+                    self.assertIn("沒有寫 stake_mode", found["lines"][0])
+
+    def test_a_new_row_without_an_amount_is_not_old(self):
+        """下注列都是舊的，但有一列（沒記注額的通過列）是上線後測的：不豁免。"""
+        for kind in ("spin", "fishing"):
+            with self.subTest(kind):
+                run_ = Run(self, stake_mode=None, flow_kind=kind)
+                run_.bet(1, "1", spin_time="2026-12-20 10:00:00")
+                run_.bet(2, "1", bet=None, spin_time="2026-12-30 10:00:00")
+                self.assertFalse((vg.validate(run_.dir)["stakes"] or {"ok": True})["ok"])
+
+    def test_no_stake_mode_and_nothing_bet(self):
+        """全部載入失敗、沒有任何下注列：看其他列的時間。"""
+        for name, spin_time, old in (("old", "2026-12-28 10:00:00", True), ("new", "2026-12-30 10:00:00", False), ("no time", None, False)):
+            with self.subTest(name):
+                run_ = Run(self, stake_mode=None)
+                run_.bet(1, "1", "LOAD_FAIL", bet=None, spin_time=spin_time)
+                run_.bet(2, "1", "LOAD_FAIL", bet=None, spin_time=None)
+                found = vg.validate(run_.dir)["stakes"]
+                self.assertEqual(found is None, old, found)
+
+    def test_the_command_in_the_message_fills_it_in(self):
+        """訊息裡的補寫指令照抄就能用。"""
+        run_ = self.played("1", stake_mode=None)
+        line = vg.validate(run_.dir)["stakes"]["lines"][1]
+        self.assertIn("sample或lowest擇一", line)     # 沒有預設值：照抄不改會被 init 擋下
+        command = shlex.split(line[line.index("python3 "):].split("；或直接")[0].replace("sample或lowest擇一", "lowest"))
+        done = subprocess.run([sys.executable, *command[1:]], capture_output=True, text=True, encoding="utf-8", cwd=ROOT)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.expect(run_, True, "看不出是不是最低注")
+
+    def test_the_command_keeps_the_path_and_flow_kind(self):
+        """路徑有空白與引號、型態不是 spin：指令照樣能用。"""
+        folder = tempfile.TemporaryDirectory(prefix="run dir 'q\" ")
+        self.addCleanup(folder.cleanup)
+        meta_path = os.path.join(folder.name, "run-meta.json")
+        meta = {"schema_version": 2, "flow_kind": "fishing"}
+        with open(meta_path, "w", encoding="utf-8") as f:
+            json.dump(meta, f)
+        line = vg.stake_result(folder.name, meta, [])["lines"][1]
+        for text in ("repo 根", '直接在 run-meta.json 加上 "stake_mode"'):
+            self.assertIn(text, line)
+        command = shlex.split(line[line.index("python3 "):].split("；或直接")[0].replace("sample或lowest擇一", "sample"))
+        done = subprocess.run([sys.executable, *command[1:]], capture_output=True, text=True, encoding="utf-8", cwd=ROOT)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        with open(meta_path, encoding="utf-8") as f:
+            self.assertEqual(json.load(f), {**meta, "stake_mode": "sample"})
+
+    def test_no_command_until_flow_kind_is_fixed(self):
+        for meta in ({}, {"flow_kind": "slot"}, {"flow_kind": ["spin"]}):
+            with self.subTest(meta=meta):
+                lines = vg.stake_result("x", meta, [])["lines"]
+                self.assertNotIn("init_run_meta", "".join(lines))
+                self.assertIn("先修好", lines[1])
+                self.assertIn("flow_kind", lines[1])
+
+    def test_a_wrong_value_is_not_sent_to_init(self):
+        """寫錯的值 init 不會覆蓋，不能叫人跑 init。"""
+        for value in ("Sample", ""):
+            with self.subTest(value=value):
+                lines = vg.validate(self.played("1", stake_mode=value).dir)["stakes"]["lines"]
+                self.assertNotIn("init_run_meta", "".join(lines))
+                self.assertIn("run-meta.json", lines[0])
+
+
+class InitStakeMode(unittest.TestCase):
+    """init 只收 sample／lowest：寫錯的值它之後不會覆蓋，當場擋下。"""
+
+    def init(self, value):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        done = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "init_run_meta.py"), "--report-dir", folder.name,
+                               "--flow-kind", "spin", "--extra", json.dumps(value), "--game", "遊戲1"],
+                              capture_output=True, text=True, encoding="utf-8")
+        return done, sorted(os.listdir(folder.name))
+
+    def test_only_the_two_values(self):
+        for value in ("lowset", "Sample", "LOWEST", " lowest", "", None, True, 1, ["sample"], {"a": 1}):
+            with self.subTest(value=value):
+                done, files = self.init({"stake_mode": value})
+                self.assertEqual((done.returncode, files), (2, []), done.stderr)
+                self.assertIn("stake_mode", done.stderr)
+        for extra in ({"stake_mode": "sample"}, {"stake_mode": "lowest"}, {"brand": "x"}):
+            with self.subTest(extra=extra):
+                done, files = self.init(extra)
+                self.assertEqual((done.returncode, files), (0, ["full-game-list.json", "run-meta.json"]), done.stderr)
 
 
 class Docs(unittest.TestCase):
