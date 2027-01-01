@@ -203,9 +203,9 @@ def read_checklist(session, entry, type_name):
     return {**about_source(entry, capture), **parsed_or_refused(entry, parse_checklist(capture, type_name))}
 
 
-def providers_without_column(checklist, names):
-    """分頁裡沒有電腦版欄位的遊戲商。"""
-    have = {column["provider"].lower() for column in checklist["columns"] if column["platform"].upper() == "PC"}
+def providers_without_column(checklist, names, platform):
+    """分頁裡沒有這個平台的欄位的遊戲商。"""
+    have = {column["provider"].lower() for column in checklist["columns"] if column["platform"].upper() == platform}
     return [name for name in names if common.norm(name).lower() not in have]
 
 
@@ -287,7 +287,7 @@ def read_lists(session):
     for type_name in tabs["types"]:
         checklist = read_checklist(session, entries[f"checklist-{type_name}"], type_name)
         names = [p["name"] for p in tabs["providers"] if p["type"] == type_name]
-        checklists[type_name] = {**checklist, "providers_without_column": providers_without_column(checklist, names)}
+        checklists[type_name] = {**checklist, "providers_without_column": providers_without_column(checklist, names, common.platform_of(session))}
 
     case_lists, sources = {}, {}
     for provider in tabs["cases"]:

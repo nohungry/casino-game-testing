@@ -3,7 +3,8 @@
 """fill.py — 把結果填進測試人員給的表單：補上缺少的分頁與欄位，填全檢表、test case 與投注紀錄，把測試人員說要的補測項目加進 test case 分頁，列出哪些填了、哪些還沒填。
 
 用法：
-  python3 scripts/checklist/fill.py layout       --session <資料夾> [--accept]            表單還缺什麼、要做哪些步驟；一直執行到 done 是 true
+  python3 scripts/checklist/fill.py layout       --session <資料夾> [--accept] [--again <以前的資料夾> …]
+                                                                                          表單還缺什麼、要做哪些步驟；一直執行到 done 是 true
   python3 scripts/checklist/fill.py layout-check --session <資料夾> [--accept]            都補好以後整張核對；通過了才能填
   python3 scripts/checklist/fill.py results      --session <資料夾> --provider <遊戲商>   已經確定的結果做成批次
   python3 scripts/checklist/fill.py records      --session <資料夾> --file <JSON 檔>      AI 寫的投注紀錄做成批次
@@ -16,18 +17,25 @@
 程式只找位置、保護表單上別人寫的內容；每一項的結果與投注紀錄的每一個數字都是 AI 給的，程式不算金額、不判定。
 notes 是提醒：不用停下，但要告訴測試人員。
 
+layout --again：重測同一本表單時，給以前測這一站的資料夾（可以好幾個；只要給一次，記在 fill/layout.json）。那時候寫的格子也算自己寫的：
+  - 結果填回原本那一欄，不另外新增；那一欄的測試時間換成這次的。
+  - 結果不同的換成新的。寫過以後被測試人員改過的不動，列在 conflicts。這次還沒有結果的，留著上次的，不清成空白。
+  - 投注紀錄的 key 跟以前相同的，換掉原本那一列；不同的接在最後面。
+  沒有給的話，以前那一欄當成以前測的，另外新增一欄。
+
 layout：每次都照表單現在的樣子重新算，做過的不再列。輸出有四種，照這個順序做，再執行一次：
   - steps：在試算表做的步驟。copy_tab 從公版複製分頁並改名、rename_tab 只差改名、add_column 複製一欄（或相鄰兩欄）貼到右邊。
   - to_read：要讀的分頁與建議的擷取檔名稱。有步驟時，做完步驟才讀。gid 是 null 的是分頁清單，或剛新增、gid 要看網址的分頁。
   - batches：清掉公版帶過來的內容、換遊戲商名稱、寫表頭，都由程式做成批次。
   - 跟應該的樣子不同的地方（退出碼 1）：例如貼錯欄、原有的內容變了。在試算表復原，重新讀取；測試人員說明過的，加 --accept，原話由標準輸入送。
 補哪些、清哪些、哪一欄才是這一站的，規則見 sheet_layout.py。紀錄在 fill/layout.json；分頁原本的樣子存在 fill/layout-before-<分頁>.json。
-全檢表裡這一站這間遊戲商的 PC 欄，測試時間跟這次開始的日期不同、下面還沒有結果：照用那一欄，在 notes 提醒（results、status 也會提醒）。
+全檢表裡這一站這間遊戲商的欄，測試時間跟這次開始的日期不同、下面還沒有結果：照用那一欄，在 notes 提醒（results、status 也會提醒）。
 
 results：用剛讀的內容重新找每一項在哪一列（列移動過也找得到）。文字改過、找不到的那一項不填，列在 conflicts，其他的照樣填。
-  - 全檢表只寫這一站這間遊戲商的 PC 欄：通過、未通過、無此功能、無法測試；事前確認寫答案。
+  - 全檢表只寫這一站這間遊戲商、這次測的平台（PC 或 MOBILE）那一欄：通過、未通過、無此功能、無法測試；事前確認寫答案。
     統計的公式不寫；寫完以後跟算出來的個數不同，sheet_batch.py check 只提醒，不停下。
   - test case 寫這一站的欄：PASS、FAIL、無此功能；報表類的項目沒有這個功能，而且分頁裡出現過「無此報表」時寫它。分頁裡沒有「無法測試」這種寫法時，無法測試的留空。
+  - 測手機版時不寫 test case：那裡一站只有一欄，是電腦版的結果。supplements 也不能用。
   - 只抽測「其他站」那幾項 case 的站，寫在那一列的每一個站點欄，不填全檢表。
   - 還沒有確定結果的留空，列出原因。以前自己寫的、現在變了的換成新的；別人寫的不動，列出來。隱藏的列不填，列出來。
 
@@ -95,7 +103,7 @@ import sheet_parse
 import status
 from common import Refused, a1, norm
 from shapes import is_one_line
-from sheet_layout import PC, RECORD_HEADS, CaseTab, Checklist, Form, Grid, Layout, before_file, other_sites, state_of, written
+from sheet_layout import PC, RECORD_HEADS, CaseTab, Checklist, Form, Grid, Layout, alike, before_file, other_sites, state_of
 
 CASE_VALUES = {"pass": "PASS", "fail": "FAIL", "no_feature": "無此功能", "cannot_test": "無法測試"}
 NO_REPORT, REPORT_KINDS = "無此報表", ("report_field", "report_total")
@@ -158,7 +166,29 @@ def how_is(value, shown, mine):
     return "conflicts" if value else "by_others"
 
 
+def left_from_before(value, shown, mine):
+    """重測：這次還沒有結果，表單上還是以前那一次寫的。留著，不清成空白。"""
+    return not value and bool(shown) and bool(mine) and bool(mine.get("again")) and sheet_batch.same(mine["value"], shown)
+
+
 # ---- 補分頁與欄位 ----
+
+
+def again_of(a):
+    """layout --again 給的資料夾：以前測同一站、同一本表單的。沒給是 None（照 fill/layout.json 記的）。"""
+    if not a.again:
+        return None
+    book, site, problems = common.read_session(a.session, "session.json")["book"]["id"], runs.site_of(a.session), []
+    for path in a.again:
+        if common.same_path(path, a.session):
+            problems.append(f"--again：{path} 就是這一次的資料夾，要給以前測的那一個")
+        elif common.read_session(path, "session.json")["book"]["id"] != book:
+            problems.append(f"--again：{path} 不是同一本表單")
+        elif not alike(runs.site_of(path).label, site.label):
+            problems.append(f"--again：{path} 不是同一站（這次是 {site.label}）")
+    if problems:
+        raise Refused(*problems)
+    return [os.path.abspath(path).replace("\\", "/") for path in a.again]
 
 
 def save(form, layout, quote, checked=False):
@@ -181,13 +211,13 @@ def save(form, layout, quote, checked=False):
     common.write_texts_atomic({**texts, sheet_batch.file_of(form.session, sheet_layout.STATE): common.json_text(state)})
 
 
-def look_at_layout(a):
-    """（Form, Layout）。別站還在補就停下；同一個分頁別站還在寫，看到的不同可能是寫到一半，也停下。"""
+def look_at_layout(a, again=None):
+    """（Form, Layout）。again 見 again_of。別站還在補就停下；同一個分頁別站還在寫，看到的不同可能是寫到一半，也停下。"""
     for site in other_sites(a.session):
         state = state_of(site.session)
         if state["at"] and not state["checked_at"]:
             raise Refused(f"{site.label} 的分頁與欄位還沒有補完：先在 {site.session} 做完 fill.py layout 與 layout-check，再做這一站")
-    form = Form(a.session)
+    form = Form(a.session, again)
     layout = Layout(form)
     keys = {*layout.changed_tabs, *layout.read, *layout.baselines} - {""}
     for tab in layout.tabs:
@@ -202,12 +232,12 @@ def tell_changed(layout):
 
 
 def do_layout(a):
-    form, layout = look_at_layout(a)
+    form, layout = look_at_layout(a, again_of(a))
     if layout.changed and a.quote is None:
         return tell_changed(layout)
     before = form.state["steps"]
     batches = make(a.session, layout.writes)
-    if layout.steps or layout.baselines or layout.changed or form.state["at"]:  # 只是要讀分頁、還沒有開始補的，不用存
+    if layout.steps or layout.baselines or layout.changed or form.state["at"] or form.again:  # 只是要讀分頁、還沒有開始補的，不用存
         save(form, layout, a.quote)
     batches = sorted(layout.waiting + batches)
     if layout.steps:
@@ -283,7 +313,7 @@ class Fill:
         tab = form.state["tabs"][key]
         self.form, self.provider, self.gid, self.title = form, provider, tab["gid"], tab["name"]
         self.name, self.capture = form.read(form.book_id, self.gid)
-        self.mine, self.cells = written(form.session, self.gid), []
+        self.mine, self.cells = form.written(self.gid), []
         self.grid = None  # 改完的分頁，由 checklist_fill、cases_fill 放進來
         self.labels = {item_id: common.fill_name(item["label"], provider["name"]) for item_id, item in build_snapshot.index_items(form.snapshot).items()}
 
@@ -291,9 +321,12 @@ class Fill:
         """一項的結果，要寫在這幾欄；row 見 rows_now。"""
         for col in cols:
             at, shown = (a1(row, col), self.grid.get(row, col)) if row else ("", "")
-            how = how_is(value, shown, self.mine.get((row, col))) if row else "no_result" if not value else "hidden" if row is None else "conflicts"
+            mine = self.mine.get((row, col))
+            kept = left_from_before(value, shown, mine)
+            how = "no_result" if kept else how_is(value, shown, mine) if row else "no_result" if not value else "hidden" if row is None else "conflicts"
             words = {"hidden": "在隱藏的列，看不到也不能寫", "by_others": f"{at} 已經寫「{shown}」；{why}",
-                     "conflicts": f"{at} 已經寫「{shown}」，這次的結果是「{value}」" if row else "分頁裡找不到內容相同的這一項（文字改過，或整列刪掉了），請測試人員看過"}
+                     "conflicts": f"{at} 已經寫「{shown}」，這次的結果是「{value}」" if row else "分頁裡找不到內容相同的這一項（文字改過，或整列刪掉了），請測試人員看過",
+                     **({"no_result": f"{why}；{at} 留著上次的「{shown}」"} if kept else {})}
             self.cells.append({"id": item_id, "label": self.labels[item_id], "row": row, "col": col, "value": value, "how": how, "why": words.get(how, why)})
 
     def write(self):
@@ -311,12 +344,12 @@ class Fill:
 
 
 def checklist_fill(form, provider, found):
-    """全檢表：只有這一站這間遊戲商的 PC 欄。"""
+    """全檢表：只有這一站這間遊戲商、這次測的平台那一欄。"""
     listed, fill = form.snapshot["checklists"][provider["type"]], Fill(form, provider, f"checklist-{provider['type']}")
-    fill.grid = grid = Checklist(fill.capture, provider["type"], fill.title, fill.mine)
-    col = grid.own(form.site.label, provider["name"], PC, form.day)
+    fill.grid = grid = Checklist(fill.capture, provider["type"], fill.title, fill.mine, form.platform)
+    col = grid.own(form.site.label, provider["name"], form.platform, form.day)
     if col is None:
-        raise Refused(f"「{fill.title}」分頁沒有 {form.site.label} {provider['name']} {PC} 的欄位了；重新讀取分頁，先執行 fill.py layout")
+        raise Refused(f"「{fill.title}」分頁沒有 {form.site.label} {provider['name']} {form.platform} 的欄位了；重新讀取分頁，先執行 fill.py layout")
     now = {item["hash"]: item["row"] for item in grid.parsed["prechecks"] + grid.parsed["items"]}
     as_shown = sheet_batch.as_shown  # 清單存檔裡的文字換成比對用的樣子（很長的數字是記號），才跟分頁上讀到的一樣
     rows = rows_now(listed["prechecks"] + listed["items"], listed, fill.capture, lambda item, row: (grid.get(row, 1), grid.get(row, 2)) == (as_shown(item["name"]), as_shown(item["desc"])),
@@ -392,7 +425,7 @@ def cases_fill(form, provider, found):
 
 def tabs_to_fill(form, provider):
     """一間遊戲商要填的分頁，各用哪一個函式。"""
-    has_cases = form.snapshot["cases"] and provider["name"] in form.snapshot["cases"]["sources"]
+    has_cases = form.platform == PC and form.snapshot["cases"] and provider["name"] in form.snapshot["cases"]["sources"]
     return [*([] if form.sampled else [checklist_fill]), *([cases_fill] if has_cases else [])]
 
 
@@ -664,6 +697,8 @@ def do_supplements(a):
     if not common.same_path(sites[0].session, a.session):
         raise Refused(f"補測的項目只加一次，每一站的結果一起寫：在第一站的資料夾做，改用 --session {sites[0].session}")
     form = laid_out(a.session)
+    if form.platform != PC:
+        raise Refused("這次測的是手機版：test case 分頁的結果欄是電腦版的，補測的項目在電腦版那一次測試加")
     provider = provider_named(form, a.provider)
     found = Supplements(form, provider, sites, writing=bool(a.item))
     if not a.item:
@@ -746,7 +781,7 @@ class Records:
         self.name, capture = form.read(form.book_id, self.gid)
         if capture is None:
             raise Refused(f"還沒有讀過「{self.title}」分頁（gid {self.gid}）；讀取以後存成 bets，再執行一次")
-        self.grid, self.mine = Grid(capture), written(form.session, self.gid)
+        self.grid, self.mine = Grid(capture), form.written(self.gid)
         self.steps, self.conflicts, self.notes, self.filled, self.to_write, self.keys = [], [], [], 0, 0, {}
         self.top, self.cols = sheet_layout.record_columns(capture, self.title)
         self.known = {}  # {key: 之前寫在第幾列}；每一格記著是哪一列紀錄的
@@ -776,7 +811,7 @@ class Records:
         """這一站寫過的每一列，現在還是不是寫的內容。"""
         heads, lines = {col: head for head, col in self.cols.items()}, {}
         for _, cell in sorted(self.mine.items()):
-            if isinstance(cell.get("record"), str):
+            if isinstance(cell.get("record"), str) and not cell.get("again"):
                 lines.setdefault(cell["record"], []).append(cell)
         for key, cells in lines.items():
             changed = [cell for cell in cells if not sheet_batch.same(cell["value"], self.grid.get(cell["row"], cell["col"]))]
@@ -928,7 +963,10 @@ def build_parser():
         return p
 
     for name, do, text in (("layout", do_layout, "表單還缺什麼分頁與欄位、要做哪些步驟"), ("layout-check", do_layout_check, "分頁與欄位都補好以後，整張核對")):
-        action(name, do, text).add_argument("--accept", action="store_true", help="不同的地方，測試人員說明過了；原話由標準輸入送")
+        p = action(name, do, text)
+        p.add_argument("--accept", action="store_true", help="不同的地方，測試人員說明過了；原話由標準輸入送")
+        if name == "layout":
+            p.add_argument("--again", action="append", default=[], metavar="資料夾", help="重測：以前測這一站的資料夾，可重複；這次的結果填回那時候寫的那幾格")
     action("results", do_results, "已經確定的結果做成批次").add_argument("--provider", required=True, help="遊戲商")
     action("records", do_records, "AI 寫的投注紀錄做成批次").add_argument("--file", required=True, help='AI 寫的 JSON 檔：{"rows": [每一列]}，寫法見檔頭')
     p = action("supplements", do_supplements, "全檢表補測的項目：列出可以加進 test case 分頁的；給 --item 才做成批次")

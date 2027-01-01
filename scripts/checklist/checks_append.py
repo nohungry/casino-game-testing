@@ -60,7 +60,7 @@ DECISIONS = "decisions.json"
 LAUNCH_FAILURES = 3  # 打不開幾次才能換替補
 # 截圖檔固定的開頭，依副檔名
 IMAGE_STARTS = {".png": b"\x89PNG\r\n\x1a\n", ".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff", ".webp": b"RIFF"}
-LOOK = re.compile(r"look(-\d+)?\.\w+", re.IGNORECASE)  # 看畫面用的暫存檔：同一個檔名一直蓋掉，過一下就是別的畫面
+LOOK = re.compile(r"(look|film)(-\d+)*\.\w+", re.IGNORECASE)  # 看畫面用的暫存檔（film 是連拍的）：同一個檔名一直蓋掉，過一下就是別的畫面
 
 
 def is_place(value):
@@ -389,7 +389,7 @@ def checked_row(session, row):
         raise Refused(f"{row['item_id']} 由 case 判定，請把結果記在 {'、'.join(entry['derive_from'])}")
     provider = session.provider_for(row["item_id"], row["provider"])
     session.refuse_skipped(row["item_id"], row["provider"])
-    require(row["platform"] == "PC", "platform 只能是 PC")
+    require(row["platform"] == session.plan["platform"], f"platform 要跟計畫相同，計畫是 {session.plan['platform']}")
     require(row["kind"] == entry["kind"], f"檢查種類跟計畫不同，計畫是 {entry['kind']}")
     allowed = ("answered",) if entry["kind"] == "precheck" else kinds.VERDICTS
     require(row["verdict"] in allowed, f"verdict 只能是 {'、'.join(allowed)}")

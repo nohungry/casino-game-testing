@@ -992,6 +992,19 @@ class Build(unittest.TestCase):
         p = self.st(*self.full())
         self.assertEqual((p["completion"], p["counts"]), ("complete", {"checklist": {"pass": 4}, "cases": {"pass": 2}, "prechecks": {"answered": 1}}))
 
+    def test_usually_nothing_waits_for_a_review(self):
+        """工具平常不複查：測完就是完成。未通過一樣要看到兩次。"""
+        s, home = self.fresh({**LOOK_ONLY, "review": False})
+        fill_all(self, s)
+        p = self.st(s, home)
+        self.assertEqual((p["completion"], p["reasons"]["unaudited"], p["can_do"]), ("complete", 0, 0))
+        self.assertFalse(os.path.exists(os.path.join(s, "audit.jsonl")))
+        s, home = self.fresh({**LOOK_ONLY, "review": False})
+        for reason, state in (("fail_not_reproduced", "not_tested"), (None, "fail")):
+            add_row(self, s, "case/1", verdict="fail")
+            case = self.st(s, home)["cases"]["case/1"]
+            self.assertEqual((case["state"], case["reason"]), (state, reason))
+
     def test_what_keeps_it_incomplete(self):
         s, home = self.full(skip=("遊戲動畫#1",))
         p = self.st(s, home)

@@ -24,8 +24,8 @@ class Audit(unittest.TestCase):
         self.s = self.fresh("case/1", ("遊戲入口圖#1", "G1"), ("遊戲入口圖#1", "G2"), "廠商名稱#1")
         self.assertEqual(add_old_row(self, self.s, "遊戲動畫#1", observed={"looked_at": "動畫"}).returncode, 0)
 
-    def fresh(self, *rows):
-        s, home = std_session(self)
+    def fresh(self, *rows, **kw):
+        s, home = std_session(self, **kw)
         mk_plan(s)
         approve(self, s, home)
         for x in rows:
@@ -406,6 +406,44 @@ class Audit(unittest.TestCase):
         self.assertIn("看甲的遊戲商入口；預期：有甲入口、圖片正常", text)
         self.assertNotIn("{遊戲商}", text)
         self.assertNotIn("樣板商", text)
+
+    def turn(self, action, words, s=None):
+        return run("audit.py", action, "--session", s or self.s, stdin=words)
+
+    def needing_review(self, s=None):
+        s = s or self.s
+        run("checks_validate.py", "--session", s)
+        return [row["needs_audit"] for row in load(s, "checks-validated.json")["rows"]]
+
+    def test_nothing_is_reviewed_unless_the_tester_asks_for_it(self):
+        """平常不複查，有附截圖的也照 AI 寫的算；測試人員說要才打開。他後來說不用了，就再關掉。"""
+        s = self.fresh("case/1", "廠商名稱#1", review=False)
+        self.assertEqual(self.needing_review(s), [False, False])
+        r = run("audit.py", "prepare", "--session", s)  # 沒有打開就做不出複查包：要說出來，不能像是都複查完了
+        self.assertEqual((r.returncode, last_json(r)["ok"]), (2, False))
+        self.assertIn("audit.py on", last_json(r)["problems"][0])
+        self.assertFalse(os.path.exists(os.path.join(s, "audit", "package-1")))
+        for action, words, needed in (("on", "這次也要複查", [True, True]), ("off", "不用再複查了", [False, False]), ("on", "還是要複查", [True, True])):
+            with self.subTest(action, words=words):
+                self.assertEqual(self.turn(action, words, s).returncode, 0)
+                self.assertEqual(self.needing_review(s), needed)
+                saved = load(s, "review.json")
+                self.assertEqual((saved["on"], saved["quote"]), (action == "on", words))
+        self.assertEqual(last_json(run("audit.py", "prepare", "--session", s))["package"], 1)
+
+    def test_a_row_the_reviewer_disagreed_with_still_has_to_be_corrected(self):
+        """關掉以後，已經複查過、看到的不同的照常要更正。"""
+        d, pkg, key = self.prepare()
+        self.assertEqual(self.answer(d, pkg, key, real="fail").returncode, 0)
+        self.assertEqual(self.turn("off", "不用再複查了").returncode, 0)
+        self.assertEqual(self.needing_review(), [True, True, True, True, False])
+
+    def test_the_words_of_the_tester_are_needed(self):
+        s = self.fresh("case/1", review=False)
+        for action in ("on", "off"):
+            with self.subTest(action):
+                self.assertEqual(self.turn(action, "", s).returncode, 2)
+                self.assertFalse(os.path.exists(os.path.join(s, "review.json")))
 
     def test_agent_file_has_a_description_and_no_browser_or_shell_tools(self):
         head = read_text(os.path.join(ROOT, ".claude", "agents", "checklist-auditor.md")).split("---")[1].splitlines()

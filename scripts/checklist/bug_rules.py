@@ -29,10 +29,12 @@ TO_DO = (ONCE, UNAUDITED, "auditor_disagrees")
 WHY = {**REASON_LABELS, ONCE: "只看到一次，要再測一次", UNAUDITED: "還沒複查", "excluded": "看到以後，測試人員指定不測", "finding": "不屬於任何項目"}
 
 ALIKE = 0.6  # 兩段說明的相似度到這個數字，就當成可能是同一個問題
-BET_LINE = re.compile("注單號[:：]|局號 |下注帳號 ")  # 說明裡由程式加上的那幾行
+MANY_GAMES = 5  # 遊戲比這個數目多時，名稱放在說明的最後一行：排在前面會看不到問題是什麼
+GAMES_LINE = "有這個問題的遊戲"
+ADDED_LINE = re.compile(f"注單號[:：]|局號 |下注帳號 |{GAMES_LINE}")  # 說明裡由程式加上的那幾行
 
-COLUMNS = {"no": "編號", "date": "日期", "site": "站點", "type": "類型", "provider": "遊戲商", "text": "問題說明", "images": "圖片/影片",
-           "repeat": "測試站複現"}
+COLUMNS = {"no": "編號", "date": "日期", "site": "站點", "device": "裝置", "type": "類型", "provider": "遊戲商", "text": "問題說明",
+           "images": "圖片/影片", "repeat": "測試站複現"}
 REQUIRED = ("no", "text")
 
 
@@ -159,9 +161,14 @@ def short_name(provider):
     return next(filter(None, shorter), provider)
 
 
-def full_text(provider, games, text, lines):
-    """問題說明的全部文字：第一行是遊戲商、遊戲、問題，下注類的後面接 bet_lines()。"""
-    return "\n".join([" ".join(filter(None, (provider, "、".join(games), text))), *lines])
+def full_text(provider, games, text, lines, every=()):
+    """問題說明的全部文字：第一行是遊戲商、遊戲、問題，下注類的後面接 bet_lines()。
+
+    遊戲比 MANY_GAMES 多時，第一行不寫遊戲，改放在最後一行。every 是這間遊戲商要測的全部遊戲：全部都有這個問題時只寫幾款，不列名稱。
+    """
+    many = len(games) > MANY_GAMES
+    named = f"：全部 {len(games)} 款" if every and set(every) <= set(games) else f"（{len(games)} 款）：{'、'.join(games)}"
+    return "\n".join([" ".join(filter(None, (provider, "" if many else "、".join(games), text))), *lines, *([GAMES_LINE + named] if many else [])])
 
 
 def bet_lines(bill_nos, round_nos, member, date):
@@ -177,8 +184,8 @@ def bet_lines(bill_nos, round_nos, member, date):
 
 
 def problem_only(text, names):
-    """問題本身，用來比對是不是同一個：去掉下注的那幾行、遊戲商與遊戲的名稱（names）、標點。"""
-    kept = " ".join(line for line in text.split("\n") if not BET_LINE.match(norm(line)))
+    """問題本身，用來比對是不是同一個：去掉程式加上的那幾行、遊戲商與遊戲的名稱（names）、標點。"""
+    kept = " ".join(line for line in text.split("\n") if not ADDED_LINE.match(norm(line)))
     for name in sorted(names, key=len, reverse=True):
         kept = kept.replace(name, " ")
     return "".join(char for char in kept if char.isalnum())
@@ -258,6 +265,13 @@ class Buglist:
         """編號是 number 的那一列；沒有、或不只一列，是 None。"""
         found = [row for row in self.bugs if self.text(row, "no") == str(number)]
         return found[0] if len(found) == 1 else None
+
+    def row_about(self, row, text, names):
+        """說明是 text 的那一列：原本在第 row 列；位置變了，就找說明完全相同的。只是改了幾個字、還在原本那一列的也算。找不到、或不只一列，是 None。"""
+        same = [each for each in self.bugs if self.text(each, "text") == text]
+        if row in same or (not same and row in self.bugs and alike(problem_only(self.text(row, "text"), names), problem_only(text, names))):
+            return row
+        return same[0] if len(same) == 1 else None
 
     def is_about(self, row, provider):
         """這一列是不是這間遊戲商的 Bug：遊戲商那一欄可能寫簡稱或全名，互相包含就算；沒有那一欄、或沒有填，看說明裡有沒有它的名稱。"""

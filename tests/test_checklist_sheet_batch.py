@@ -334,7 +334,9 @@ class Check(Sheet):
 
     def test_the_same_number_shown_another_way_passes(self):
         for gid, (value, shown, passes) in enumerate((("1234.5", "1,234.50", True), ("1234.5", "NT$1,234.5", True), ("5", "5", True), ("-5", "-5.00", True), ("1234.5", "1,234.51", False),
-                                                      ("007", "7", False), ("12/28", "2026/12/28", False), ("5", "5 分", False), ("0", "", False)), 100):
+                                                      ("007", "7", False), ("12/28", "2026/12/28", False), ("5", "5 分", False), ("0", "", False),
+                                                      ("2026/12/30 00:03", "2026/12/30 0:03", True), ("2026/12/30 09:59", "2026/12/30 9:59", True), ("2026/12/30 00:03", "2026/12/30 0:04", False),
+                                                      ("2026/12/30 10:03", "2026/12/30 1:03", False)), 100):
             with self.subTest(f"{value} → {shown}"):
                 n = self.new([cell("F1", value), cell("F2", "甲")], gid=str(gid))["n"]
                 self.assertEqual(self.check(cell("F1", shown), cell("F2", "甲"), n=n, gid=str(gid))["not_written"], [] if passes else ["F1"])

@@ -105,7 +105,7 @@ def _no_feature(row, entry):
 
 
 def _looked(row):
-    """通過或未通過：要寫看了什麼、看到什麼。未通過另外要有截圖：複查看的是它，登記 Bug 也要用。"""
+    """通過或未通過：要寫看了什麼、看到什麼。未通過另外要有截圖：登記 Bug 要用，說要複查時看的也是它。"""
     require(row["verdict"] in ("pass", "fail"), "verdict_not_allowed")
     require(all(is_said(row["observed"].get(key)) for key in ("looked_at", "seen")), "observed_missing")
     require(row["verdict"] == "pass" or row["evidence"], "evidence_missing")

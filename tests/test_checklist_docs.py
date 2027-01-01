@@ -184,7 +184,7 @@ class WholeSession:
     OTHER_ENV = GOOD_ENV.replace("示範站", "乙站").replace("dev-demo", "dev-other")
     LAUNCH, NAME, QUESTION = "電子/測試內容/遊戲入口圖#1", "電子/測試內容/廠商名稱#1", "電子/事前確認/是否有大廳#1"
     MOTION = "電子/測試內容/遊戲動畫#1"  # 補測的項目，每一款遊戲都通過：加進 Case 分頁的是它
-    BUG_HEADS = ["編號", "日期", "站點", "類型", "遊戲商", "問題說明", "圖片/影片", "處理狀態", "測試站複現", "trello卡片連結", "備註"]
+    BUG_HEADS = ["編號", "日期", "站點", "裝置", "類型", "遊戲商", "問題說明", "圖片/影片", "處理狀態", "測試站複現", "trello卡片連結", "備註"]
     RECORD_HEADS = ["測試時間", "測試帳號", "遊戲商", "遊戲名稱", "總投注額", "總輸贏", "進入時資產", "離開時資產", "資產正確性", "", ""]
 
     def __init__(self, tc, examples):
@@ -199,13 +199,14 @@ class WholeSession:
             "11": [list(row) for row in load(self.raw, "checklist-電子.json")["rows"]],
             "12": [list(row) for row in load(self.raw, "cases-甲.json")["rows"]],
             "13": [self.RECORD_HEADS, *([""] * 8 + ["派彩正確", "0", "0"] for _ in range(3))],  # 後面三欄是表單的公式
-            "14": [self.BUG_HEADS, ["1", "2026/12/20", "示範站", "遊戲", "甲", "甲 遊戲九 說明頁打開是空白的", "", "已修復", "可複現", "", ""], *([""] * 11 for _ in range(4))],
+            "14": [self.BUG_HEADS, ["1", "2026/12/20", "示範站", "PC", "遊戲", "甲", "甲 遊戲九 說明頁打開是空白的", "", "已修復", "可複現", "", ""], *([""] * 12 for _ in range(4))],
         }
         self.sheets["11"][1][2:] = ["", ""]  # 全檢表的測試時間還沒有寫
         for row in self.sheets["11"][-5:]:
             row[2] = "0"  # 統計是公式
         self.register_a_bug()
         self.fill_the_form()
+        self.stop_reviewing()
         self.finish()
 
     # ---- 小工具 ----
@@ -306,8 +307,14 @@ class WholeSession:
         self.ok("settings.py", "close", "--session", self.first, "--id", opened["id"], "--shot", *self.shots(["evidence/s1-after.jpg"]))
 
     def review(self):
+        """測試人員說這次也要複查。"""
+        self.ok("audit.py", "on", "--session", self.first, stdin="這次也要複查")
         self.ok("checks_validate.py", "--session", self.first)
         review_all(self.tc, self.first)
+
+    def stop_reviewing(self):
+        """測試人員說這次不用再複查。"""
+        self.ok("audit.py", "off", "--session", self.first, stdin="不用再複查了")
 
     def register_a_bug(self):
         """清單沒有的問題記下來，測試人員說不登記；確定的那一個寫說明、做成一批、寫進 Buglist、核對。"""
@@ -373,8 +380,8 @@ class EveryField(unittest.TestCase):
         ".lock", "audit.jsonl", "audit/.key-1.json", "audit/package-1/package.json", "audit/package-1/readings.json", "bug.json", "bugs-甲.json", "bugs.jsonl",
         "checks-validated.json", "checks.jsonl", "config.json", "evidence/games-甲.json", "fill/batch-1.json", "fill/before-1.json",
         "fill/layout-before-checklist-電子.json", "fill/layout.json", "fill/log.jsonl", "finding.json", "findings.jsonl", *LISTS, "notes.md",
-        "plan-approval-history.jsonl", "plan-approval.json", "plan-approved.json", "plan-changes.jsonl", "plan-screen.json", "plan.json", "records.json", "row.json",
-        "session.json", "setting.json", "settings-journal.jsonl", "status.json", "summary-甲.md", "supplements.tsv"]
+        "plan-approval-history.jsonl", "plan-approval.json", "plan-approved.json", "plan-changes.jsonl", "plan-screen.json", "plan.json", "records.json", "review.json",
+        "row.json", "session.json", "setting.json", "settings-journal.jsonl", "status.json", "summary-甲.md", "supplements.tsv"]
     OTHER_SITE = [".lock", "config.json", "evidence/games-甲.json", *LISTS, "part.json", "plan-approval.json", "plan-approved.json", "plan-screen.json", "plan.json",
                   "session.json", "supplements.tsv"]
     SHARED = [".lock", "decisions.json", "declined-bugs.json", "lists-seen.json", "plan-cache.json", "settings-journal.jsonl"]
