@@ -15,11 +15,6 @@ def summarise(session, home=None):
     return run("summary.py", "--session", session, env={"CHECKLIST_HOME": home} if home else None)
 
 
-def clock(ahead):
-    """這段期間（with）程式記下的時間，比現在晚 ahead 秒；負的是早幾秒。只對同一個行程裡執行的程式（call、add_row、review_all）有用。"""
-    return mock.patch("common.now_ts", lambda: time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() + ahead)))
-
-
 class DataInALine(unittest.TestCase):
     """清單、畫面、測試人員與代理寫的字放進報告：一定只有一行，而且照原樣顯示。"""
 
@@ -64,7 +59,8 @@ class Summary(unittest.TestCase):
             fill_all(self, s)
         if extra:
             extra(s)
-        review_all(self, s, real=review)
+        if os.path.exists(os.path.join(s, "review.json")):  # 平常（session_kw 的 review 是 False）不複查
+            review_all(self, s, real=review)
         if after:
             after(s)
         r = summarise(s, home)
@@ -140,6 +136,24 @@ class Summary(unittest.TestCase):
             "複查只出現過同意",
             "沒有用第二個會員測\n",
         )
+
+    def test_how_much_was_reviewed_is_said(self):
+        """平常不複查，要說出來；測試人員中途說不用了，說複查過幾筆。"""
+        def left_out(**kw):
+            return self.part(self.make(fill=True, **kw)[1], "這次沒有涵蓋")
+
+        by_ai = "- 每一項通不通過與金額都由 AI 看畫面判定，程式沒有另外計算或比對；"
+        never = left_out(session_kw={**LOOK_ONLY, "review": False})
+        self.has(never, by_ai + "這次沒有另外複查\n")
+        self.assertNotIn("空白圖", never)
+        self.assertNotIn("複查只出現過", never)
+
+        def stop(s):
+            self.assertEqual(call("audit.py", "off", "--session", s, stdin="不用再複查了").returncode, 0)
+            add_row(self, s, "case/1")
+
+        stopped = left_out(session_kw=LOOK_ONLY, after=stop)
+        self.has(stopped, by_ai + "另外複查過 ", " 筆，其他的沒有複查\n", "複查的對照樣本是空白圖")
 
     def test_a_plan_for_a_few_items_says_what_it_left_out(self):
         """只測幾項的計畫全部測完也是完成；報告要寫明清單的其他項目不在這次範圍。"""
@@ -1148,6 +1162,18 @@ class Summary(unittest.TestCase):
         if labels:
             rewrite(s, lambda info: info.update(run={"id": "20261229-1500", "order": "one_by_one", "sessions": sessions}), "session.json")
 
+    def test_the_report_of_the_mobile_version(self):
+        s, home = std_session(self)
+        rewrite(s, lambda info: info.update(platform="MOBILE"), "session.json")
+        mk_plan(s, platform="MOBILE", entries=edit("case/1", needs=["look", "mobile"]))
+        approve(self, s, home)
+        r = summarise(s, home)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        text = read_text(os.path.join(s, last_json(r)["files"][0]))
+        self.assertIn("# 清單測試結果　示範站　甲　電子　手機版　", text)
+        self.assertIn("- 這份只有手機版的結果（全檢表填 MOBILE 欄，測試案例分頁不填）\n", text)
+        self.assertNotIn("電腦版的畫面", text)
+
     def test_items_seen_on_a_phone_are_counted(self):
         text = self.make(entries=edit("case/1", needs=["look", "mobile"]))[1]
         self.assertIn("- 手機版：只有 1 項用手機版的畫面看，其他都是電腦版（MOBILE 欄留空）\n", text)
@@ -1331,8 +1357,7 @@ class Summary(unittest.TestCase):
         """複查看到的不同，AI 重看截圖以後用 corrects 再寫一筆：原本寫什麼、更正成什麼、原因、兩邊的截圖、複查看到什麼都列出來；不用再複查一次。"""
         def extra(s):
             add_row(self, s, "case/1", observed={"looked_at": "入口", "seen": "圖正常"})
-            with clock(-60):  # 複查的意見是一分鐘以前記下的：之後才寫的更正，才是看過意見、重看截圖寫的
-                review_all(self, s, real="fail", seen="圖是別間的")
+            review_all(self, s, real="fail", seen="圖是別間的")
             seen = {"looked_at": "入口", "seen": "是別間的圖"}
             self.times(1, "case/1", verdict="fail", observed=seen, corrects=[1], note="重看截圖，圖是別間遊戲商的")(s)
             self.assertIsNone(last_json(call("audit.py", "prepare", "--session", s))["package"])  # 更正的這一筆不用再複查

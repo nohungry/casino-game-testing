@@ -55,6 +55,7 @@ from shapes import is_list_of, is_text, wrong_keys
 ORDERS = ("one_by_one", "together")
 # .mcp.json 裡測試用的瀏覽器。同時跑幾站就用幾個，一站一個；手機版畫面用的 playwright-mobile 是另外一個，各站輪流用
 BROWSERS = ("playwright", "playwright-2", "playwright-3", "playwright-4")
+PHONE = "playwright-mobile"
 LIST = "lists/test-list.json"
 TEMPLATES = ("template_book", "template_cases", "template_buglist")  # config.json 裡的公版
 OWN_PARTS = {"providers": is_list_of({"name": is_text}), "members": is_list_of(), "settings": is_list_of(), "entries": is_list_of({"id": is_text})}  # copy-plan 的 --file
@@ -66,8 +67,10 @@ class Site(NamedTuple):
     browser: str
 
 
-def browser_for(order, position):
-    """第幾站（從 0 起）用哪一個瀏覽器。一站一站跑的都用第一個；同時跑的輪流用，第五站接第一站做完的那一個。"""
+def browser_for(order, position, platform="PC"):
+    """第幾站（從 0 起）用哪一個瀏覽器。一站一站跑的都用第一個；同時跑的輪流用，第五站接第一站做完的那一個。測手機版的都用手機大小的那一個。"""
+    if platform == "MOBILE":
+        return PHONE
     return BROWSERS[position % len(BROWSERS)] if order == "together" else BROWSERS[0]
 
 

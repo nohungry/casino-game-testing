@@ -107,9 +107,9 @@ def provider_lines(provider, new_provider):
     return [f"{provider['name']}（{provider['type']}）主要入口 {first}" + (f"　其他入口：{others}" if others else ""), f"　遊戲：{games}"]
 
 
-def workbook_lines(tabs, config):
+def workbook_lines(tabs, config, platform):
     """結果填進哪一本表單、要新增哪些分頁、Bug 登記在哪裡。"""
-    lines = [f"結果會填進表單「{common.norm(tabs['book_title'])}」，全檢表只填 PC 欄"]
+    lines = [f"結果會填進表單「{common.norm(tabs['book_title'])}」，全檢表只填 {platform} 欄" + ("，測試案例分頁不填" if platform == "MOBILE" else "")]
     if tabs["to_create"]:
         lines.append(f"　表單沒有、要從公版複製過去的分頁：{join(tabs['to_create'])}")
     if not any(tabs["bet_record"].values()):
@@ -439,13 +439,13 @@ def sections(session, compared=True):
         "site": [
             "按清單測試計畫　" + ("新遊戲商" if new_provider else "回歸測試"),
             JUDGED_BY_AI,
-            f"站點：{site['label']}　前台 {site['front_host']}　後台 {site['admin_host']}　平台：電腦版",
+            f"站點：{site['label']}　前台 {site['front_host']}　後台 {site['admin_host']}　平台：{common.PLATFORMS[plan['platform']]}",
             member_line(plan),
             *(line for provider in plan["providers"] for line in provider_lines(provider, new_provider)),
             *only_lines(plan, texts),
         ],
         "lists": [
-            *workbook_lines(tabs, config),
+            *workbook_lines(tabs, config, plan["platform"]),
             *checklist_lines(snapshot),
             *case_lines(snapshot, tabs["providers"], (config["template_cases"] or {}).get("name"), site["label"] if plan["only"] is None else None),
             *attention_lines(snapshot, texts),

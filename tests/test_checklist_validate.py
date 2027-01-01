@@ -95,6 +95,14 @@ class Validate(unittest.TestCase):
                 rc, r = self.one(suffix, evidence=[], **over)
                 self.assertEqual((rc, r["valid"], r["evaluated"], r["needs_audit"], r["evidence"], r["problems"], r["flags"]), (0, True, True, False, [], [], []))
 
+    def test_usually_a_result_with_a_picture_is_not_reviewed_either(self):
+        """工具平常不複查：有附截圖的也照 AI 寫的算，其他的檢查不變。對照：打開複查的在 test_valid_rows。"""
+        os.remove(os.path.join(self.s, "review.json"))
+        for suffix, over, verdict in (("case/1", {}, "pass"), ("case/1", dict(verdict="fail"), "fail"), ("是否有大廳#1", {}, "answered")):
+            with self.subTest(suffix, **over):
+                rc, r = self.one(suffix, **over)
+                self.assertEqual((rc, r["valid"], r["evaluated"], r["verdict"], r["needs_audit"], len(r["evidence"])), (0, True, True, verdict, False, 1))
+
     def test_no_feature_and_cannot_test_are_reviewed_too(self):
         rc, r = self.one("廠商名稱#1", verdict="no_feature", observed={"searched": [{"place": "遊戲選單", "evidence": 0}]})
         self.assertEqual((rc, r["verdict"], r["needs_audit"]), (0, "no_feature", True))

@@ -6,6 +6,7 @@
 
   - target_state()：一項在一個對象（一款遊戲、一個入口或整間遊戲商）上的狀態。
   - review_of()：一筆結果複查過了沒有、同不同意。
+  - recorded_before()：一筆複查是不是在一筆結果列（或裁決）寫入以前就記下了。
   - looked_again()：一筆更正是不是複查不同意以後才寫的；是的話當成複查過。
   - reopened()：裁決之後情況有沒有變，要不要重新確認。
   - roll_up()：一項在各款遊戲的狀態，合成這一項的狀態。
@@ -47,15 +48,23 @@ WORST_FIRST = ("fail", "cannot_test", "no_feature", "pass", "answered")
 FIRST_MATCH = ("fail", "pending_human", "unaudited", "not_tested", "pass")
 
 
+def recorded_before(audit, record):
+    """這一筆複查是不是在 record（checks.jsonl 的結果列或裁決）寫入以前就記下了。
+
+    看編號：複查記下時，checks.jsonl 最後一筆是第幾號，寫在 last_seq；編號比它大的，就是之後才寫的。寫結果、寫裁決與記複查
+    鎖的是同一個資料夾，不會同時寫，所以同一秒寫的也分得出先後，電腦的時間被調過也不影響。
+    更早的紀錄沒有 last_seq，只能看時間（ts 都是 common.now_ts() 的寫法，照字面比就是先後）。時間只到秒，同一秒的分不出先後，不算在以前。
+    """
+    return audit["last_seq"] < record["seq"] if "last_seq" in audit else audit["ts"] < record["ts"]
+
+
 def looked_again(row, audits):
-    """這一筆是不是複查不同意以後、AI 重看截圖寫的更正：它更正的那幾筆（corrects）裡，有一筆的不同意是在這一筆寫入以前記下的。
+    """這一筆是不是複查不同意以後、AI 重看截圖寫的更正：它更正的那幾筆（corrects）裡，有一筆的不同意是在這一筆寫入以前記下的（recorded_before）。
 
     row 的 corrects 是 checks_validate 算過的：一筆只能被更正一次，所以複查不同意過的那一筆，只有第一筆更正它的算。
-    先後看時間：row 的 ts 是寫入的時間，audits 的 ts 是複查結果記下的時間，都是 common.now_ts() 的寫法，照字面比就是先後。
-    要晚於不同意的那一筆才算。更正寫在複查結果出來以前（例如複查包做好以後、比對以前），AI 還沒看過複查的意見，不算。
-    時間只到秒：同一秒寫的分不出先後，當成之前，照常送去複查。
+    更正寫在複查結果出來以前（例如複查包做好以後、比對以前），AI 還沒看過複查的意見，不算，照常送去複查。
     """
-    return any(audit["seq"] in row["corrects"] and audit["state"] == "disagree" and audit["ts"] < row["ts"] for audit in audits)
+    return any(audit["seq"] in row["corrects"] and audit["state"] == "disagree" and recorded_before(audit, row) for audit in audits)
 
 
 def review_of(row, audits):

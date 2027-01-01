@@ -200,12 +200,24 @@ def write_env(tc, text, name=".env"):
     return path
 
 
-def mk_session(tc, mode="regression", env_text=GOOD_ENV, book=GOOD_BOOK, home=None, age_minutes=0, images="none"):
-    """用 session_init.py 建立測試階段資料夾，回傳（資料夾, 共用資料夾）。age_minutes＝把建立時間改成幾分鐘以前；images＝放 Bug 截圖的雲端資料夾連結。"""
+def review_on(session, quote="這次也要複查"):
+    """跟 audit.py on 寫的一樣：有附截圖的結果另外複查。平常（沒有這個檔）不複查。"""
+    import common
+
+    write_json(os.path.join(session, "review.json"), {"schema": 1, "on": True, "quote": quote, "ts": common.now_ts()})
+
+
+def mk_session(tc, mode="regression", env_text=GOOD_ENV, book=GOOD_BOOK, home=None, age_minutes=0, images="none", review=True):
+    """用 session_init.py 建立測試階段資料夾，回傳（資料夾, 共用資料夾）。age_minutes＝把建立時間改成幾分鐘以前；images＝放 Bug 截圖的雲端資料夾連結。
+
+    review＝有附截圖的結果要不要另外複查：樣本預設要，複查以後怎麼算才測得到。工具平常不複查，測平常的樣子時寫 False。
+    """
     home = home or temp_dir(tc)
     r = call("session_init.py", "--env", write_env(tc, env_text), "--mode", mode, "--book", book, "--images", images, "--root", temp_dir(tc))
     tc.assertEqual(r.returncode, 0, r.stderr)
     session = last_json(r)["session"]
+    if review:
+        review_on(session)
     if age_minutes:
         data = load(session, "session.json")
         data["created_at"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - age_minutes * 60))
@@ -351,6 +363,7 @@ def case_session(
     mode="regression",
     age_minutes=0,
     images="none",
+    review=True,
 ):
     """從建立資料夾做到清單存檔，回傳（資料夾, 共用資料夾, build_snapshot 的執行結果）。
 
@@ -359,7 +372,7 @@ def case_session(
     可以是 {遊戲商: 內容}；columns＝全檢表分頁有哪些遊戲商的欄位；nums＝全檢表各列的列號（中間缺的就是隱藏的列）；
     prechecks＝事前確認的（名稱, 說明）。
     """
-    session, home = mk_session(tc, mode=mode, env_text=env_text, home=home, age_minutes=age_minutes, images=images)
+    session, home = mk_session(tc, mode=mode, env_text=env_text, home=home, age_minutes=age_minutes, images=images, review=review)
     raw = os.path.join(session, "lists", "raw")
     providers = providers or [(provider, "電子")]
     put_index(tc, raw, "index-book", "BOOKPROV0001", "表單", list(book))

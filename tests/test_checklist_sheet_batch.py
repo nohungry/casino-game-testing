@@ -163,6 +163,17 @@ class New(Sheet):
         self.assertIsNone(self.new([]))
         self.assertEqual(self.files(), {})
 
+    def test_cells_put_in_by_hand_are_a_batch_of_their_own(self):
+        """沒有要貼上的，但有寫完要顯示內容的格子（只補 Bug 的圖片）：照樣做一批，才核對得到。只有公式、只提醒的，或已經是那個內容的，不做。"""
+        picture, formula = cell("F1", "甲_04.png\n甲_04_2.png", "第 4 號的圖片"), cell("C13", None, "公式")
+        for name, given, rows in (("formula", [formula], ROWS), ("only_reminds", [{**each, "remind": True} for each in STATS], ROWS), ("already_there", [picture], filled(ROWS, picture))):
+            with self.subTest(name):
+                self.assertIsNone(self.new([], recomputed=given, rows=rows))
+                self.assertEqual(self.files(), {})
+        batch = self.new([], recomputed=[picture, formula], rows=filled(ROWS, cell("F1", "甲_04.png")))
+        self.assertEqual((batch["n"], batch["cells"], batch["runs"], batch["recomputed"]), (1, [], [], [picture, formula]))
+        self.assertEqual(self.waiting(), [1])
+
     def test_cells_may_come_from_a_generator(self):
         self.assertEqual(self.new(c for c in RESULTS)["cells"], RESULTS)
 
@@ -334,7 +345,9 @@ class Check(Sheet):
 
     def test_the_same_number_shown_another_way_passes(self):
         for gid, (value, shown, passes) in enumerate((("1234.5", "1,234.50", True), ("1234.5", "NT$1,234.5", True), ("5", "5", True), ("-5", "-5.00", True), ("1234.5", "1,234.51", False),
-                                                      ("007", "7", False), ("12/28", "2026/12/28", False), ("5", "5 分", False), ("0", "", False)), 100):
+                                                      ("007", "7", False), ("12/28", "2026/12/28", False), ("5", "5 分", False), ("0", "", False),
+                                                      ("2026/12/30 00:03", "2026/12/30 0:03", True), ("2026/12/30 09:59", "2026/12/30 9:59", True), ("2026/12/30 00:03", "2026/12/30 0:04", False),
+                                                      ("2026/12/30 10:03", "2026/12/30 1:03", False)), 100):
             with self.subTest(f"{value} → {shown}"):
                 n = self.new([cell("F1", value), cell("F2", "甲")], gid=str(gid))["n"]
                 self.assertEqual(self.check(cell("F1", shown), cell("F2", "甲"), n=n, gid=str(gid))["not_written"], [] if passes else ["F1"])
@@ -356,7 +369,7 @@ class Check(Sheet):
             with self.subTest(name):
                 record = self.check(*cells, rows=rows)
                 self.assertEqual((record["differences"], self.log(), self.waiting()), (want, [], [1]))
-                self.assertEqual(record["not_written"], [line.partition("（")[0] for line in want if "應該是" in line and line.startswith(("C8", "C10", "C11", "C12"))])
+                self.assertEqual(record["not_written"], [line.partition("（")[0] for line in want if "應該是" in line])  # 這裡的統計給了內容，沒有顯示也算沒寫好
         self.assertEqual(self.check(rows=GOOD)["differences"], [])
 
     def test_formula_cells_without_content_are_not_compared(self):
@@ -412,8 +425,33 @@ class Check(Sheet):
     def test_nothing_written_is_said_once(self):
         self.new(recomputed=STATS)
         record = self.check()
-        self.assertEqual((len(record["differences"]), record["not_written"], self.log()), (1, ["C8", "C9", "C10", "C11", "C12"], []))
+        self.assertEqual((len(record["differences"]), record["not_written"], self.log()), (1, ["C8", "C9", "C10", "C11", "C12", "C13", "C14", "C15"], []))
         self.assertIn("一格都沒有寫進去", record["differences"][0])
+
+    def test_cells_put_in_by_hand(self):
+        """圖片格不是貼上的：沒有放、放錯都不算寫好，紀錄也寫得出是哪一格。"""
+        picture = cell("F1", "甲_04.png\n甲_04_2.png", "第 4 號的圖片")
+        rows = filled(ROWS, cell("F1", "甲_04.png"))
+        self.new([], recomputed=[picture], rows=rows)
+        record = self.check(rows=rows)
+        self.assertEqual((len(record["differences"]), record["not_written"], self.log(), self.waiting()), (1, ["F1"], [], [1]))
+        self.assertIn("一格都沒有寫進去", record["differences"][0])
+        record = self.check(cell("F1", "甲_04.png\n甲_05.png"), rows=rows)
+        self.assertEqual((record["differences"], record["not_written"]), (["F1（第 4 號的圖片）：應該是「甲_04.png 甲_04_2.png」，現在是「甲_04.png 甲_05.png」，原本是「甲_04.png」"], ["F1"]))
+        record = self.check(rows=[["多出來的一列"], *rows])
+        self.assertEqual((record["differences"][0], self.waiting()), ("第 1 列（第 4 號的圖片）的內容，現在在第 2 列：有人增加、刪除或移動了列，這一批不要再貼", [1]))
+        record = self.check(picture, rows=rows)
+        self.assertEqual((record["differences"], record["not_written"], self.log(), self.waiting()), ([], [], [record], []))
+
+    def test_cells_put_in_by_hand_together_with_others(self):
+        """跟要貼的格子在同一批，圖片沒有放、測試人員說明過的，或整批不寫了：紀錄也要看得出圖片沒有放。"""
+        import sheet_batch
+
+        picture = cell("F1", "甲_04.png", "第 4 號的圖片")
+        self.new([cell("F2", "甲")], recomputed=[picture])
+        self.assertEqual(self.check(cell("F2", "甲"), quote="圖我自己放")["not_written"], ["F1"])
+        self.new([cell("F3", "乙")], recomputed=[picture])
+        self.assertEqual(sheet_batch.drop(self.s, 2, self.read("now", ROWS))["not_written"], ["F3", "F1"])
 
     def test_a_row_inserted_by_someone_does_not_print_the_whole_tab(self):
         rows = [[f"項目{n}", f"說明{n}", ""] for n in range(1, 41)]
@@ -812,6 +850,18 @@ class Commands(Sheet):
         self.assertEqual(self.cli("paste-text").stdout.splitlines()[-14:-1],
                          ["", "C8 現在要是下面的內容，不同就不要貼：", "舊的", "相同就點 C8 貼上：", "新的", "", "點 C12 貼上（C12 現在要是空白，已經有內容就不要貼）：", "通過", "",
                           "C10:C11 現在要是下面的內容，不同就不要清：", "FAIL", "FAIL", "相同就選 C10:C11 按 Delete"])
+
+    def test_nothing_to_paste(self):
+        """這一批只有不是貼上的格子：不印貼上的步驟，說是哪幾格、要顯示什麼。"""
+        self.new([], recomputed=[cell("F1", "甲_04.png\n甲_04_2.png", "第 4 號的圖片"), cell("C13", None, "公式")])
+        for action in ("show", "paste-text"):
+            with self.subTest(action):
+                r = self.cli(action)
+                self.assertEqual((r.returncode, last_json(r)), (0, {"ok": True, "batch": 1}), r.stderr)
+                self.assertIn("第 1 批（全檢表結果）：「電子」分頁，0 塊、0 格", r.stdout)
+                self.assertRegex(r.stdout, "沒有要貼上的格子(.|\n)*F1（第 4 號的圖片）(.|\n)*甲_04.png(.|\n)*甲_04_2.png")
+                for words in ("checklistWriter", "Ctrl+Shift+V", "C13"):
+                    self.assertNotIn(words, r.stdout)
 
     def test_text_to_paste_by_hand(self):
         self.new([cell("A2", "1"), cell("B2", "甲"), cell("A3", "2"), cell("B3", "=乙\n\"丁\""), cell("D2", "丙")], rows=[["編號", "說明", "", "備註"]])

@@ -6,6 +6,7 @@ import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from checklist_ledger import *  # noqa: E402,F403
 from form_report import BugReport, FillReport  # noqa: E402
+import bug_records  # noqa: E402
 import common  # noqa: E402
 import sheet_layout  # noqa: E402
 
@@ -74,6 +75,16 @@ class BugsOfOtherSitesAndProviders(unittest.TestCase):
         said = [{"type": "decided", "key": "甲:case/1", "register": False, "quote": "這是甲的規則"}, {"type": "decided", "key": "乙:case/1", "register": True, "quote": "乙的要登記"},
                 {"type": "written", "key": "甲:case/1", "way": "text", "quote": "不是原話"}]
         self.assertEqual(self.report([self.bug(["示範站"])], said).decisions(), ["Bug「Case 1 入口」：不登記「這是甲的規則」"])
+
+    def test_a_bug_the_tester_deleted(self):
+        """測試人員從表單刪掉的要列出來；不算已登記，也不算還要做的。"""
+        why = "第 5 號，2026-12-31 10:00:00 讀的表單上已經沒有"
+        found = self.report([self.bug(["示範站"]), self.bug(["示範站"], key="甲:case/2", label="case 2 列表", state="removed", why=why)])
+        self.assertEqual((found.total(), found.lines()[1]), ("Bug：已登記 1 筆、測試人員刪除 1 筆", f"Case 2 列表（G1）：測試人員刪除；{why}"))
+
+    def test_every_state_is_counted_once(self):
+        """開頭那一行沒有算到的狀態，會讓人以為沒有那幾筆。"""
+        self.assertEqual(sorted(state for states in BugReport.WORDS.values() for state in states), sorted(bug_records.STATES))
 
     def test_a_bug_to_decide_shows_what_was_seen_once(self):
         """要測試人員決定的附上看到什麼，同樣的字只寫一次；其他狀態不附。"""

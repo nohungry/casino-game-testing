@@ -29,10 +29,12 @@ TO_DO = (ONCE, UNAUDITED, "auditor_disagrees")
 WHY = {**REASON_LABELS, ONCE: "只看到一次，要再測一次", UNAUDITED: "還沒複查", "excluded": "看到以後，測試人員指定不測", "finding": "不屬於任何項目"}
 
 ALIKE = 0.6  # 兩段說明的相似度到這個數字，就當成可能是同一個問題
-BET_LINE = re.compile("注單號[:：]|局號 |下注帳號 ")  # 說明裡由程式加上的那幾行
+MANY_GAMES = 5  # 遊戲比這個數目多時，名稱放在說明的最後一行：排在前面會看不到問題是什麼
+GAMES_LINE = "有這個問題的遊戲"
+ADDED_LINE = re.compile(f"注單號[:：]|局號 |下注帳號 |{GAMES_LINE}")  # 說明裡由程式加上的那幾行
 
-COLUMNS = {"no": "編號", "date": "日期", "site": "站點", "type": "類型", "provider": "遊戲商", "text": "問題說明", "images": "圖片/影片",
-           "repeat": "測試站複現"}
+COLUMNS = {"no": "編號", "date": "日期", "site": "站點", "device": "裝置", "type": "類型", "provider": "遊戲商", "text": "問題說明",
+           "images": "圖片/影片", "repeat": "測試站複現"}
 REQUIRED = ("no", "text")
 
 
@@ -159,9 +161,14 @@ def short_name(provider):
     return next(filter(None, shorter), provider)
 
 
-def full_text(provider, games, text, lines):
-    """問題說明的全部文字：第一行是遊戲商、遊戲、問題，下注類的後面接 bet_lines()。"""
-    return "\n".join([" ".join(filter(None, (provider, "、".join(games), text))), *lines])
+def full_text(provider, games, text, lines, every=()):
+    """問題說明的全部文字：第一行是遊戲商、遊戲、問題，下注類的後面接 bet_lines()。
+
+    遊戲比 MANY_GAMES 多時，第一行不寫遊戲，改放在最後一行。every 是這間遊戲商要測的全部遊戲：全部都有這個問題時只寫幾款，不列名稱。
+    """
+    many = len(games) > MANY_GAMES
+    named = f"：全部 {len(games)} 款" if every and set(every) <= set(games) else f"（{len(games)} 款）：{'、'.join(games)}"
+    return "\n".join([" ".join(filter(None, (provider, "" if many else "、".join(games), text))), *lines, *([GAMES_LINE + named] if many else [])])
 
 
 def bet_lines(bill_nos, round_nos, member, date):
@@ -176,9 +183,14 @@ def bet_lines(bill_nos, round_nos, member, date):
     return [*([f"注單號：{numbers}"] if numbers else []), *([f"局號 {rounds}"] if rounds else []), *(["，".join(who + when)] if who or when else [])]
 
 
+def bet_lines_in(text):
+    """登記的說明（full_text）裡，下注的那幾行。"""
+    return [line for line in text.split("\n")[1:] if ADDED_LINE.match(line) and not line.startswith(GAMES_LINE)]
+
+
 def problem_only(text, names):
-    """問題本身，用來比對是不是同一個：去掉下注的那幾行、遊戲商與遊戲的名稱（names）、標點。"""
-    kept = " ".join(line for line in text.split("\n") if not BET_LINE.match(norm(line)))
+    """問題本身，用來比對是不是同一個：去掉程式加上的那幾行、遊戲商與遊戲的名稱（names）、標點。"""
+    kept = " ".join(line for line in text.split("\n") if not ADDED_LINE.match(norm(line)))
     for name in sorted(names, key=len, reverse=True):
         kept = kept.replace(name, " ")
     return "".join(char for char in kept if char.isalnum())
@@ -217,8 +229,11 @@ class Buglist:
         self.rows = {row: line for row, line in lines.items() if row > header}
         self.bugs = [row for row in self.rows if self.text(row, "no") or self.text(row, "text")]
         self.last = self.bugs[-1] if self.bugs else header
+        self.numbers = [int(text) for row in self.bugs if re.fullmatch("[0-9]+", text := self.text(row, "no"))]
+        self.in_order = all(one < other for one, other in zip(self.numbers, self.numbers[1:]))
         self.hidden = [row for row in capture["hidden_rows"] if row > header]
         self.sees_every_row = not capture["hidden_known"]  # 下載的檔案，隱藏的列也在裡面
+        self.read_at = capture["captured_at"]
 
     def lines(self, row, name):
         """一格的每一行。"""
@@ -234,13 +249,19 @@ class Buglist:
 
     def next_number(self, used):
         """下一筆的編號。used 是這次登記過的：那一列被刪掉以後也不再用，截圖的檔名才不會相同。"""
-        numbers = [int(text) for row in self.bugs if re.fullmatch("[0-9]+", text := self.text(row, "no"))]
-        if self.bugs and not numbers:
+        if self.bugs and not self.numbers:
             raise Refused("Buglist 的編號那一欄沒有數字，不知道下一筆是幾號；請測試人員看過編號，再重新讀取")
-        in_order = all(one < other for one, other in zip(numbers, numbers[1:]))
-        if self.hidden and not (in_order and self.hidden[-1] < self.last):
+        if self.hidden and not (self.in_order and self.hidden[-1] < self.last):
             raise Refused(f"{self.hidden_text()}，不知道裡面有沒有編號更大的 Bug；請測試人員清除篩選（或取消隱藏），再重新讀取")
-        return max([*numbers, *used], default=0) + 1
+        return max([*self.numbers, *used], default=0) + 1
+
+    def would_show(self, number):
+        """編號是 number 的那一筆要是還在表單上，一定讀得到：沒有隱藏的列，而且讀到了最後，或後面還有編號更大的。
+
+        最後面的列被篩選掉時，擷取檔裡看不出來；表單剛好寫滿、最後一筆後面沒有別的列，看起來也是這樣。
+        """
+        to_the_end = self.sees_every_row or self.last + 1 in self.rows
+        return not self.hidden and (to_the_end or self.in_order and number < max(self.numbers, default=0))
 
     def hidden_text(self):
         return f"第 {'、'.join(map(str, self.hidden))} 列看不到"
@@ -258,6 +279,13 @@ class Buglist:
         """編號是 number 的那一列；沒有、或不只一列，是 None。"""
         found = [row for row in self.bugs if self.text(row, "no") == str(number)]
         return found[0] if len(found) == 1 else None
+
+    def row_about(self, row, text, names):
+        """說明是 text 的那一列：原本在第 row 列；位置變了，就找說明完全相同的。只是改了幾個字、還在原本那一列的也算。找不到、或不只一列，是 None。"""
+        same = [each for each in self.bugs if self.text(each, "text") == text]
+        if row in same or (not same and row in self.bugs and alike(problem_only(self.text(row, "text"), names), problem_only(text, names))):
+            return row
+        return same[0] if len(same) == 1 else None
 
     def is_about(self, row, provider):
         """這一列是不是這間遊戲商的 Bug：遊戲商那一欄可能寫簡稱或全名，互相包含就算；沒有那一欄、或沒有填，看說明裡有沒有它的名稱。"""

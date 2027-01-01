@@ -454,16 +454,17 @@ class Session(unittest.TestCase):
         return d
 
     def test_creates_folder_with_config_and_session(self):
-        s, home = mk_session(self)
+        s, home = mk_session(self, review=False)
         self.assertRegex(os.path.basename(s), r"^checklist-\d{8}-\d{4}-示範站$")
         sess = load(s, "session.json")
         self.assertEqual((sess["mode"], sess["book"], sess["images"]), ("regression", {"id": "BOOKPROV0001"}, None))
-        self.assertEqual((sess["schema"], set(sess)), (1, {"schema", "created_at", "mode", "book", "env_path", "images", "run"}))
+        self.assertEqual((sess["schema"], set(sess)), (1, {"schema", "created_at", "mode", "platform", "book", "env_path", "images", "run"}))
+        self.assertEqual(sess["platform"], "PC")  # 沒有說的是電腦版
         self.assertTrue(os.path.isabs(sess["env_path"]))
         self.assertEqual(load(s, "config.json")["site"]["label"], "示範站")
         for d in ("lists/raw", "evidence", "audit"):
             self.assertTrue(os.path.isdir(os.path.join(s, d)))
-        # 只有這幾樣：沒有 captures（擷取頁面內容的程式拿掉了，畫面由 AI 看）
+        # 只有這幾樣：沒有 captures（擷取頁面內容的程式拿掉了，畫面由 AI 看），也沒有 review.json（平常不複查）
         self.assertEqual((sorted(os.listdir(s)), os.listdir(os.path.join(s, "lists"))), (["audit", "config.json", "evidence", "lists", "session.json"], ["raw"]))
 
     def test_one_site_is_a_run_too(self):
@@ -487,6 +488,19 @@ class Session(unittest.TestCase):
                 self.assertNotEqual(about[0]["env_path"], about[1]["env_path"])
                 self.assertEqual([load(path, "config.json")["site"]["front_host"] for path in paths], ["dev-a.example.com", "dev-b.example.com"])
                 self.assertEqual([[tuple(site) for site in runs.sites_of(path)] for path in paths], [list(zip(("甲站", "乙站"), paths, browsers))] * 2)
+
+    def test_the_mobile_version_uses_the_one_phone_browser(self):
+        """手機版的瀏覽器只有一個：各站都用它，所以只能一站一站測。"""
+        root = self.root()
+        sites = self.several(JIA, YI, root=root, order=("--platform", "MOBILE"))["sessions"]
+        self.assertEqual([site["browser"] for site in sites], ["playwright-mobile"] * 2)
+        self.assertEqual([load(site["session"], "session.json")["platform"] for site in sites], ["MOBILE"] * 2)
+        for name, options, says in (("together", ("--platform", "MOBILE", "--order", "together"), "只有一個"), ("unknown", ("--platform", "TABLET"), "--platform")):
+            with self.subTest(name):
+                root = self.root()
+                j = self.several(JIA, YI, root=root, order=options)
+                self.assertEqual((j["ok"], os.listdir(root)), (False, []))
+                self.assertIn(says, "\n".join(j["problems"]))
 
     def test_the_same_site_or_host_twice(self):
         """兩站的主機名相同，就會在同一個後台改兩次設定。"""
@@ -634,7 +648,7 @@ class AddSites(unittest.TestCase):
         about = [load(site["session"], "session.json") for site in want]
         self.assertEqual([info["run"] for info in about], [{"id": "20261229-1500", "order": "together", "sessions": [
             {"site": site["site"], "folder": os.path.basename(site["session"]), "browser": site["browser"]} for site in want]}] * 3)
-        same = lambda info: {key: info[key] for key in ("schema", "mode", "book", "images")}
+        same = lambda info: {key: info[key] for key in ("schema", "mode", "platform", "book", "images")}
         self.assertEqual([same(info) for info in about], [same(about[0])] * 3)
         self.assertEqual([info["created_at"] for info in about], ["2026-12-29 15:00:00", "2026-12-29 16:30:00", "2026-12-29 16:30:00"])
         self.assertEqual([load(site["session"], "config.json")["bug_image_folder"] for site in want], [{"id": "FOLDER0001"}] * 3)
@@ -646,6 +660,21 @@ class AddSites(unittest.TestCase):
         self.assertEqual([site["browser"] for site in last_json(self.add(paths[1], *sites))["sessions"]], ["playwright", "playwright-2", "playwright-3", "playwright-4", "playwright"])
         paths = self.first(JIA, order="one_by_one")
         self.assertEqual([site["browser"] for site in last_json(self.add(paths[0], YI))["sessions"]], ["playwright"] * 2)
+
+    def test_a_site_added_to_the_mobile_version_is_mobile_too(self):
+        paths = self.first(JIA, order="one_by_one")
+        rewrite(paths[0], lambda info: info.update(platform="MOBILE"), "session.json")
+        rewrite(paths[0], lambda info: info["run"]["sessions"][0].update(browser="playwright-mobile"), "session.json")
+        sites = last_json(self.add(paths[0], YI))["sessions"]
+        self.assertEqual([site["browser"] for site in sites], ["playwright-mobile"] * 2)
+        self.assertEqual(load(sites[1]["session"], "session.json")["platform"], "MOBILE")
+
+    def test_a_folder_made_before_the_mobile_version_is_pc(self):
+        paths = self.first(JIA)
+        rewrite(paths[0], lambda info: info.pop("platform"), "session.json")
+        sites = last_json(self.add(paths[0], YI))["sessions"]
+        self.assertEqual([site["browser"] for site in sites], ["playwright", "playwright-2"])
+        self.assertEqual(load(sites[1]["session"], "session.json")["platform"], "PC")
 
     def test_red_samples(self):
         paths = self.first(JIA, YI)

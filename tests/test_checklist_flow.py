@@ -64,7 +64,7 @@ class Commands(unittest.TestCase):
     BARE = {"<i>", "<那一段的 check>", "<全部內容的 check>", "<readerCheck>", "<count>", "<gid>", "<編號>", "<行號>", "<結果>", "<檔名>", "<輸出的 package>"}
     # 要附測試人員原話的指令
     NEEDS_WORDS = re.compile(r"plan_approve\.py approve|checks_append\.py (?:ruling|skip|unskip|void-line)|bugs\.py decide"
-                             r"|settings\.py close [^`\n]*--left|(?:fill|sheet_batch)\.py [^`\n]*--accept|retest\.py (?:decide|check [^`\n]*--accept)")
+                             r"|audit\.py (?:on|off)|settings\.py close [^`\n]*--left|(?:fill|sheet_batch)\.py [^`\n]*--accept|retest\.py (?:decide|check [^`\n]*--accept)")
 
     def test_how_commands_are_read(self):
         """下面幾個檢查都靠這幾個函式取指令：先確定取得對，而且錯的寫法真的看得出來。"""
@@ -138,7 +138,7 @@ class Commands(unittest.TestCase):
                 self.assertEqual([line for line in lines if not line.endswith("<<'QUOTE'")], [])
                 self.assertEqual(len(re.findall(r"(?m)^ *QUOTE$", text)), len(lines))
         shown = {found[0].split()[1] for line in doc(SKILL).splitlines() if "python3 scripts/checklist/" in line for found in [self.NEEDS_WORDS.search(line)] if found}
-        self.assertEqual(sorted({"approve", "ruling", "skip", "unskip", "void-line", "decide"} - shown), [])  # 主對話會用到的六種，每一種都有照抄的範例
+        self.assertEqual(sorted({"approve", "ruling", "skip", "unskip", "void-line", "decide", "on"} - shown), [])  # 主對話會用到的七種，每一種都有照抄的範例
 
 
 class Front(unittest.TestCase):
@@ -151,7 +151,7 @@ class Front(unittest.TestCase):
 
     def test_the_bet_comes_to_the_front_before_anything_is_looked_at_or_pressed(self):
         code = re.search(r"```js\n(.*?)```", doc(BET).split("## 按一次並截圖")[1], re.S)[1]
-        steps = [code.index(step) for step in ("沒有按'", "await page.bringToFront();", "await look(KEEP", "page.mouse.down()")]
+        steps = [code.index(step) for step in ("沒有按'", "await page.bringToFront();", "await look(0)", "page.mouse.down()")]
         self.assertEqual(steps, sorted(steps))
 
 
@@ -217,6 +217,16 @@ class Words(unittest.TestCase):
         for word in ("只執行這一行", "不看 `reports/` 裡以前的資料夾", "不執行 `check_setup.py`", "不檢查環境", "不向測試人員報告"):
             self.assertIn(word, start)
         self.assertNotIn("請測試人員確認", doc(SKILL).split("## 七、")[1].split("\n## ")[0].replace("不是要請測試人員確認", ""))
+
+    def test_main_sites_are_finished_before_sampled_sites(self):
+        """主測站全部測完才測抽測站：選站、開頁面、先看一遍、派測試員四個地方都要寫，漏一個就會有抽測站先跑。"""
+        def section(title):
+            return doc(SKILL).split(f"\n## {title}")[1].split("\n## ")[0]
+
+        for title, word in (("一、", "全部的主測站都測完，才開始測抽測站"), ("三、", "還沒輪到的抽測站不開頁面"),
+                            ("五、", "抽測站等主測站都測完"), ("八、", "全部的主測站都測完才派抽測站")):
+            with self.subTest(title):
+                self.assertIn(word, section(title))
 
     def test_sections_and_files_referred_to_exist(self):
         """文件指到別份文件的某一節（x.md「某一節」）或連到別的檔案時，那一節、那個檔案要在。"""
@@ -358,7 +368,7 @@ class Agents(unittest.TestCase):
 
         browsers = {f"mcp__{name}__*" for name in runs.BROWSERS}
         self.assertEqual(self.tools(TESTER), browsers | {"mcp__playwright-mobile__*", "Agent", "Read", "Write", "Bash"})
-        self.assertEqual(self.tools(RUNNER), browsers | {"Read", "Write", "Bash"})
+        self.assertEqual(self.tools(RUNNER), browsers | {"mcp__playwright-mobile__*", "Read", "Write", "Bash"})  # 手機版抽測也派它
         self.assertEqual(self.tools(AUDITOR), {"Read", "Write"})  # 沒有瀏覽器，也不能執行程式去看原本的結果
 
     def test_every_agent_named_in_the_flow_exists(self):

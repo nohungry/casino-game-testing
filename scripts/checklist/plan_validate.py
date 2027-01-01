@@ -51,7 +51,7 @@ TEXTS = {
     "unknown_field": "有不認得的欄位，拿掉（舊版的 params、also_look、cells、amount、max_minutes、may_not_restore 都不用寫了，寫了也沒有程式會讀）",
     "snapshot_mismatch": "計畫不是照現在這份清單寫的（清單改過，或 snapshot_sha256 抄錯）",
     "lists_outdated": "清單不是照現在讀到的分頁產生的：重新執行 build_snapshot.py，再照新的清單改計畫",
-    "platform_not_pc": "平台只能是 PC",
+    "platform_mismatch": "平台（platform）要跟開始這次測試時選的相同：電腦版寫 PC，手機版寫 MOBILE",
     "member_main": "主要會員（role 是 main）要剛好一個",
     "member_second": "第二個會員（role 是 second）最多一個",
     "member_name": "會員或上層代理的帳號是空的、有多餘的空白，或兩個會員寫了同一個帳號",
@@ -262,8 +262,8 @@ def plan_problems(session, plan, snapshot, tabs):
         codes.append("snapshot_mismatch")
     if not build_snapshot.is_current(session, snapshot):
         codes.append("lists_outdated")
-    if plan["platform"] != "PC":
-        codes.append("platform_not_pc")
+    if plan["platform"] != common.platform_of(session):
+        codes.append("platform_mismatch")
     planned, wanted = (sorted((p["name"], p["type"]) for p in source["providers"]) for source in (plan, tabs))
     if planned != wanted:
         codes.append("provider_mismatch")

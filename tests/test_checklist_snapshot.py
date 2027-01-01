@@ -49,6 +49,13 @@ class Checklist(unittest.TestCase):
             snap(self.build(checklist_rows(ITEMS, providers=(("甲", "MOBILE"),)))[0])["checklists"]["真人"]["providers_without_column"], ["甲"]
         )  # a MOBILE column is not enough
 
+    def test_the_mobile_version_needs_a_mobile_column(self):
+        s, raw = self.prepare()
+        rewrite(s, lambda info: info.update(platform="MOBILE"), "session.json")
+        put_capture(self, raw, "checklist-真人", checklist_rows(ITEMS, providers=(("甲", "PC"), ("乙", "MOBILE"))), gid="11")
+        self.assertEqual(run("build_snapshot.py", "--session", s).returncode, 0)
+        self.assertEqual(snap(s)["checklists"]["真人"]["providers_without_column"], ["甲"])
+
     def test_same_name_twice_gets_two_ids(self):
         c = snap(self.build(checklist_rows(ITEMS + [("廠商名稱", "另一處")]))[0])["checklists"]["真人"]
         self.assertIn("真人/測試內容/廠商名稱#2", [i["id"] for i in c["items"]])

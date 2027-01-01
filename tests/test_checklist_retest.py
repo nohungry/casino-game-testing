@@ -189,8 +189,8 @@ class Listing(Retest):
     def test_by_status(self):
         j = self.list()
         self.assertEqual(j["bugs"], [
-            {"row": 2, "no": "1", "date": "12/20", "sites": ["甲站", "乙站"], "type": "功能", "provider": "甲", "text": FIRST, "status": "已修復", "state": "missing"},
-            {"row": 3, "no": "2", "date": "12/20", "sites": ["甲站"], "type": "功能", "provider": "甲", "text": "甲 遊戲二 名稱顯示成英文", "status": "已修復", "state": "missing"}])
+            {"row": 2, "no": "1", "date": "12/20", "sites": ["甲站", "乙站"], "device": "", "type": "功能", "provider": "甲", "text": FIRST, "status": "已修復", "state": "missing"},
+            {"row": 3, "no": "2", "date": "12/20", "sites": ["甲站"], "device": "", "type": "功能", "provider": "甲", "text": "甲 遊戲二 名稱顯示成英文", "status": "已修復", "state": "missing"}])
         self.assertEqual((j["written"], j["sites"], j["no_sites"], j["notes"]), (True, ["甲站", "乙站"], [], []))
         listed = load(self.folder, "retest-list.json")
         self.assertEqual((listed["gid"], listed["book_id"], listed["chosen"], [each["row"] for each in listed["bugs"]]),
@@ -209,15 +209,29 @@ class Listing(Retest):
                 self.assertEqual(self.list("--row", 2)["bugs"][0]["sites"], sites)
 
     def test_the_header_is_found_below_a_title_and_however_it_is_spaced(self):
-        head = ["編 號", "日期", "站點 ", "類型", "遊戲商", "問題\n說明", "圖片／影片", "處理狀態", "測試站複現", "Trello 卡片連結", "備 註"]
-        rows = [["遊戲商 Bug 紀錄", *[""] * 10], head, *[[*line[:9], "https://example.com/card", "看過"] for line in ROWS[1:]]]
+        head = ["編 號", "日期", "站點 ", "類型", "遊戲商", "問題\n說明", "圖片／影片", "處理狀態", "測試站複現", "Trello 卡片連結", "備 註", "裝 置"]
+        rows = [["遊戲商 Bug 紀錄", *[""] * 11], head, *[[*line[:9], "https://example.com/card", "看過", "PC"] for line in ROWS[1:]]]
         self.read("buglist", rows)
         self.assertEqual([(each["row"], each["no"]) for each in self.list()["bugs"]], [(3, "1"), (4, "2")])
         self.assertEqual(sorted(retest.Sheet(load(self.folder, "lists", "raw", "buglist.json"), "buglist").cols), sorted(retest.COLUMNS))
 
     def test_columns_may_be_in_another_order_and_some_may_be_missing(self):
         self.read("buglist", [["處理狀態", "問題說明", "站點"], ["已修復", "說明一", "甲站"]])
-        self.assertEqual(self.list()["bugs"], [{"row": 2, "no": "", "date": "", "sites": ["甲站"], "type": "", "provider": "", "text": "說明一", "status": "已修復", "state": "missing"}])
+        self.assertEqual(self.list()["bugs"], [{"row": 2, "no": "", "date": "", "sites": ["甲站"], "device": "", "type": "", "provider": "", "text": "說明一", "status": "已修復", "state": "missing"}])
+
+    def test_the_device_of_each_one(self):
+        """表單有「裝置」欄：清單列出每一條是哪一種，才知道要用電腦版還是手機版驗。"""
+        self.read("buglist", [[*line[:3], device, *line[3:]] for line, device in zip(ROWS, ("裝 置", "PC/MB", "MOBILE", "PC"))])
+        self.assertEqual([each["device"] for each in self.list("--row", 2, "--row", 3, "--row", 4)["bugs"]], ["PC/MB", "MOBILE", "PC"])
+
+    def test_a_list_made_before_there_was_a_device(self):
+        """以前列的清單沒有這一欄：照樣記結果、排出要寫的內容、看做到哪裡。"""
+        self.list()
+        rewrite(self.folder, lambda listed: [each.pop("device") for each in listed["bugs"]], "retest-list.json")
+        self.host()
+        self.result(3, "甲站")
+        self.assertEqual(self.ok("text", "--row", 3, "--before", "buglist")["cells"]["status"], "H3")
+        self.assertEqual([each["state"] for each in self.ok("status")["bugs"]], ["missing", "pass"])
 
     def test_what_is_refused(self):
         self.read("no-status", [[title for title in HEAD if title != "處理狀態"], *[line[:7] + line[8:] for line in ROWS[1:]]])

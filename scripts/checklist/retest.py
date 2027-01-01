@@ -66,7 +66,7 @@ start 與 host 另外有 --dir <資料夾>：設定檔（sites.py 寫的 .env �
 
 最後一行輸出 {"ok": true, …}：
   start  {"folder", "raw", "evidence", "book_id", "images": 有沒有圖片資料夾, "reminders"}
-  list   {"written", "capture", "gid", "statuses": {處理狀態: 幾條}, "bugs": [{"row", "no", "date", "sites", "type", "provider", "text", "status", "state"}],
+  list   {"written", "capture", "gid", "statuses": {處理狀態: 幾條}, "bugs": [{"row", "no", "date", "sites", "device": 裝置那一欄的字, "type", "provider", "text", "status", "state"}],
           "sites": 要複驗的站, "no_sites": 站點空白、沒有列進去的, "notes": 提醒}
   host   {"site", "label", "front_host", "admin_host", "left": 還沒核對的站}
   result {"row", "site", "verdict", "state", "missing": 還沒有結果的站}
@@ -108,7 +108,7 @@ NOT_IN_TEXT = "=&;"
 IMAGE_STARTS = {".png": b"\x89PNG\r\n\x1a\n", ".jpg": b"\xff\xd8\xff", ".jpeg": b"\xff\xd8\xff", ".webp": b"RIFF"}
 
 # Buglist 的欄位：代號 → 表頭可以怎麼寫（第一個是說明裡用的）
-COLUMNS = {"no": ("編號",), "date": ("日期",), "site": ("站點",), "type": ("類型",), "provider": ("遊戲商",), "text": ("問題說明",),
+COLUMNS = {"no": ("編號",), "date": ("日期",), "site": ("站點",), "device": ("裝置",), "type": ("類型",), "provider": ("遊戲商",), "text": ("問題說明",),
            "images": ("圖片/影片", "圖片影片"), "repeat": ("測試站複現",), "card": ("trello卡片連結", "卡片連結"), "status": ("處理狀態",), "note": ("備註",)}
 REQUIRED = ("site", "text", "status")
 SITE_BREAK = re.compile("[/／、,，;；\n]")  # 站點那一格裡，站與站之間的符號
@@ -268,7 +268,7 @@ class Sheet:
 
 def about(bug):
     """輸出裡的一條 Bug。"""
-    return {"row": bug["row"], "no": bug["no"], "date": bug["date"], "sites": bug["sites"], "type": bug["type"], "provider": bug["provider"],
+    return {"row": bug["row"], "no": bug["no"], "date": bug["date"], "sites": bug["sites"], "device": bug["device"], "type": bug["type"], "provider": bug["provider"],
             "text": "\n".join(bug["lines"]), "status": bug["status"]}
 
 

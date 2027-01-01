@@ -5,7 +5,7 @@
 用法：
   python3 scripts/checklist/mark_image.py --session <測試階段資料夾> --shot evidence/<檔名>.png --box <x>,<y>,<寬>,<高> [--box …] [--out evidence/<新檔名>.png]
 
-什麼時候用：畫面已經不在、只剩截圖的時候。畫面還在就先在畫面上加框再截圖，做法見 .claude/skills/test-checklist/bugs.md「紅框」。
+什麼時候用：沒有瀏覽器可以用，手上是 png 的時候。有瀏覽器就用 browser_kit.js 的 mark，一次加框、存檔，做法見 .claude/skills/test-checklist/bugs.md「紅框」。
 框在哪裡由 AI 看圖決定。這支程式只照給的位置畫，不看圖片的內容、不判定任何結果。
 畫完用 Read 看一次輸出的那張圖：框有沒有框到說明講的地方。沒有框到就換一個 --out 的檔名，改 --box 再畫一次。
 
@@ -19,7 +19,7 @@
   - 只收 8 位元的 RGB 與 RGBA、沒有交錯的 png：瀏覽器截的 png 就是這一種。
 會擋下的（什麼都不寫）：
   - --shot 或 --out 不是 evidence/<檔名>.png 的寫法；沒有這個資料夾、沒有這張截圖。
-  - 不是 png（看副檔名與內容）、交錯的、其他色彩格式的、動畫的、壞掉讀不出來的：會說怎麼重新截一張。被別的程式開著、打不開的也擋下。
+  - 不是 png（看副檔名與內容）、交錯的、其他色彩格式的、動畫的、壞掉讀不出來的：會說改用什麼做。被別的程式開著、打不開的也擋下。
   - 框超出圖片（會說圖片的寬與高），或小到框線會把裡面蓋滿。
   - 輸出檔已經存在：不蓋掉，用 --out 換一個檔名。
 
@@ -46,8 +46,8 @@ LINE_PER_MILLE, LINE_LEAST = 4, 3  # 框線的粗細：圖片短邊的千分之�
 MOST_BYTES = 2 ** 31  # 解開以後超過這麼多的不讀；一般的截圖是幾百萬到幾千萬
 MARKED = "-marked"
 BOX = re.compile(r"(\d+),(\d+),(\d+),(\d+)")
-RESHOOT = ("Bug 的截圖存成 png（browser_take_screenshot 的 type 寫 png）；已經是 jpg 的，在畫面上重現以後，"
-           "照 .claude/skills/test-checklist/bugs.md「紅框」的「畫面還在」重新截一張")
+RESHOOT = ("改用 browser_kit.js 的 mark 加框，from 寫這一張的檔名，"
+           "做法照 .claude/skills/test-checklist/bugs.md「紅框」的「畫面還在」")
 low_byte = functools.partial(operator.and_, 0xFF)
 
 

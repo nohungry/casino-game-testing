@@ -32,13 +32,14 @@ import settings
 import status
 from audit import CANNOT_JUDGE
 from bug_records import FINDINGS
+from checks_validate import is_reviewed
 from common import case_name, in_brackets, join
 from form_report import BugReport, FillReport, accepted_differences
 from plan_validate import names_with_role
 from targets import WHOLE_PROVIDER, ProviderTargets, for_second_member_too
 
 NO_RESULT = (*status.WITHOUT_RESULT, *status.OPEN)  # 一款遊戲是這幾種時，等於沒有測到結果
-BY_AI = "每一項通不通過與金額都由 AI 看畫面判定，程式沒有另外計算或比對；沒有附截圖的結果沒有複查"  # 「這次沒有涵蓋」固定的第一行
+BY_AI = "每一項通不通過與金額都由 AI 看畫面判定，程式沒有另外計算或比對"  # 「這次沒有涵蓋」固定的第一行，後面接複查了多少
 FIRST_NO_FEATURE = ("no_feature", "first_no_feature")  # AI 這次第一次判定沒有這個功能，還沒有人看過
 
 # AI 記在 observed.bets 的一注：鍵 → 報告裡的說法，照這個順序寫；其他的鍵照原樣接在後面
@@ -713,15 +714,17 @@ class Report:
         tested = [entry for item_id, entry in self.entries.items() if entry["will_test"] and self.items[item_id]["state"] != "excluded"]
         elsewhere = [item_id for item_id in self.entries if self.left_out(item_id, "other_site")]
         supplements = [entry for entry in tested if entry["id"] in self.found["checklist"] and entry["method"]["source"] == "supplement"]
+        reviewed = {row["row_sha256"] for row in self.rows} & {audit["row_sha256"] for audit in self.data.audits}
         lines = [
-            BY_AI,
+            f"{BY_AI}；{self.how_much_was_reviewed(len(reviewed))}",
             *self.out_of_scope(),
             self.mobile_line(tested),
             self.games_line(),
             self.second_member_line(tested),
             f"補測做法：{len(supplements)} 項",
-            "複查的對照樣本是空白圖，只能證明複查有看截圖",
         ]
+        if reviewed:
+            lines.append("複查的對照樣本是空白圖，只能證明複查有看截圖")
         if elsewhere:
             lines.append(f"要在別的站測：{len(elsewhere)} 項")
         if not self.found["cases"]:
@@ -730,9 +733,10 @@ class Report:
                 self.corrections_not_reviewed, self.one_sided_signals, self.same_failure_everywhere)
         return [bullet(line) for line in [*lines, *(line for find in more for line in find())]]
 
-    @staticmethod
-    def mobile_line(tested):
-        """全檢表的 MOBILE 欄不填；Case 指定要看手機版畫面的那幾項另外看過。"""
+    def mobile_line(self, tested):
+        """電腦版與手機版各開一次測試，這一次沒有測的是哪一種。測電腦版時，Case 指定要看手機版畫面的那幾項另外看過。"""
+        if self.data.plan["platform"] == "MOBILE":
+            return "這份只有手機版的結果（全檢表填 MOBILE 欄，測試案例分頁不填）"
         seen = sum("mobile" in entry["needs"] for entry in tested)
         return (f"手機版：只有 {seen} 項用手機版的畫面看，其他都是電腦版" if seen else "手機版") + "（MOBILE 欄留空）"
 
@@ -806,6 +810,12 @@ class Report:
                 found.append(f"通過，但這一項自己的檢查是無此功能，{self.who_decided(item_id, own['reason'])}：{self.label(item_id)}")
         return found
 
+    def how_much_was_reviewed(self, reviewed):
+        """由另一個代理再看一次截圖的有多少。平常不複查；reviewed 是這間遊戲商複查過幾筆。"""
+        if is_reviewed(self.data.session):
+            return "沒有附截圖的結果沒有複查"
+        return f"另外複查過 {reviewed} 筆，其他的沒有複查" if reviewed else "這次沒有另外複查"
+
     def corrections_not_reviewed(self):
         """複查看到的不同，AI 重看截圖以後更正的：照它更正的算，那一筆沒有再複查一次（states.review_of）。有幾筆要說出來。"""
         reviewed = {audit["row_sha256"] for audit in self.data.audits}
@@ -866,7 +876,7 @@ class Report:
     # ---- 合起來 ----
 
     def text(self):
-        title = f"# 清單測試結果　{one_line(self.data.site)}　{one_line(self.name)}　{self.provider['type']}　電腦版　{self.info['created_at'][:10]}"
+        title = f"# 清單測試結果　{one_line(self.data.site)}　{one_line(self.name)}　{self.provider['type']}　{common.PLATFORMS[self.data.plan['platform']]}　{self.info['created_at'][:10]}"
         sections = (
             ("未通過", self.failed()),
             ("沒測", self.not_tested()),

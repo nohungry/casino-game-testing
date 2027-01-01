@@ -144,7 +144,12 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual([name for name in os.listdir(self.session) if name.split(".")[0] in ("bets", "movements", "bills", "captures")], [])  # 沒有下注、注單的紀錄檔
 
     def before_the_review(self):
-        """每一筆結果都是 AI 判定的，複查過才算；文字比對的也一樣。"""
+        """平常照 AI 寫的算，沒有要等複查的。測試人員說這次也要複查：每一筆要複查過才算，文字比對的也一樣。"""
+        self.ok("checks_validate.py")
+        self.ok("summary.py")
+        self.assertEqual(self.status("甲")["reasons"]["unaudited"], 0)
+        self.assertNotIn("## 待複查", self.report("甲"))
+        self.ok("audit.py", "on", stdin="這次也要複查")
         self.ok("checks_validate.py")
         self.ok("summary.py")
         found = self.status("甲")
@@ -211,17 +216,10 @@ class EndToEnd(unittest.TestCase):
             for text in ("樣板商", "{遊戲商}"):
                 self.assertNotIn(text, self.report(name))
 
-    def after_the_review(self):
-        """等到時鐘走過複查記下結果的那一秒。更正要晚於那一次不同意才當成複查過；時間只記到秒，同一秒寫的分不出先後，會照常送去複查。"""
-        recorded = max(line["ts"] for line in jsonl(self.session, "audit.jsonl"))
-        while time.strftime("%Y-%m-%d %H:%M:%S") <= recorded:
-            time.sleep(0.05)
-
     def correct(self):
         """AI 重看 case 2 的 G3 那張截圖，用 corrects 再寫一筆：原本那一筆不算，新的這一筆不用再複查。同一筆不能再被引用一次。"""
         wrong = next(row for row in jsonl(self.session, "checks.jsonl") if (row["item_id"], row["target"]["game"]) == ("case/2", "G3"))
         again = dict(provider="甲", target=wrong["target"], evidence=[file["path"] for file in wrong["evidence"]], observed={"looked_at": "G3 的圖", "seen": "是 G3 的圖，複查看的是旁邊那一款"})
-        self.after_the_review()
         self.add("case/2", code=2, **again, corrects=[wrong["seq"]])  # 沒寫原因不行
         self.add("case/2", code=2, **again, note="沒有說要更正哪一筆")  # 同一張截圖不能當成第二次觀測
         corrected = self.add("case/2", **again, corrects=[wrong["seq"]], note="重看截圖：圖是 G3 的")["seq"]
