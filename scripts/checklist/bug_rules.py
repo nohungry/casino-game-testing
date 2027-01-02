@@ -38,6 +38,11 @@ COLUMNS = {"no": "編號", "date": "日期", "site": "站點", "device": "裝置
 REQUIRED = ("no", "text")
 
 
+def on_phone(entry):
+    """計畫寫這一項要用手機版的畫面看（needs 有 mobile）：電腦版那一次看到的，裝置也是手機。"""
+    return "mobile" in entry["needs"]
+
+
 def about_betting(entry):
     """計畫裡的這一項要下注才測得到：說明裡通常要有帳號、注單號、日期，沒有寫時 bugs.py 會提醒。"""
     return "bet" in entry["needs"]
@@ -130,13 +135,14 @@ class SiteResults:
         text = "；".join(dict.fromkeys(texts)) or (f"測試人員裁決未通過「{ruling['quote']}」" if ruling else "")
         return {"site": self.label, "target": name, "game": next((row["key"][2] for row in rows), None), "why": code, "text": text,
                 "shots": [self.path(path) for row in rows for path in row["evidence"]],
-                "label": common.fill_name(item["label"], provider), "item_hash": item["hash"], "about_betting": about_betting(self.data.entries[item_id])}
+                "label": common.fill_name(item["label"], provider), "item_hash": item["hash"], "about_betting": about_betting(self.data.entries[item_id]),
+                "on_phone": on_phone(self.data.entries[item_id])}
 
     def finding(self, record):
         """不屬於任何項目的一個問題，寫成跟 about() 一樣的欄位；一律要測試人員決定。它不在計畫裡，看不出跟下注有沒有關係。"""
         return {"site": self.label, "target": record["game"] or WHOLE_PROVIDER, "game": record["game"], "why": "finding",
                 "text": record["seen"], "shots": [self.path(path) for path in record["shots"]],
-                "label": record["place"], "item_hash": None, "about_betting": False}
+                "label": record["place"], "item_hash": None, "about_betting": False, "on_phone": False}
 
     def path(self, name):
         return common.absolute(os.path.join(self.session, name))

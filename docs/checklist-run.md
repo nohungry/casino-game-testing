@@ -706,7 +706,7 @@ Bug 的紀錄都放在第一站的資料夾；`findings.jsonl` 各站記各站�
 | `key` | 哪一個問題，照抄 `bugs.py propose` 印的 |
 | `type`、`text`、`shots` | 新的一筆：Buglist 的類型（那一欄用過的；用過公版的選項，公版的其他選項也可以）、問題本身（一到兩句話，不能有 `=`、`&`、`;`，不用遊戲商開頭）、截圖（至少一張，別站的寫完整路徑） |
 | `repeat` | 測試站複現：`可複現` 或 `無法複現`，由 AI 選。沒有寫就是 `可複現`，因為確定的都看到過兩次。這一欄用別的選項的表單，寫那一欄用過的 |
-| `device` | 裝置：`PC`、`MOBILE`，或兩種都看到同一個問題的 `PC/MB`。沒有寫就是這次測的那一種；類型是後台畫面的是 `PC`。公版的 Buglist 有「裝置」這一欄；表單少了它，`bugs.py rows` 會在 `notes` 提醒。跟表單上的一列相同（`same_as` 是列號）時也可以寫：那一列只寫另一種的，`bugs.py rows` 不改它（可能是別人登記的），只在 `notes` 提醒，由測試人員自己改成 `PC/MB`。併到這次另一筆的，寫在那一筆，這裡不要寫 |
+| `device` | 裝置：`PC`、`MOBILE`，或兩種都看到同一個問題的 `PC/MB`。沒有寫就是這次測的那一種；類型是後台畫面的是 `PC`；電腦版那一次，計畫寫要用手機版看的項目（`needs` 有 `mobile`）是 `MOBILE`，一個問題併了要用手機版看的與不用的項目是 `PC/MB`。公版的 Buglist 有「裝置」這一欄；表單少了它，`bugs.py rows` 會在 `notes` 提醒。跟表單上的一列相同（`same_as` 是列號）時也可以寫：那一列只寫另一種的，`bugs.py rows` 不改它（可能是別人登記的），只在 `notes` 提醒，由測試人員自己改成 `PC/MB`。併到這次另一筆的，寫在那一筆，這裡不要寫 |
 | `different` | 程式說跟另一筆很像、其實不同時，寫不同在哪裡 |
 | `bill_nos`、`round_nos`、`member`、`bet_date` | 跟下注有關的問題：注單號、局號的清單，下注帳號，日期（`2026-12-29` 或 `2026/12/29`；有注單號寫注單的日期，沒有就寫下注的日期）。AI 看畫面照抄，程式只排成說明後面的幾行，不查任何紀錄。四個只要寫了一個，`member` 與 `bet_date` 就都要寫 |
 | `same_as` | 跟另一筆相同：表單的列號，或這次另一筆寫好的 `key` |
@@ -720,7 +720,7 @@ Bug 的紀錄都放在第一站的資料夾；`findings.jsonl` 各站記各站�
 
 | `type` | 欄位 |
 |---|---|
-| `written` 寫好的說明 | `key`、`way` 哪一種寫法（`text`、`same_as`、`not_a_bug`，或只補截圖的 `shots`）、`shots[]`（`site`、`path`、`sha256`）。`text` 另有 `text`、`bug_type` 類型、`device` 裝置、`repeat` 測試站複現、`lines` 下注的那幾行、`different`、`similar` 寫的時候表單上很像的那幾筆；`same_as` 另有 `same_as`，對到表單的列時多 `text`（那一列的說明）、`listed`（那一列的編號、站點、遊戲商，之後用來認出是不是同一列）與 `device`（沒有寫是 `null`）；`not_a_bug` 另有 `not_a_bug`。再寫一次，用最新的一筆 |
+| `written` 寫好的說明 | `key`、`way` 哪一種寫法（`text`、`same_as`、`not_a_bug`，或只補截圖的 `shots`）、`shots[]`（`site`、`path`、`sha256`）。`text` 另有 `text`、`bug_type` 類型、`device` 裝置（AI 沒有寫是 `null`，預設值做成一批時才算）、`repeat` 測試站複現、`lines` 下注的那幾行、`different`、`similar` 寫的時候表單上很像的那幾筆；`same_as` 另有 `same_as`，對到表單的列時多 `text`（那一列的說明）、`listed`（那一列的編號、站點、遊戲商，之後用來認出是不是同一列）與 `device`（沒有寫是 `null`）；`not_a_bug` 另有 `not_a_bug`。再寫一次，用最新的一筆 |
 | `decided` 測試人員的決定 | `key`、`register` 要不要登記、`quote` 原話、`covers` 當時看到的是哪幾站、哪幾款遊戲；之後多看到的要再問 |
 | `batch` 做成一批 | `batch` 第幾批（`fill/batch-<編號>.json`）、`bugs[]` 這一批的每一筆：`key`、`no` Buglist 的編號、`provider`、`label`、`sites`、`games`、`text` 寫進表單的整段說明、`shots`、`cells` 寫的格子。那一批核對過（`fill/log.jsonl`），寫成的就是已經登記 |
 

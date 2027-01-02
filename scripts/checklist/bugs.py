@@ -32,7 +32,8 @@ propose 的 state：
   finding  provider, game 沒有就 null, place 在哪裡, seen 看到什麼（跟下注有關的，金額、帳號、注單號也寫在這裡）, shots 截圖
   write    key，加上下面其中一種：
            type 類型（下拉選單有的）, text 問題本身，一到兩句話, shots, different* 跟很像的那一筆不同在哪裡,
-             device* 裝置（下拉選單有的：PC、MOBILE、PC/MB）；沒有寫就是這次測的那一種，後台畫面的是 PC。兩種都看到同一個問題寫 PC/MB
+             device* 裝置（下拉選單有的：PC、MOBILE、PC/MB）；沒有寫照看到它的畫面（見 device_of()）：
+             這次測的那一種，後台畫面的是 PC，電腦版那一次要用手機版看的項目（needs 有 mobile）是 MOBILE。兩種都看到同一個問題寫 PC/MB
              repeat* 測試站複現（下拉選單有的）；沒有寫就是可複現，再試一次沒有再看到的寫無法複現
              bill_nos* 注單號 ["N1", …], round_nos* 局號 ["R1", …], member* 下注帳號, bet_date* 日期，寫成 2026-12-29 或 2026/12/29
              後面這四個是跟下注有關的問題用的，AI 看畫面照抄；程式不查任何紀錄、不核對，只把它們排成說明後面的幾行。
@@ -294,9 +295,20 @@ def choice_problems(sheet, name, value):
         yield f"{COLUMNS[name]}只能是：{'、'.join(allowed)}；寫在 {name}"
 
 
-def device_of(run, written, bug_type):
-    """一個問題的裝置：AI 寫的 device；沒有寫（更早的紀錄也沒有）是這次測的那一種。後台只在電腦上看，手機版那一次看到的也是 PC。"""
-    return written.get("device") or ("PC" if bug_type == BACK_OFFICE else common.platform_of(run.session))
+def device_of(run, one, written, bug_type):
+    """一個問題的裝置：AI 寫的 device；沒有寫（更早的紀錄也沒有）照看到它的畫面。
+
+    後台只在電腦上看，手機版那一次看到的也是 PC。電腦版那一次，計畫寫要用手機版看的項目（needs 有 mobile）是 MOBILE；
+    併在一起的項目有要用手機版看的、也有不用的，是 PC/MB。其他的是這次測的那一種。
+    """
+    if written.get("device"):
+        return written["device"]
+    if bug_type == BACK_OFFICE:
+        return "PC"
+    platform = common.platform_of(run.session)
+    if platform == "PC" and True in one["on_phone"]:
+        return BOTH if False in one["on_phone"] else "MOBILE"
+    return platform
 
 
 def similar_ones(run, sheet, one, found, text):
@@ -326,7 +338,7 @@ def lines_for_bets(one, request):
 def written_as_text(run, sheet, one, found, request):
     """寫成一筆新的 Bug：（要記下來的內容, 哪裡不對, 提醒）。"""
     text = "\n".join(filter(None, map(norm, request["text"].split("\n"))))
-    chosen = {"device": device_of(run, request, request["type"]), "repeat": request["repeat"] or CHOICES["repeat"][0]}
+    chosen = {"device": device_of(run, one, request, request["type"]), "repeat": request["repeat"] or CHOICES["repeat"][0]}
     similar = list(similar_ones(run, sheet, one, found, text))
     problems = [*text_problems(one["provider"], text), *type_problems(sheet, request["type"])]
     problems += [problem for name, value in chosen.items() for problem in choice_problems(sheet, name, value)]
@@ -335,7 +347,8 @@ def written_as_text(run, sheet, one, found, request):
     if one["key"] not in run.log.decided:
         problems += [f"很像的問題{said_before(entry)}；測試人員說要登記的話，先執行 decide" for entry in run.declined_like(one["provider"], [text])]
     lines, wrong, reminders = lines_for_bets(one, request)
-    content = {"text": text, "bug_type": request["type"], **chosen, "lines": lines, "different": request["different"], "similar": [known for _, known in similar]}
+    # 裝置只記 AI 寫的：預設值到做成一批時才算，之後併進來的項目可能讓它不同
+    content = {"text": text, "bug_type": request["type"], **chosen, "device": request["device"], "lines": lines, "different": request["different"], "similar": [known for _, known in similar]}
     return content, problems + wrong, reminders
 
 
@@ -429,7 +442,7 @@ class Batch:
     def add_new(self, one, written, number, row):
         text = composed(one, written)
         for name, value in (("no", str(number)), ("date", self.sheet.date_text(common.now_ts()[:10])), ("site", self.sheet.site_text(one["sites"])),
-                            ("device", device_of(self.run, written, written["bug_type"])), ("type", written["bug_type"]), ("provider", one["provider"]), ("text", text),
+                            ("device", device_of(self.run, one, written, written["bug_type"])), ("type", written["bug_type"]), ("provider", one["provider"]), ("text", text),
                             ("repeat", written.get("repeat") or CHOICES["repeat"][0])):
             self.cell(row, name, value, number)
         self.add_images(one, number, row, [], 0)
@@ -456,10 +469,13 @@ class Batch:
         row = self.sheet.row_about(written["same_as"], written["text"], self.run.names(one["provider"]), written["listed"])
         if row is None:
             return self.skip(one, f"表單上找不到原本第 {written['same_as']} 列的那個問題（{written['text']}），沒有看它的裝置；{again}")
-        now, mine, number = self.sheet.text(row, "device"), device_of(self.run, written, self.sheet.text(row, "type")), self.sheet.text(row, "no")
+        kind, now, number = self.sheet.text(row, "type"), self.sheet.text(row, "device"), self.sheet.text(row, "no")
+        mine = device_of(self.run, one, written, kind)
         about = f"{f'第 {number} 號' if number else f'第 {row} 列'}的{COLUMNS['device']}"
-        tested = written.get("device") or common.platform_of(self.run.session)  # 後台的問題在手機版那一次看到：那一列寫 PC 或 MOBILE 都對
-        if now in (mine, tested, BOTH) or row in self.devices:
+        also = []  # 後台那一列還可以寫哪些：手機版那一次看到的、要用手機版看的項目，寫 MOBILE 也對
+        if kind == BACK_OFFICE:
+            also = [written.get("device") or common.platform_of(self.run.session), *(["MOBILE"] if one["on_phone"] == {True} and not written.get("device") else [])]
+        if now in (mine, BOTH, *also) or row in self.devices:
             return
         if {now, mine} <= set(CHOICES["device"]):
             seen = " 與 ".join(common.PLATFORMS) if mine == BOTH else mine

@@ -1049,7 +1049,7 @@ class Devices(Registering):
 
     def test_a_new_one_gets_the_device_of_this_test(self):
         self.write()
-        self.assertEqual(jsonl(self.session, "bugs.jsonl")[0]["device"], self.MINE)
+        self.assertIsNone(jsonl(self.session, "bugs.jsonl")[0]["device"])  # 沒有寫的不存預設值：併進別的項目以後，預設可能不同
         found = last_json(self.rows())
         self.assertEqual((self.batch()[0]["A5"], self.batch()[0]["D5"], self.batch()[0]["E5"], found["notes"]), ("4", self.MINE, "遊戲", []))
 
@@ -1248,6 +1248,84 @@ class DevicesOnPhone(Devices):
     """手機版的那一次測試：每一項都跟電腦版相同，只是兩種裝置對調。"""
 
     PLATFORM, MINE, OTHER = "MOBILE", "MOBILE", "PC"
+
+
+class MobileOnlyItems(Registering):
+    """計畫寫這一項要用手機版的畫面看（needs 有 mobile）：電腦版那一次測到的，裝置不是 PC。遊戲動畫要看手機版，case/1 不用。"""
+
+    PLAN = {"entries": edit("遊戲動畫#1", needs=["look", "mobile"])}
+    CASE, ENTRY = "甲:case/1", {"looked_at": "入口", "seen": "圖沒有出現"}
+
+    def setUp(self):
+        super().setUp()
+        self.certain()
+
+    def sheet(self, device="", kind="前台畫面"):
+        """表單有「裝置」欄，第 2 列（第 1 號）寫 device。"""
+        line = lambda row, value: [*row[:3], value, *row[3:]]
+        self.list(line([*LISTED[0][:3], kind, *LISTED[0][4:]], device), *(line(row, "") for row in LISTED[1:]), head=line(HEAD, "裝置"), blank=[line(row, "") for row in BLANK])
+
+    def device_written(self, n=1):
+        self.rows()
+        return self.batch(n)[0]["D5"]
+
+    def test_the_default_is_mobile(self):
+        self.sheet()
+        self.write()
+        self.assertEqual(self.device_written(), "MOBILE")
+
+    def test_what_the_ai_wrote_comes_first(self):
+        for device in ("PC", "PC/MB"):
+            with self.subTest(device):
+                self.setUp()
+                self.sheet()
+                self.write(device=device)
+                self.assertEqual(self.device_written(), device)
+                shutil.rmtree(os.path.join(self.session, "fill"), True)
+
+    def test_the_back_office_is_still_pc(self):
+        self.sheet()
+        self.write(type="後台畫面")
+        self.assertEqual(self.device_written(), "PC")
+
+    def test_an_item_that_is_not_about_the_phone_is_still_pc(self):
+        self.certain(None, item="case/1", observed=self.ENTRY)
+        self.sheet()
+        self.write(self.CASE, type="前台畫面", text="入口的圖沒有出現")
+        self.assertEqual(self.device_written(), "PC")
+
+    def test_one_problem_of_both_kinds_of_items_is_both(self):
+        """併成一個問題的兩項，一項要看手機版、一項不用：兩種裝置都有。誰併到誰都一樣。"""
+        for first, second in ((KEY, self.CASE), (self.CASE, KEY)):
+            with self.subTest(first=first):
+                self.setUp()
+                self.certain(None, item="case/1", observed=self.ENTRY)
+                self.sheet()
+                self.write(first)
+                self.write(second, text=None, shots=None, same_as=first)
+                self.assertEqual(self.device_written(), "PC/MB")
+                shutil.rmtree(os.path.join(self.session, "fill"), True)
+
+    def same(self):
+        self.write(text=None, shots=None, same_as=2)
+        return last_json(self.rows())
+
+    def test_a_row_that_says_mobile_is_not_said_to_be_seen_on_pc_too(self):
+        for now in ("MOBILE", "PC/MB"):
+            with self.subTest(now):
+                self.sheet(now)
+                found = self.same()
+                self.assertEqual((found["batch"], found["notes"], found["skipped"]), (None, [], []))
+
+    def test_a_row_that_says_pc_is_reminded(self):
+        self.sheet("PC")
+        self.assertEqual(self.same()["notes"], ["第 1 號的裝置寫「PC」，同一個問題這次在 MOBILE 也看到；程式不改表單上已經有的裝置，請測試人員自己改成 PC/MB"])
+
+    def test_a_row_about_the_back_office_may_say_either(self):
+        for now in ("PC", "MOBILE"):
+            with self.subTest(now):
+                self.sheet(now, kind="後台畫面")
+                self.assertEqual(self.same()["notes"], [])
 
 
 class Done(Registering):

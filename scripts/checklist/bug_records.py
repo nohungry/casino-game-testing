@@ -172,6 +172,7 @@ class Run:
             "label": seen[0]["label"] if seen else bug["label"],
             "seen": seen,
             "counted": counted,
+            "on_phone": {entry["on_phone"] for entry in counted if entry["item_hash"]},  # 算數的項目要不要用手機版看；不屬於任何項目的看不出來
             "games": list(dict.fromkeys(entry["game"] for entry in counted if entry["game"])),
             "every_game": self.names(provider)[1:],
             "sites": self.in_order({entry["site"] for entry in counted}),
@@ -191,6 +192,7 @@ class Run:
         target = found.get(written["same_as"]) if written and written["way"] == "same_as" else None
         if target and one["counted"] and not self.state_of_declined(one):
             target["sites"] = self.in_order({*target["sites"], *one["sites"]})
+            target["on_phone"] = target["on_phone"] | one["on_phone"]
             target["games"] = list(dict.fromkeys([*target["games"], *one["games"]]))
             target["shots"] = [*target["shots"], *(shot for shot in one["shots"] if shot not in target["shots"])]
 
