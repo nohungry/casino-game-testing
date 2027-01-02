@@ -271,11 +271,15 @@ def places_asked(one, register, given, whole):
     """
     if whole and (given or register):
         raise Refused("--whole 是整筆不登記：不能跟 --place 一起寫" if given else "--whole 只用在 --register no")
+    answerable = list(dict.fromkeys(place_of(entry) for entry in one["seen"] if entry["why"] == UNREVIEWED))
     if whole or one["state"] in ("ask", "declined", "to_do"):
         if given:
-            raise Refused(f"{one['label']}：這個決定是對整個問題的，不要寫 --place")
+            # 整個問題都沒複查的 ask，說要以後各個地方就能分開回答；其他的 ask 沒有「沒複查的地方」，這兩步行不通
+            steps = one["state"] == "ask" and all(entry["why"] == UNREVIEWED for entry in one["seen"]) and answerable
+            how = ("。各個地方答案不同時分兩步，順序不能反：先 decide --register yes（不寫 --place），再 decide --register no --place '<不要的地方>'"
+                   f"（可以寫好幾個）；可以寫的：{'、'.join(answerable)}") if steps else ""
+            raise Refused(f"{one['label']}：這個決定是對整個問題的，不要寫 --place{how}")
         return []
-    answerable = list(dict.fromkeys(place_of(entry) for entry in one["seen"] if entry["why"] == UNREVIEWED))
     can = f"可以寫的：{'、'.join(answerable)}" if answerable else "沒有可以寫的地方"
     wrong = [place for place in map(norm, given) if place not in answerable]
     if wrong:
@@ -297,15 +301,16 @@ def mentions(text, name, names):
     return re.search(rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])", text) is not None
 
 
-def same_row(run, sheet, provider, no, text, owner):
-    """原本說明是 text、編號是 no、遊戲商欄是 owner 的那一列，補過字以後現在在第幾列；認不出來是 None。
+def same_row(run, sheet, provider, no, text, owner, sites):
+    """原本說明是 text、編號是 no、遊戲商欄是 owner、站點是 sites 的那一列，補過字以後現在在第幾列；認不出來是 None。
 
-    原本寫到的名稱都還在、問題本身一樣才算：只比問題本身的話，同一個問題的另一款遊戲會認成它。
+    原本寫到的名稱與站點都還在、問題本身一樣才算：只比問題本身的話，同一個問題的另一款遊戲、另一站會認成它。
     """
     names = run.names(provider)
     original = [name for name in names if mentions(text, name, names)]
     rows = [sheet.row_of(no)] if no else sheet.bugs
-    found = [row for row in rows if row and sheet.text(row, "provider") == owner and all(mentions(sheet.text(row, "text"), name, names) for name in original)
+    found = [row for row in rows if row and sheet.text(row, "provider") == owner
+             and {norm(site) for site in sites if site} <= set(bug_rules.sites_in(sheet.text(row, "site"))) and all(mentions(sheet.text(row, "text"), name, names) for name in original)
              and problem_only(sheet.text(row, "text"), names) == problem_only(text, names)]
     return found[0] if len(found) == 1 else None
 
@@ -325,7 +330,7 @@ def lacking(run, one, sheet=None):
     unsure = lambda original, missing: f"找不到原本那一列（原本的說明：{original}），沒辦法確認有沒有寫到 {'、'.join(missing)}（測試人員說要登記），請測試人員自己看"
     bug = run.log.registered.get(key) or next((each for bugs in run.log.pending.values() for each in bugs if each["key"] == key), None)
     if bug:
-        row = sheet and same_row(run, sheet, one["provider"], str(bug["no"]), " ".join(bug["text"].split("\n")), one["provider"])
+        row = sheet and same_row(run, sheet, one["provider"], str(bug["no"]), " ".join(bug["text"].split("\n")), one["provider"], bug["sites"])
         text = sheet.text(row, "text") if row else bug["text"]
         missing = [game for game in games if game not in bug["games"] and not mentions(text, game, names)]
         if missing:
@@ -333,7 +338,7 @@ def lacking(run, one, sheet=None):
                 f"第 {bug['no']} 號的說明沒有寫到 {'、'.join(missing)}（測試人員說要登記）；程式不改已經寫好的說明，請測試人員自己在表單那一條補上"
     elif written and written["way"] == "same_as" and isinstance(written["same_as"], int):
         number, text, listed = written["same_as"], written["text"], written.get("listed")
-        row = sheet and listed and same_row(run, sheet, one["provider"], listed["no"], text, listed["provider"])
+        row = sheet and listed and same_row(run, sheet, one["provider"], listed["no"], text, listed["provider"], listed["site"])
         sites = listed and listed["site"]
         if row:
             number, text, sites = row, sheet.text(row, "text"), bug_rules.sites_in(sheet.text(row, "site"))

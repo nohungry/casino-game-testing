@@ -513,6 +513,32 @@ class ReviewTurnedOff(Registering):
             with self.subTest(args):
                 self.not_decided(why, register, *args)
 
+    TWO_STEPS = "順序不能反.*--register yes.*--register no --place"
+
+    def test_one_yes_one_no_when_nothing_was_reviewed(self):
+        """整個問題都沒複查：--place 不能直接用，照訊息教的兩步做。"""
+        self.another_game("G1")
+        self.another_game("G2")
+        self.off()
+        self.assertEqual(self.state()[0], "ask")
+        for register in ("yes", "no"):
+            self.not_decided(f"{self.TWO_STEPS}.*示範站 G1、示範站 G2", register, "--place", self.G2)
+        self.decide("yes", "G1 要")
+        self.decide("no", "G2 不要", "--place", self.G2)
+        self.assertEqual(self.kept(), (["G1"], [self.G2], []))
+        self.assertEqual(self.write()["text"], "甲 G1 轉軸沒有轉動的效果")
+        self.assertEqual(load(self.home, "declined-bugs.json")["bugs"] if os.path.exists(os.path.join(self.home, "declined-bugs.json")) else [], [])
+
+    def test_the_two_steps_are_not_taught_when_they_do_not_work(self):
+        """沒有執行 off 的 ask（先未通過後通過）：說要以後也沒有「沒複查的地方」可以說不要。"""
+        self.saw("G1")
+        self.saw("G1", verdict="pass")
+        self.reviewed()
+        self.assertEqual(self.state()[0], "ask")
+        r = self.bug("decide", "--key", KEY, "--register", "no", "--place", "示範站 G1", stdin="不用", expect=2)
+        self.assertNotIn("順序不能反", r.stderr)
+        self.assertIn("不要寫 --place", r.stderr)
+
     def test_a_place_when_the_whole_problem_is_asked(self):
         self.another_game("G1")
         self.off()
@@ -576,6 +602,29 @@ class ReviewTurnedOff(Registering):
         noted = self.noted()
         self.assertRegex(noted, "找不到原本那一列.*甲 G9 說明頁打開是空白的.*沒辦法確認有沒有寫到 G2.*請測試人員自己看")
         self.assertNotIn("第 2 列的說明沒有寫到", noted)  # 第 2 列現在是別的 Bug，不能叫他去改
+
+    def row_of_site(self, site, number="1"):
+        """第 2 列換成同說明的一列，站點是 site、編號是 number。"""
+        self.list([number, LISTED[0][1], site, *LISTED[0][3:]], *LISTED[1:])
+
+    def test_the_same_words_on_another_site_is_not_that_row(self):
+        for number in ("1", ""):
+            with self.subTest(number=number):
+                self.setUp()
+                if not number:
+                    self.list(["", *LISTED[0][1:]], *LISTED[1:])
+                self.same_as_a_row()
+                self.decide("yes", "要")
+                self.row_of_site("別的站", number)
+                noted = self.noted()
+                self.assertRegex(noted, "找不到原本那一列.*沒辦法確認有沒有寫到 G2")
+                self.assertNotIn("表單第 2 列的說明沒有寫到", noted)
+
+    def test_a_row_that_only_gained_a_site_is_still_that_row(self):
+        self.same_as_a_row()
+        self.decide("yes", "要")
+        self.row_of_site("示範站/別的站")
+        self.assertIn(self.ON_ROW, self.noted())
 
     def test_the_registered_row_cannot_be_found_any_more(self):
         self.registered()
