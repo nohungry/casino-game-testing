@@ -1276,6 +1276,7 @@ class Devices(Registering):
             self.same()
             for name, other in self.look_alikes(other_number).items():
                 with self.subTest(number=number, name=name):
+                    shutil.rmtree(os.path.join(self.session, "fill"), True)  # 上一種紅了留下的批次，不讓它擋住這一種
                     self.sheet(self.OTHER, rows=[other, *LISTED[1:]])
                     self.not_found()
 
