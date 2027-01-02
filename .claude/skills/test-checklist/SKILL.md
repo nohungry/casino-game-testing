@@ -316,7 +316,7 @@ QUOTE
 ```
 
 - 還沒複查的照 AI 寫的算，不再列成待複查。已經複查過、看到的不同的，照常更正。
-- **沒有複查過的未通過不直接登記 Bug**：`bugs.py propose` 列成要請測試人員決定（`ask`），照「十一」「十二」問他，他說要才登記。複查過而且同意的照舊直接登記。
+- **沒有複查過的未通過不直接登記 Bug**：`bugs.py propose` 列成要請測試人員決定（`ask`），照「十一」「十二」問他，他說要才登記。複查過而且同意的照舊直接登記。同一個問題有一部分複查過、另一款或另一站沒有的：複查過的照舊登記，沒複查的那幾個地方（`undecided`）另外問，登記以後才看到的也要問；他說不要只影響那幾個地方（`bugs.md`「什麼時候登記」）。
 - 報告會寫出他的原話與沒有複查的有幾筆。回報時也要說：這幾筆沒有複查過。
 
 ## 十、填表
@@ -365,7 +365,7 @@ QUOTE
 3. **確定的直接登記**（`state` 是 `to_write`）。每一筆寫成 `<第一站>/bug.json`，再執行：
 
    `python3 scripts/checklist/bugs.py write --session '<第一站>' --before '<名稱>' --file '<第一站>/bug.json'`
-4. **不確定的列給測試人員**（`state` 是 `ask`）：`python3 scripts/checklist/bugs.py ask --session '<第一站>' --provider '<遊戲商>'`，放進「十二」的清單一起問。
+4. **不確定的列給測試人員**（`state` 是 `ask`）：`python3 scripts/checklist/bugs.py ask --session '<第一站>' --provider '<遊戲商>'`，放進「十二」的清單一起問。有 `undecided` 的（確定的部分照舊登記）也在這份清單裡，一起問。
 5. 寫進表單，照 `sheet.md`「登記 Bug」：`bugs.py rows` → 上傳截圖 → 寫 → 重新讀、核對 → `bugs.py done`。
 
 `bug.json` 的寫法如下。問題說明怎麼寫、圖片的規則、在截圖上標紅框的做法，照 [`bugs.md`](bugs.md)：

@@ -12,7 +12,7 @@ import common
 import runs
 import sheet_batch
 import sheet_layout
-from bug_records import BUGS, STATES, read_log
+from bug_records import BUGS, STATES, place_of, read_log
 from common import case_name, in_brackets, join
 
 
@@ -35,7 +35,8 @@ class BugReport:
     def total(self):
         if self.problem:
             return f"Bug：讀不到登記的紀錄（{self.problem}）"
-        counts = [f"{words} {count} 筆" for words, states in self.WORDS.items() if (count := sum(each["state"] in states for each in self.found))]
+        counts = [f"{words} {count} 筆" for words, states in self.WORDS.items()
+                  if (count := sum(each["state"] in states or ("ask" in states and bool(each.get("undecided"))) for each in self.found))]
         return "Bug：" + "；".join([*([join(counts)] if counts else []), *([] if self.usable else ["這一站的結果現在不能用，看到的問題沒有算進來"])] or ["目前沒有看到"])
 
     def lines(self):
@@ -44,18 +45,21 @@ class BugReport:
 
     def where(self, bug):
         """哪幾款遊戲；別站也看到的，連站點一起寫。"""
-        sites = dict.fromkeys(entry["site"] for entry in bug["seen"])
+        left_out = {*bug.get("undecided", ()), *bug.get("refused", ())}  # 沒有算進來的地方另外寫，不列在「已經登記」旁邊
+        sites = dict.fromkeys(entry["site"] for entry in bug["seen"] if place_of(entry) not in left_out)
         return [*(sites if set(sites) - {self.site} else ()), *bug["games"]]
 
     @staticmethod
     def about(bug):
         seen = dict.fromkeys(entry["text"] for entry in bug["seen"]) if bug["state"] == "ask" else ()
-        return [STATES[bug["state"]], bug["why"], *seen, *bug["changed"]]
+        left = [f"{'、'.join(bug[key])} 沒有複查過，{words}" for key, words in (("undecided", "沒有登記，待測試人員決定"), ("refused", "測試人員決定不登記")) if bug.get(key)]
+        return [STATES[bug["state"]], bug["why"], *seen, *bug["changed"], *left]
 
     def decisions(self):
         """測試人員說要不要登記的每一句話。"""
         names = {each["key"]: case_name(each["label"]) for each in self.found}
-        return [f"Bug「{names.get(record['key'], record['key'])}」：{'登記' if record['register'] else '不登記'}「{record['quote']}」" for record in self.decided]
+        part = lambda record: f"（只針對沒有複查的 {'、'.join(record['covers'])}）" if record.get("part") else ""
+        return [f"Bug「{names.get(record['key'], record['key'])}」{part(record)}：{'登記' if record['register'] else '不登記'}「{record['quote']}」" for record in self.decided]
 
 
 class FillReport:

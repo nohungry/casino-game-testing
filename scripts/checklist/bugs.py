@@ -28,6 +28,10 @@ propose 的 state：
   not_a_bug    寫過 not_a_bug，不登記
   same_as      跟表單上的一筆、或這次的另一筆相同，不另外登記
 
+不用再複查（audit.py off）以後，確定的問題裡還有沒複查過的款或站時，propose 多列 undecided（哪裡）：state 不變、確定的部分照舊登記，
+這幾個地方另外在 ask 的 to_decide 與 rows 的 notes 問測試人員。這時的 decide 只管這幾個地方：yes 算進來（已經登記的照 add_site、changed 處理），
+no 不動確定的部分；不登記的列在 refused。
+
 檔案的欄位（* 沒有用到就不寫；不認得的會擋下）：
   finding  provider, game 沒有就 null, place 在哪裡, seen 看到什麼（跟下注有關的，金額、帳號、注單號也寫在這裡）, shots 截圖
   write    key，加上下面其中一種：
@@ -195,7 +199,7 @@ def do_propose(run, a):
 def do_ask(run, a):
     """要決定的、還沒測完的、沒有登記的、登記後有變化的，分開列給測試人員看。"""
     found = [run.shown(one) for one in run.candidates(a.provider).values()]
-    parts = (("ask", "要請你決定要不要登記到 Buglist", [one for one in found if one["state"] == "ask"]),
+    parts = (("ask", "要請你決定要不要登記到 Buglist", [one for one in found if one["state"] == "ask" or one.get("undecided")]),
              ("to_do", "還沒測完，現在不用決定", [one for one in found if one["state"] == "to_do"]),
              ("left_out", "沒有登記，請看一下對不對", [one for one in found if one["state"] in ("not_a_bug", "same_as", "declined")]),
              ("changed", "已經登記，後來有變化", [one for one in found if one["changed"]]))
@@ -213,6 +217,8 @@ def do_ask(run, a):
 def lines_about(number, one):
     """給測試人員看的一個問題。"""
     yield f"{number}. {one['label']}：{'；'.join(filter(None, (STATES[one['state']], one['why'], *one['changed'])))}"
+    if one.get("undecided"):
+        yield f"   {'、'.join(one['undecided'])} 沒有複查過，沒有登記；這幾個地方要不要一起登記（只管這幾個地方，其他的不受影響）"
     for entry in one["seen"]:
         yield f"   {place_of(entry)}　看到：{entry['text']}"
         for shot in entry["shots"]:
@@ -223,6 +229,12 @@ def do_decide(run, a):
     one, _ = run.find(a.key)
     written, register = run.log.written.get(a.key), a.register == "yes"
     texts = list(dict.fromkeys([*([written["text"]] if written and written["way"] == "text" else []), *(entry["text"] for entry in one["seen"])]))
+    # 有確定的部分、還有沒複查過的地方：這次的決定只管那些地方。改口（之前對那些地方說不要，現在說要）也是
+    places = one["undecided"] or (one["refused"] if register else [])
+    if places:
+        run.log.add("decided", key=a.key, register=register, quote=a.quote, covers=places, part=True)
+        print(f"只記在沒有複查過的 {'、'.join(places)}：{'要登記' if register else '不登記'}；其他的部分不受影響")
+        return result_of(run, a.key)
     with common.locked_home():  # 先改共用的紀錄：寫不進去就什麼都不記，再執行一次就好
         run.declined = read_declined()
         if register:
@@ -409,9 +421,12 @@ class Batch:
         self.with_images = folder is not None and "images" in sheet.cols
         self.cells, self.recomputed, self.bugs, self.skipped, self.images = [], [], [], [], {}
         self.devices = {}  # {列: 裝置的提醒}：好幾個問題指到同一列，只提醒一次
+        self.undecided = []  # 確定的問題裡沒複查過、還沒問到決定的地方
         new = []
         for one in [one for provider in run.providers for one in run.candidates(provider).values()]:
             written = run.log.written.get(one["key"])
+            if one["undecided"]:
+                self.undecided.append(f"{one['label']}：{'、'.join(one['undecided'])} 沒有複查過，沒有登記；要不要一起登記，請測試人員決定（ask、decide）")
             if one["state"] == "written" and one["key"] in run.log.registered:
                 self.add_site(one)
             elif one["state"] == "written" and not self.appeared(one, written):
@@ -501,6 +516,7 @@ class Batch:
             yield from (f"之前登記的第 {bug['no']} 號不在表單上了；是測試人員刪掉的話，問他原因，執行 decide --register no，以後才不會再登記"
                         for bug in registered if not self.sheet.row_of(bug["no"]))
         yield from self.devices.values()
+        yield from self.undecided
         lacking = [title for name, title in COLUMNS.items() if name not in cols]
         if lacking:
             yield f"表單沒有這幾欄，沒有寫：{'、'.join(lacking)}"
