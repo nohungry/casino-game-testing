@@ -25,6 +25,7 @@ compare：讀複查代理寫的 readings.json，跟原本的結果比對，寫�
 
 off：測試人員說這次不用再複查。還沒複查的照 AI 寫的算，不再列成待複查；已經複查過、看到的不同的照常要更正。
   報告會寫出他的原話與沒有複查的有幾筆。
+  Bug 不照這個算：沒有複查過的未通過不直接登記，bugs.py 列成要請測試人員決定的（bug_rules.py）。
 
 最後一行輸出：prepare 是 {"ok", "package", "dir", "entries", "planted", "left"}；compare 是 {"ok", "agree", "disagree"}，
 或 {"ok": false, "problems": [代碼]}（代碼的意思見 LABELS）。

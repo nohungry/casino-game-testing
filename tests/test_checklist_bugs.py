@@ -70,6 +70,9 @@ class Registering(unittest.TestCase):
                 shutil.rmtree(os.path.join(session, name), True)
         if os.path.exists(os.path.join(self.home, "declined-bugs.json")):
             os.remove(os.path.join(self.home, "declined-bugs.json"))
+        for session in self.sessions:
+            if os.path.exists(os.path.join(session, "review-off.json")):
+                os.remove(os.path.join(session, "review-off.json"))
         self.list()
 
     # ---- 測到的結果 ----
@@ -362,6 +365,97 @@ class Certain(Registering):
 
     def test_provider_not_in_this_test(self):
         self.refused("沒有遊戲商「乙」", "propose", "--provider", "乙")
+
+
+class ReviewTurnedOff(Registering):
+    """測試人員說這次不用再複查（audit.py off）以後：沒有複查過的未通過不直接登記，請他決定。真的複查過而且同意的照舊。"""
+
+    UNREVIEWED = "測試人員說不用再複查，這裡沒有複查過"
+
+    def off(self):
+        self.done("audit.py", "off", "--session", self.session, stdin="不用再複查了")
+
+    def test_seen_twice_but_never_reviewed(self):
+        self.saw("G1")
+        self.saw("G1")
+        self.off()
+        self.assertEqual(self.state(), ("ask", f"示範站 G1：{self.UNREVIEWED}"))
+        self.not_written(self.UNREVIEWED)
+        self.bug("decide", "--key", KEY, "--register", "yes", stdin="要登記")
+        one = self.candidates()[KEY]
+        self.assertEqual((one["state"], one["games"]), ("to_write", ["G1"]))
+        self.assertEqual(self.write()["state"], "written")
+
+    def test_two_games_once_each_never_reviewed(self):
+        self.saw("G1")
+        self.saw("G2")
+        self.off()
+        self.assertEqual(self.state(), ("ask", f"示範站 G1：{self.UNREVIEWED}；示範站 G2：{self.UNREVIEWED}"))
+        self.not_written(self.UNREVIEWED)
+
+    def test_one_game_reviewed_and_one_not_is_not_reproduced(self):
+        self.saw("G1")
+        self.reviewed()
+        self.saw("G2")
+        self.off()
+        state, why = self.state()
+        self.assertEqual(state, "ask")
+        self.assertIn("G1：只看到一次", why)
+        self.assertIn(f"G2：{self.UNREVIEWED}", why)
+
+    def test_only_one_of_the_two_rows_was_reviewed(self):
+        self.saw("G1")
+        self.reviewed()
+        self.saw("G1")
+        self.off()
+        self.assertEqual(self.state()[0], "ask")
+
+    def test_seen_only_once_is_still_to_be_tested_again(self):
+        self.saw("G1")
+        self.off()
+        state, why = self.state()
+        self.assertEqual(state, "to_do")
+        self.assertIn("只看到一次", why)
+
+    def test_reviewed_and_agreed_is_registered_as_before(self):
+        for games in (("G1", "G1"), ("G1", "G2")):
+            with self.subTest(games):
+                self.setUp()
+                for game in games:
+                    self.saw(game)
+                self.reviewed()
+                self.off()
+                self.assertEqual(self.state(), ("to_write", ""))
+
+    def test_a_game_reviewed_twice_is_registered_without_the_other(self):
+        self.certain()
+        self.saw("G2")
+        self.saw("G2")
+        self.off()
+        one = self.candidates()[KEY]
+        self.assertEqual((one["state"], one["games"]), ("to_write", ["G1"]))
+        self.assertIn(self.UNREVIEWED, [entry["why"] for entry in one["seen"]])
+
+    def test_the_testers_ruling_still_counts(self):
+        for target in (("--game", "G1"), ()):
+            with self.subTest(target):
+                self.setUp()
+                self.saw("G1")
+                self.off()
+                self.ruling("fail", *target)
+                self.assertEqual(self.state()[0], "to_write")
+
+    def test_a_correction_after_a_disagreement_counts_as_reviewed(self):
+        self.saw("G1")
+        self.reviewed("disagree")
+        audits = jsonl(self.session, "audit.jsonl")
+        audits[0]["ts"] = "2000-01-01 00:00:00"  # 不同意記下以後才寫的更正
+        write_text(os.path.join(self.session, "audit.jsonl"), "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in audits))
+        self.assertEqual(add_row(self, self.session, MOTION, platform=self.PLATFORM, verdict="fail", observed=MOVING, target=at("G1"), corrects=[1], note="重看截圖").returncode, 0)
+        self.saw("G2")
+        self.reviewed()
+        self.off()
+        self.assertEqual(self.state(), ("to_write", ""))
 
 
 class Findings(Registering):

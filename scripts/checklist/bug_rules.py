@@ -8,6 +8,7 @@
 
 確定的：同一個對象（一款遊戲、一個入口或整間）未通過兩次以上、需要複查的都複查同意（states.target_state 算成未通過），或測試人員裁決未通過；
 同一項在兩個以上的對象各看到一次、都複查同意的，也算重現過。測試人員裁決不是未通過的不列。
+測試人員說不用再複查（audit.py off）以後，沒有複查過的不算確定，請他決定要不要登記；複查過而且同意的照舊。
 不影響結果的遊戲與入口（替補、第二個會員的）看到的問題一樣算。只由 case 判定的項目，問題列在那個 case，不重複列。
 """
 import difflib
@@ -24,9 +25,10 @@ from states import OPEN, REASON_LABELS, STATE_LABELS, review_of
 from targets import NO_TARGET, WHOLE_PROVIDER, target_name
 
 ONCE, UNAUDITED = "once", "unaudited"
+UNREVIEWED = "unreviewed"  # 測試人員說不用再複查（audit.py off），沒有複查過：要他決定，所以不在 TO_DO
 # 還要再測、再複查，或複查看到的不同、要 AI 自己重看截圖用 corrects 更正的；都不用問測試人員
 TO_DO = (ONCE, UNAUDITED, "auditor_disagrees")
-WHY = {**REASON_LABELS, ONCE: "只看到一次，要再測一次", UNAUDITED: "還沒複查", "excluded": "看到以後，測試人員指定不測", "finding": "不屬於任何項目"}
+WHY = {**REASON_LABELS, ONCE: "只看到一次，要再測一次", UNAUDITED: "還沒複查", UNREVIEWED: "測試人員說不用再複查，這裡沒有複查過", "excluded": "看到以後，測試人員指定不測", "finding": "不屬於任何項目"}
 
 ALIKE = 0.6  # 兩段說明的相似度到這個數字，就當成可能是同一個問題
 MANY_GAMES = 5  # 遊戲比這個數目多時，名稱放在說明的最後一行：排在前面會看不到問題是什麼
@@ -109,7 +111,15 @@ class SiteResults:
                 once = target["reason"] == "fail_not_reproduced"
                 why[name] = self.why_once(failing[name][0]) if once else target["reason"] or target["state"]
         reproduced = [name for name, code in why.items() if code in (None, ONCE)]
-        return {**why, **dict.fromkeys(reproduced)} if len(reproduced) > 1 else why
+        # 不用再複查以後，沒複查過的照 AI 寫的算結果，但不直接算確定：本來會確定的（兩次以上，或兩個對象各一次）改成請測試人員決定
+        unreviewed = [name for name in reproduced if targets[name]["reason"] != "ruled" and self.has_unreviewed(failing.get(name, []))]
+        agreed = [name for name in reproduced if name not in unreviewed]
+        why = {**why, **dict.fromkeys(agreed)} if len(agreed) > 1 else why
+        return {**why, **{name: UNREVIEWED for name in unreviewed if why[name] is None or len(reproduced) > 1}}
+
+    def has_unreviewed(self, rows):
+        """有附截圖、卻沒有複查過的結果列（照常要複查時，這樣的對象是待複查，不會走到確定）。"""
+        return any(row["evidence"] and review_of(row, self.data.audits) is None for row in rows)
 
     def ruling(self, provider, item_id):
         """對整項最新的裁決；沒有就是 None。"""
