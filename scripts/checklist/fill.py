@@ -29,6 +29,7 @@ results：用剛讀的內容重新找每一項在哪一列（列移動過也找�
     統計的公式不寫；寫完以後跟算出來的個數不同，sheet_batch.py check 只提醒，不停下。
   - test case 寫這一站的欄：PASS、FAIL、無此功能；報表類的項目沒有這個功能，而且分頁裡出現過「無此報表」時寫它。分頁裡沒有「無法測試」這種寫法時，無法測試的留空。
   - 測手機版時不寫 test case：那裡一站只有一欄，是電腦版的結果。supplements 也不能用。
+    只抽測幾項 case 的站，手機版的結果因此沒有格子可填：notes 列出是哪一站、哪幾項與結果（status 與報告也有）。
   - 只抽測「其他站」那幾項 case 的站，寫在那一列的每一個站點欄，不填全檢表。
   - 還沒有確定結果的留空，列出原因。以前自己寫的、現在變了的換成新的；別人寫的不動，列出來。隱藏的列不填，列出來。
 
@@ -397,6 +398,17 @@ def tabs_to_fill(form, provider):
     return [*([] if form.sampled else [checklist_fill]), *([cases_fill] if has_cases else [])]
 
 
+def no_cell_notes(form, provider, results):
+    """抽測站的手機版：全檢表不填這一站，test case 分頁一站只有一欄、是電腦版的。這幾項的結果表單沒有格子可填，要說出來，不能無聲漏掉。"""
+    if form.platform == PC or not form.sampled:
+        return []
+    index = build_snapshot.index_items(form.snapshot)
+    listed = "、".join(f"{common.fill_name(index[item_id]['label'], provider['name'])}（{reason_of(state)}）" for item_id, state in results["cases"].items() if item_id in form.sampled)
+    if not listed:
+        return []
+    return [f"{form.site.label} {provider['name']} 的手機版結果，表單沒有格子可填，沒有寫：{listed}。這一站只抽測指定的 Case，Case 分頁一站只有一欄（電腦版的）；請把這幾項的結果直接告訴測試人員"]
+
+
 LISTED = {"conflicts": "表單上已經有別的內容，沒有寫", "hidden": "沒有填", "by_others": "沒有結果，表單上的字不是程式寫的，沒有動", "no_result": "還沒有結果，留空白"}
 
 
@@ -428,7 +440,7 @@ def do_results(a):
     results = status.build(a.session)["providers"][provider["name"]]
     found = [each(form, provider, results) for each in tabs_to_fill(form, provider)]
     batches = make(a.session, list(filter(None, (each.write() for each in found))))
-    tabs, notes = [each.about() for each in found], [note for each in found for note in each.grid.notes]
+    tabs, notes = [each.about() for each in found], [*(note for each in found for note in each.grid.notes), *no_cell_notes(form, provider, results)]
     for about in tabs:
         tell_tab(about)
     tell_notes(notes)
@@ -882,6 +894,7 @@ def progress(session, built):
     except Refused as e:
         return {"tabs": tabs, "records": records, "problems": list(e.args), "notes": notes}
     for provider in form.lists["providers"]:
+        notes += no_cell_notes(form, provider, built["providers"][provider["name"]])
         for each in tabs_to_fill(form, provider):
             try:
                 found = each(form, provider, built["providers"][provider["name"]])

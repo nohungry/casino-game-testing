@@ -882,6 +882,41 @@ class Results(Filling):
         about, _ = self.results()
         self.assertEqual((about["filled"], about["to_write"], self.out["batches"]), (5, 0, []))
 
+    def sampled_site(self, phone):
+        """抽測站「乙站」只測「其他站」那個 case；phone 是手機版的那一次。回傳那一站的資料夾。"""
+        cases = [CASES[0], ("其他站抽測", "乙站", "", *CASES[1][3:]), CASES[2]]
+        self.open({**whole_form(), "32": ("測試案例-甲", cases_rows(cases, sites=("丙站", "示範站")))}, case_rows=cases_rows(cases, sites=("丙站", "示範站")))
+        if phone:
+            self.on_phone()
+        self.laid_out()
+        second = Sites.add_site(self, "乙站", only=["case/2"])
+        self.have({"廠商入口圖#1": "pass", "case/1": "pass", "case/2": "fail"})
+        return second
+
+    def no_cell(self, notes):
+        return [note for note in notes if "沒有格子可填" in note]
+
+    def test_a_sampled_site_on_the_phone_says_what_has_no_cell(self):
+        """抽測站的手機版結果，全檢表不填、test case 分頁一站只有一欄是電腦版的：要說出來是哪一站、哪幾項，不能只說沒有要寫的。"""
+        second = self.sampled_site(phone=True)
+        out = self.fill("results", "--provider", "甲", session=second)
+        self.assertEqual((out["batches"], out["tabs"]), ([], []))
+        note, = self.no_cell(out["notes"])
+        self.assertRegex(note, "^乙站 甲 的手機版結果，表單沒有格子可填.*每款遊戲.*（未通過）.*告訴測試人員")
+        self.assertNotIn("廠商入口圖", note)  # 那一站不測的不列
+        self.assertIn(f"提醒：{note}", self.printed)
+        self.assertEqual(self.no_cell(self.fill("status", session=second)["notes"]), [note])  # 報告用的是同一份
+
+    def test_a_site_with_a_cell_is_not_told_there_is_none(self):
+        """對照：電腦版的抽測站有欄位可以寫；手機版的主測站寫在全檢表。"""
+        second = self.sampled_site(phone=False)
+        self.again("測試案例-甲", second)
+        out = self.fill("results", "--provider", "甲", session=second)
+        self.assertEqual((len(out["batches"]), self.no_cell(out["notes"])), (1, []))
+        self.on_phone()
+        self.again("電子")
+        self.assertEqual(self.no_cell(self.fill("results", "--provider", "甲")["notes"]), [])
+
     def test_the_mobile_version_is_written_in_the_mobile_column_only(self):
         """test case 分頁一站只有一欄，是電腦版的結果：測手機版時不讀也不寫。"""
         self.open(whole_form([("乙", "PC"), ("乙", "MOBILE"), ("甲", "PC"), ("甲", "MOBILE")]), columns=["乙", "甲"])
