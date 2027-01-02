@@ -57,7 +57,7 @@ no 不動確定的部分；不登記的列在 refused。
 
 最後一行輸出 {"ok": true, …}：
   finding {"key"}；write {"key", "state", "text", "reminders": [提醒，沒有是 []]}；decide {"key", "state", "text"}；ask {"to_decide": [key], "file"}；
-  propose {"candidates": [{"key", "label", "state", "why", "games", "sites", "other_sites", "seen", "changed"}], "sites": 不能用的站與原因}；
+  propose {"candidates": [{"key", "label", "state", "why", "games", "sites", "other_sites", "seen", "changed"，有的話再加 "undecided", "refused"}], "sites": 不能用的站與原因}；
   rows {"batch": 編號，沒有要寫的是 null, "bugs", "upload": {"folder", "files"},
         "image_cells": [{"cell", "add"}], "skipped": 這次沒有寫的與原因, "notes"}；
   done {"registered", "not_registered"}
@@ -231,7 +231,7 @@ def do_decide(run, a):
     written, register = run.log.written.get(a.key), a.register == "yes"
     texts = list(dict.fromkeys([*([written["text"]] if written and written["way"] == "text" else []), *(entry["text"] for entry in one["seen"])]))
     # 有確定的部分、還有沒複查過的地方：這次的決定只管那些地方。改口（之前對那些地方說不要，現在說要）也是
-    places = one["undecided"] or (one["refused"] if register else [])
+    places = [] if one["state"] in ("ask", "declined") else one["undecided"] or (one["refused"] if register else [])
     if places:
         run.log.add("decided", key=a.key, register=register, quote=a.quote, covers=places, part=True)
         print(f"只記在沒有複查過的 {'、'.join(places)}：{'要登記' if register else '不登記'}；其他的部分不受影響")

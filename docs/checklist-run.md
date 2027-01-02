@@ -725,7 +725,7 @@ Bug 的紀錄都放在第一站的資料夾；`findings.jsonl` 各站記各站�
 
 ### bugs-&lt;遊戲商&gt;.json
 
-`bugs.py ask` 每次重寫：`provider`、`generated_at`，以及四組問題：`ask` 要請測試人員決定的、`to_do` 還沒測完的、`left_out` 沒有登記的（不算 Bug、跟另一筆相同、決定過不登記）、`changed` 登記以後有變化的。每一個問題：`key`、`label`、`state`、`why` 說明、`games`、`sites`、`other_sites` 還沒算在這個問題裡的站現在的情況、`changed` 登記以後變了的地方、`seen[]` 每一處看到的（`site`、`target`、`text`、`shots`、`why`）。
+`bugs.py ask` 每次重寫：`provider`、`generated_at`，以及四組問題：`ask` 要請測試人員決定的、`to_do` 還沒測完的、`left_out` 沒有登記的（不算 Bug、跟另一筆相同、決定過不登記）、`changed` 登記以後有變化的。每一個問題：`key`、`label`、`state`、`why` 說明、`games`、`sites`、`other_sites` 還沒算在這個問題裡的站現在的情況、`changed` 登記以後變了的地方、`seen[]` 每一處看到的（`site`、`target`、`text`、`shots`、`why`）。確定的問題裡有沒複查過的款或站時，那個問題另有 `undecided`（還沒問到決定的地方，整個問題也列在 `ask` 那一組）；說過不登記的那些地方列在 `refused`。兩欄沒有東西時不寫。
 
 ### declined-bugs.json
 

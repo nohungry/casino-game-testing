@@ -167,6 +167,8 @@ class Run:
             self.merge(one, found)
         for one in found.values():
             one["state"], one["why"] = self.state_of(one, found)
+            if one["state"] in ("ask", "declined"):  # 整個問題還要決定（或決定過不登記）：決定是對整個問題的，不分部分
+                one["undecided"] = []
         return found
 
     def find(self, key):

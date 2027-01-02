@@ -570,6 +570,34 @@ class ReviewTurnedOff(Registering):
         self.assertEqual(state, "ask")
         self.assertIn("G2", why)
 
+    def test_a_correction_nobody_reviewed_is_not_taken_as_unreviewed(self):
+        """複查不同意以後寫的更正本來就不用複查：它沒有任何複查紀錄，有沒有執行 off 都照確定的算。"""
+        for turned_off in (False, True):
+            with self.subTest(off=turned_off):
+                self.setUp()
+                self.saw("G1")
+                self.reviewed("disagree")
+                audits = jsonl(self.session, "audit.jsonl")
+                audits[0]["ts"] = "2000-01-01 00:00:00"
+                write_text(os.path.join(self.session, "audit.jsonl"), "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in audits))
+                self.saw("G2")
+                self.reviewed()
+                self.assertEqual(add_row(self, self.session, MOTION, platform=self.PLATFORM, verdict="fail", observed=MOVING, target=at("G1"), corrects=[1], note="重看截圖").returncode, 0)
+                self.assertEqual(len(jsonl(self.session, "audit.jsonl")), 2)  # 更正那一筆沒有複查紀錄
+                if turned_off:
+                    self.off()
+                self.assertEqual((self.state(), self.undecided()), (("to_write", ""), []))
+
+    def test_declined_in_another_test_is_decided_as_a_whole(self):
+        """整個問題因為以前的決定而不登記時，說一次要登記就要算數，不能只記到沒複查的那幾個地方。"""
+        self.certain()
+        self.off()
+        self.another_game()
+        self.declined_earlier(item_hash=self.item_hash(), texts=[f"轉軸：{STILL}"])
+        self.assertEqual((self.one()["state"], self.undecided()), ("declined", []))
+        self.decide("yes", "這次要登記")
+        self.assertEqual((self.one()["state"], self.one()["games"]), ("to_write", ["G1", "G2"]))
+
     def test_all_reviewed_is_not_asked(self):
         self.certain()
         self.certain("G2")
@@ -1872,6 +1900,21 @@ class ReviewTurnedOffSites(Registering):
         self.assertEqual(self.seen_unreviewed_on_the_other_site(True)["state"], "registered")
         self.bug("decide", "--key", KEY, "--register", "yes", stdin="要")
         self.assertEqual(self.candidates()[KEY]["state"], "add_site")
+
+    def report(self):
+        import form_report
+
+        with mock.patch.object(common, "home_dir", return_value=self.home):
+            return "".join(form_report.BugReport(self.first, "甲", "甲站", usable=True).lines())
+
+    def test_the_report_does_not_say_the_other_site_is_registered(self):
+        self.seen_unreviewed_on_the_other_site(True)
+        for words in ("沒有登記，待測試人員決定", "測試人員決定不登記"):
+            with self.subTest(words):
+                found = self.report()
+                self.assertNotRegex(found, "（[^）]*乙站[^）]*）")
+                self.assertIn(f"乙站 G1 沒有複查過，{words}", found)
+                self.bug("decide", "--key", KEY, "--register", "no", stdin="乙站不用") if words.startswith("沒有登記") else None
 
     def test_say_no(self):
         self.seen_unreviewed_on_the_other_site(True)
