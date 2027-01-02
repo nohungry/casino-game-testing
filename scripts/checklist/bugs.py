@@ -6,7 +6,8 @@
   python3 scripts/checklist/bugs.py finding --session <資料夾> --file <檔案>                     記下不屬於任何項目的問題
   python3 scripts/checklist/bugs.py propose --session <資料夾> --provider <遊戲商>               列出看到的每一個問題與現在的狀態；不寫檔
   python3 scripts/checklist/bugs.py ask     --session <資料夾> --provider <遊戲商>               印出要請測試人員決定的，並存成 bugs-<遊戲商>.json
-  python3 scripts/checklist/bugs.py decide  --session <資料夾> --key <key> --register yes|no     測試人員的決定；原話由標準輸入送
+  python3 scripts/checklist/bugs.py decide  --session <資料夾> --key <key> --register yes|no [--place <地方>]… [--whole]
+                                                                     測試人員的決定；原話由標準輸入送
   python3 scripts/checklist/bugs.py write   --session <資料夾> --before <擷取檔> --file <檔案>   寫一個問題的說明與截圖；再寫一次就換掉
   python3 scripts/checklist/bugs.py rows    --session <資料夾> --before <擷取檔>                 把寫好的做成一批，列出要上傳的截圖
   python3 scripts/checklist/bugs.py done    --session <資料夾> --batch <編號>                    那一批核對以後，列出登記了哪幾筆
@@ -29,9 +30,14 @@ propose 的 state：
   same_as      跟表單上的一筆、或這次的另一筆相同，不另外登記
 
 不用再複查（audit.py off）以後，確定的問題裡還有沒複查過的款或站時，propose 多列 undecided（哪裡）：state 不變、確定的部分照舊登記，
-這幾個地方另外在 ask 的 to_decide 與 rows 的 notes 問測試人員。這時的 decide 只管這幾個地方：yes 算進來（已經登記的照 add_site、changed 處理），
-no 不動確定的部分；不登記的列在 refused。
-已經登記的那一條不改說明：說要登記的遊戲說明裡沒有的，decide 印出來、rows 的 notes 也列，由測試人員自己在表單補。
+這幾個地方另外在 ask 的 to_decide 與 rows 的 notes 問測試人員。不登記的列在 refused。
+
+decide 怎麼算：
+  整個問題是 ask、declined、to_do（沒有確定的部分）：決定是對整個問題的，不寫 --place。
+  有確定的部分：只記沒複查過的地方。--place 照 undecided 列的寫、可以寫好幾次，沒有寫就是 undecided 全部；答案不同的地方分開執行。
+    已經回答過的地方用 --place 改答案；沒寫 --place 的 yes 不會把之前說不要的帶回來。
+    沒有還要問的地方時，no 擋下、什麼都不記。整筆不登記（例如表單那一列被測試人員刪掉）要加 --whole。
+說要登記而那一列（這次登記的，或 same_as 寫列號的）還沒寫到的遊戲、站，decide 與 rows 的 notes 會列出，由測試人員自己在表單補。
 
 檔案的欄位（* 沒有用到就不寫；不認得的會擋下）：
   finding  provider, game 沒有就 null, place 在哪裡, seen 看到什麼（跟下注有關的，金額、帳號、注單號也寫在這裡）, shots 截圖
@@ -77,7 +83,7 @@ import runs
 import sheet_batch
 import sheet_capture
 from bug_records import FINDINGS, NOT_A_BUG, REGISTERING, STATES, Run, finding_key, place_of, read_declined, said_before, save_declined
-from bug_rules import COLUMNS, Buglist, alike, bet_lines, full_text
+from bug_rules import COLUMNS, UNREVIEWED, Buglist, alike, bet_lines, full_text
 from checks_append import is_image
 from common import Refused, norm
 from shapes import is_one_line, is_texts
@@ -229,15 +235,21 @@ def lines_about(number, one):
 def do_decide(run, a):
     one, _ = run.find(a.key)
     written, register = run.log.written.get(a.key), a.register == "yes"
-    texts = list(dict.fromkeys([*([written["text"]] if written and written["way"] == "text" else []), *(entry["text"] for entry in one["seen"])]))
-    # 有確定的部分、還有沒複查過的地方：這次的決定只管那些地方。改口（之前對那些地方說不要，現在說要）也是
-    places = [] if one["state"] in ("ask", "declined") else one["undecided"] or (one["refused"] if register else [])
+    places = places_asked(one, register, a.place or [], a.whole)
     if places:
         run.log.add("decided", key=a.key, register=register, quote=a.quote, covers=places, part=True)
         print(f"只記在沒有複查過的 {'、'.join(places)}：{'要登記' if register else '不登記'}；其他的部分不受影響")
-        for line in lacking_games(run, run.find(a.key)[0]):
+        bug = run.log.registered.get(a.key)
+        written_there = [place for place in places if bug and not register and place.split(" ", 1)[-1] in bug["games"]]
+        if written_there:
+            print(f"注意：{'、'.join(written_there)} 已經寫在第 {bug['no']} 號的說明裡；程式不改，要拿掉請測試人員自己改")
+        for line in lacking(run, run.find(a.key)[0]):
             print(f"注意：{line}")
         return result_of(run, a.key)
+    if a.whole:
+        cancelled = dict.fromkeys([*(place_of(entry) for entry in one["counted"]), *one["undecided"]])
+        print(f"整個問題不登記，一起取消：{'、'.join(cancelled) or one['label']}")
+    texts = list(dict.fromkeys([*([written["text"]] if written and written["way"] == "text" else []), *(entry["text"] for entry in one["seen"])]))
     with common.locked_home():  # 先改共用的紀錄：寫不進去就什麼都不記，再執行一次就好
         run.declined = read_declined()
         if register:
@@ -251,15 +263,79 @@ def do_decide(run, a):
     return result_of(run, a.key)
 
 
-def lacking_games(run, one):
-    """已經登記（或做成一批）的那一條，沒複查的部分說要登記以後，說明裡還沒有的遊戲。程式不改已經寫好的說明，要由測試人員補。"""
-    key = one["key"]
-    bug = run.log.registered.get(key) or next((each for bugs in run.log.pending.values() for each in bugs if each["key"] == key), None)
+def places_asked(one, register, given, whole):
+    """這次的決定只管哪幾個沒複查過的地方；空的是對整個問題。不能照給的做就丟 Refused，什麼都不記。
+
+    有確定的部分（整個問題不是 ask、declined，也不是還沒測完）時，沒複查過的地方一個一個記，取消整筆要明確加 --whole。
+    """
+    if whole and (given or register):
+        raise Refused("--whole 是整筆不登記：不能跟 --place 一起寫" if given else "--whole 只用在 --register no")
+    if whole or one["state"] in ("ask", "declined", "to_do"):
+        if given:
+            raise Refused(f"{one['label']}：這個決定是對整個問題的，不要寫 --place")
+        return []
+    answerable = list(dict.fromkeys(place_of(entry) for entry in one["seen"] if entry["why"] == UNREVIEWED))
+    can = f"可以寫的：{'、'.join(answerable)}" if answerable else "沒有可以寫的地方"
+    wrong = [place for place in map(norm, given) if place not in answerable]
+    if wrong:
+        raise Refused(f"沒有「{'、'.join(wrong)}」這個可以回答的地方；{can}")
+    places = list(dict.fromkeys(map(norm, given))) or one["undecided"]
+    if places:
+        return places
+    if not register:
+        raise Refused(f"{one['label']}：沒有還要問的地方，已經確定的部分不會因為這一次的 no 取消，什麼都沒有記。整筆不登記加 --whole；要改某個地方的答案加 --place（{can}）")
+    if one["refused"]:
+        raise Refused(f"{one['label']}：沒有還要問的地方；之前說不登記的要改成登記，加 --place（{can}）")
+    return []
+
+
+def mentions(text, name):
+    """說明裡有沒有寫到這款遊戲：G1 不算寫在 G10 裡。"""
+    return re.search(rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])", text) is not None
+
+
+def same_row(run, sheet, provider, no, text, owner):
+    """原本說明是 text、編號是 no、遊戲商欄是 owner 的那一列，補過字以後現在在第幾列；認不出來是 None。
+
+    原本寫到的名稱都還在、問題本身一樣才算：只比問題本身的話，同一個問題的另一款遊戲會認成它。
+    """
+    names = run.names(provider)
+    original = [name for name in names if mentions(text, name)]
+    rows = [sheet.row_of(no)] if no else sheet.bugs
+    found = [row for row in rows if row and sheet.text(row, "provider") == owner and all(mentions(sheet.text(row, "text"), name) for name in original)
+             and problem_only(sheet.text(row, "text"), names) == problem_only(text, names)]
+    return found[0] if len(found) == 1 else None
+
+
+def lacking(run, one, sheet=None):
+    """沒複查的部分說要登記，而表單上那一列（這次登記的，或 same_as 寫列號的既有列）還沒寫到的。程式不改寫好的列，要由測試人員補。
+
+    sheet 是剛讀的 Buglist；沒有就照記下的說明。那一列現在已經有的不列。
+    """
+    key, written = one["key"], run.log.written.get(one["key"])
     said_yes = {place for record in run.log.parts.get(key, []) if record["register"] for place in record["covers"]}
-    games = list(dict.fromkeys(entry["game"] for entry in one["counted"] if entry["game"] and place_of(entry) in said_yes))
-    missing = [game for game in games if bug and game not in bug["games"]]
-    if missing:
-        yield f"第 {bug['no']} 號的說明沒有寫到 {'、'.join(missing)}（測試人員說要登記）；程式不改已經寫好的說明，請測試人員自己在表單那一條補上"
+    entries = [entry for entry in one["counted"] if place_of(entry) in said_yes]
+    if not entries:
+        return
+    games = list(dict.fromkeys(entry["game"] for entry in entries if entry["game"]))
+    bug = run.log.registered.get(key) or next((each for bugs in run.log.pending.values() for each in bugs if each["key"] == key), None)
+    if bug:
+        row = sheet and same_row(run, sheet, one["provider"], str(bug["no"]), " ".join(bug["text"].split("\n")), one["provider"])
+        text = sheet.text(row, "text") if row else bug["text"]
+        missing = [game for game in games if game not in bug["games"] and not mentions(text, game)]
+        if missing:
+            yield f"第 {bug['no']} 號的說明沒有寫到 {'、'.join(missing)}（測試人員說要登記）；程式不改已經寫好的說明，請測試人員自己在表單那一條補上"
+    elif written and written["way"] == "same_as" and isinstance(written["same_as"], int):
+        number, text, listed = written["same_as"], written["text"], written.get("listed")
+        row = sheet and listed and same_row(run, sheet, one["provider"], listed["no"], text, listed["provider"])
+        sites = listed and listed["site"]
+        if row:
+            number, text, sites = row, sheet.text(row, "text"), bug_rules.sites_in(sheet.text(row, "site"))
+        missing = [game for game in games if not mentions(text, game)]
+        if sites is not None:
+            missing += list(dict.fromkeys(entry["site"] for entry in entries if norm(entry["site"]) not in sites))
+        if missing:
+            yield f"表單第 {number} 列的說明沒有寫到 {'、'.join(missing)}，請測試人員自己補（測試人員說要登記；程式不改表單上已經有的那一列）"
 
 
 def result_of(run, key):
@@ -439,7 +515,7 @@ class Batch:
         new = []
         for one in [one for provider in run.providers for one in run.candidates(provider).values()]:
             written = run.log.written.get(one["key"])
-            self.undecided += lacking_games(run, one)
+            self.undecided += lacking(run, one, sheet)
             if one["undecided"]:
                 self.undecided.append(f"{one['label']}：{'、'.join(one['undecided'])} 沒有複查過，沒有登記；要不要一起登記，請測試人員決定（ask、decide）")
             if one["state"] == "written" and one["key"] in run.log.registered:
@@ -543,7 +619,7 @@ class Batch:
         if self.sheet.hidden:
             yield f"{self.sheet.hidden_text()}，沒有比對內容是否重複"
         else:
-            yield from (f"之前登記的第 {bug['no']} 號不在表單上了；是測試人員刪掉的話，問他原因，執行 decide --register no，以後才不會再登記"
+            yield from (f"之前登記的第 {bug['no']} 號不在表單上了；是測試人員刪掉的話，問他原因，執行 decide --register no --whole，以後才不會再登記"
                         for bug in registered if not self.sheet.row_of(bug["no"]))
         yield from self.devices.values()
         yield from self.undecided
@@ -621,6 +697,9 @@ def build_parser():
     action("propose", do_propose, "列出看到的每一個問題與狀態", writes=False, provider=provider)
     action("ask", do_ask, "整理給測試人員決定的", writes=False, provider=provider)
     action("decide", do_decide, "測試人員的決定；原話由標準輸入送", key={"help": "哪一個問題"}, register={"choices": ("yes", "no"), "help": "要不要登記"})
+    decide = actions.choices["decide"]
+    decide.add_argument("--place", action="append", help="只管哪一個沒複查過的地方（照 undecided 列的）；可以寫好幾次")
+    decide.add_argument("--whole", action="store_true", help="有確定部分的問題整筆不登記")
     action("write", do_write, "寫一個問題的說明與截圖", before=before, file=file)
     action("rows", do_rows, "把寫好的做成一批", before=before)
     action("done", do_done, "列出那一批登記了哪幾筆", writes=False, batch={"type": int, "help": "批次的編號"})
