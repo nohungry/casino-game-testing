@@ -88,6 +88,53 @@ class Case(unittest.TestCase):
         return r.stdout
 
 
+
+class AgentSettings(Case):
+    """上層代理的設定 AI 不改：計畫寫著改在代理的、或要改的對象是計畫裡的上層代理，open 都擋下。"""
+
+    def plan(self):
+        write_json(os.path.join(self.session, "plan.json"), {"members": [{"name": "member01", "role": "main", "agent": self.agent}],
+                                                            "settings": [{"id": "S1", "timing": "test", "level": "member", "target": "member01"},
+                                                                         {"id": "S2", "timing": "prepare", "level": "agent", "target": "agent01"},
+                                                                         {"id": "S3", "timing": "test", "level": "site", "target": "9001"},
+                                                                         {"id": "S4", "timing": "test", "level": "bill", "target": None}]})
+
+    agent = "agent01"
+
+    def opened(self, **over):
+        self.plan()
+        return self.do("open", *HOSTS, "--file", request(self, self.session, **over))
+
+    def test_refused(self):
+        for name, over in (("planned_at_the_agent", dict(setting="S2", target="甲的代理")), ("target_is_the_agent", dict(target="agent01")),
+                           ("written_another_way", dict(target=" Agent01 ")), ("not_restored_either", dict(target="agent01", restore=False))):
+            with self.subTest(name):
+                r = self.opened(**over)
+                self.assertEqual(r.returncode, 2, r.stdout)
+                self.assertRegex(r.stderr, "上層代理的設定由測試人員")
+                self.assertFalse(os.path.exists(os.path.join(self.session, "settings-journal.jsonl")))
+
+    def test_the_member_is_still_allowed(self):
+        self.assertEqual(self.opened().returncode, 0)
+
+    def test_a_member_setting_takes_only_the_target_the_plan_wrote(self):
+        """改會員的那一筆，對象寫成別的字就擋：計畫沒寫上層代理、代理寫在一句話裡、或是更上層的代理，程式認不出是代理。"""
+        for agent in ("agent01", None):
+            # 全形寫的代理帳號、更上一層的代理（計畫沒有寫到）一樣擋
+            for target in ("agent01（member01 的上層代理）", "代理 agent01", "ａｇｅｎｔ０１", "master99", "member01（會員）", "ｍｅｍｂｅｒ０１", "member02"):
+                with self.subTest(agent=agent, target=target):
+                    self.agent = agent
+                    r = self.opened(target=target)
+                    self.assertEqual(r.returncode, 2, r.stdout)
+                    self.assertRegex(r.stderr, "照抄計畫那一筆的 target")
+                    self.assertFalse(os.path.exists(os.path.join(self.session, "settings-journal.jsonl")))
+
+    def test_the_usual_ways_of_writing_the_target(self):
+        for over in (dict(target="member01"), dict(target=" Member01 "), dict(setting="S3", target="9001/1"), dict(setting="S4", target="B1001")):
+            with self.subTest(over=over):
+                self.assertEqual(self.opened(**over).returncode, 0)
+
+
 class RecordTest(Case):
     """應該記得下來的。原本要先開導航限制、先把全部設定讀一次、先有一注確認過會員、同一時間只能有一種測試設定，現在都不用。"""
 
@@ -176,6 +223,13 @@ class RefusedTest(Case):
             with self.subTest(name):
                 self.assertIn(next(iter(over)), self.refuse_open("bad_shape", **over))
         self.open(note="", restore=True, cells=[{"name": "備註", "from": "", "to": ""}])  # 對照：原本是空的值、沒寫 note 都可以
+
+    def test_the_agent_is_for_the_tester(self):
+        """上層代理的設定由測試人員設定：AI 記不下來，就不會改。"""
+        write_json(os.path.join(self.session, "plan.json"), {"members": [{"name": "member01", "role": "main", "agent": "agent01"}],
+                                                            "settings": [{"id": "S1", "timing": "test", "level": "member", "target": "member01"}]})
+        self.refuse_open("agent_setting", target="agent01")
+        self.refuse_open("target_differs", target="member02")
 
     def test_file_that_cannot_be_read(self):
         folder = temp_dir(self)

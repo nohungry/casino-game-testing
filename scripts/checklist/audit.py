@@ -5,6 +5,7 @@
 用法：
   python3 scripts/checklist/audit.py prepare --session <測試階段資料夾>
   python3 scripts/checklist/audit.py compare --session <測試階段資料夾> --package <編號>
+  python3 scripts/checklist/audit.py off     --session <測試階段資料夾>   （原話由標準輸入送）
 
 prepare：把還沒複查的結果做成一包 audit/package-<編號>/。算數而且有附截圖的都要複查：下注的（金額只有複查會再算一次）與未通過的。
   沒有附截圖的不複查，複查看不到東西（checks_validate 的 needs_audit）。有附截圖而不用複查的只有一種：這一筆更正（corrects）的結果列複查不同意過，而且這一筆是那一次不同意記下以後才寫的；它就是 AI 重看截圖以後寫的。
@@ -22,6 +23,10 @@ compare：讀複查代理寫的 readings.json，跟原本的結果比對，寫�
   - 不同意的只記錄，不改原本的結果；那個對象會變成沒測，由執行的代理重看截圖，用 corrects 再寫一筆。
     每一筆紀錄的 ts 是記下的時間：晚於它才寫的更正才當成複查過（同一秒的不算）。
 
+off：測試人員說這次不用再複查。還沒複查的照 AI 寫的算，不再列成待複查；已經複查過、看到的不同的照常要更正。
+  報告會寫出他的原話與沒有複查的有幾筆。
+  Bug 不照這個算：沒有複查過的未通過不直接登記，bugs.py 列成要請測試人員決定的（bug_rules.py）。
+
 最後一行輸出：prepare 是 {"ok", "package", "dir", "entries", "planted", "left"}；compare 是 {"ok", "agree", "disagree"}，
 或 {"ok": false, "problems": [代碼]}（代碼的意思見 LABELS）。
 退出碼：0 成功；1（compare）這包不算；2 檔案讀不到，或 readings.json 不是一筆一筆的判讀。
@@ -35,7 +40,7 @@ import build_snapshot
 import checks_validate
 import common
 import kinds
-from checks_validate import AUDITS, CHECKS
+from checks_validate import AUDITS, CHECKS, REVIEW_OFF
 from common import Refused
 from shapes import has_shape, is_list_of, is_text, is_texts
 from states import review_of
@@ -250,6 +255,13 @@ def do_compare(a):
     return common.EXIT_OK
 
 
+def do_off(a):
+    quote = common.read_words()
+    common.write_json_atomic(os.path.join(a.session, REVIEW_OFF), {"schema": 1, "quote": quote, "ts": common.now_ts()})
+    common.emit({"ok": True})
+    return common.EXIT_OK
+
+
 def main(argv=None):
     common.setup_io()
     ap = common.ArgParser(description=__doc__.split("\n")[0])
@@ -261,6 +273,9 @@ def main(argv=None):
     p.add_argument("--session", required=True, help="session_init.py 建立的資料夾")
     p.add_argument("--package", required=True, type=int, help="第幾包")
     p.set_defaults(do=do_compare)
+    p = actions.add_parser("off", help="測試人員說這次不用再複查")
+    p.add_argument("--session", required=True, help="session_init.py 建立的資料夾")
+    p.set_defaults(do=do_off)
     a = ap.parse_args(argv)
     try:
         with common.locked(a.session):

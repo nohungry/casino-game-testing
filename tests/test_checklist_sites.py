@@ -358,7 +358,7 @@ class Sites(unittest.TestCase):
 
 
 class Accounts(unittest.TestCase):
-    """accounts：測試中才知道的帳號（多半是會員的上層代理）加進這一站與這次測試，AI 才能自己改它的設定。"""
+    """accounts：測試中才知道的帳號（例如 AI 新建的第二個會員）加進這一站與這次測試，AI 才能自己改它的設定。上層代理不用加。"""
 
     ENV = GOOD_ENV.replace("TEST_ACCOUNTS=member01,agent01", "TEST_ACCOUNTS=member01") + "OTHER_PRIVATE=hunter2\n"
 
@@ -393,15 +393,15 @@ class Accounts(unittest.TestCase):
         written = self.files()
         self.assertEqual((self.go("agent01"), self.files()), ((0, {"ok": True, "accounts": ["member01", "agent01"]}), written))  # 已經有的：什麼都不改
 
-    def test_the_plan_may_change_the_agent_only_after_it_is_added(self):
-        """沒有加以前，計畫改這個代理會被擋下；加了以後，記下的開始不再算數，要重新記一次。"""
+    def test_the_plan_may_change_a_new_account_only_after_it_is_added(self):
+        """沒有加以前，計畫改這個會員（例如新建的第二個會員）會被擋下；加了以後，記下的開始不再算數，要重新記一次。"""
         mk_plan(self.session)
         approve(self, self.session, self.home)
         self.assertEqual(self.codes(), [])
-        mk_plan(self.session, settings=[setting(setting="provider_switch", level="agent", target="agent01", timing="prepare", items=[], page="代理管理", to="甲改成開，測完改回關")])
+        mk_plan(self.session, settings=[setting(setting="bet_ban", level="member", target="member02", timing="prepare", items=[], page="會員管理", to="禁止下注改成關，測完改回開")])
         check = lambda: call("plan_validate.py", "--session", self.session, home=self.home)
         self.assertNotEqual(check().returncode, 0)
-        self.assertEqual(self.go("agent01")[0], 0)
+        self.assertEqual(self.go("member02")[0], 0)
         self.assertEqual(check().returncode, 0, check().stderr)
         self.assertIn("config_changed", self.codes())
         approve(self, self.session, self.home, replace=True)

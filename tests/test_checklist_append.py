@@ -49,6 +49,14 @@ class Append(unittest.TestCase):
         self.assertNotEqual(a["ts"], "2020-01-01 00:00:00")
         self.assertEqual(a["seq"], 1)
 
+    def test_the_platform_of_a_row_is_the_one_of_the_plan(self):
+        s, home = std_session(self)
+        rewrite(s, lambda info: info.update(platform="MOBILE"), "session.json")
+        mk_plan(s, platform="MOBILE")
+        approve(self, s, home)
+        self.assertEqual([add_row(self, s, "case/1", platform=platform).returncode for platform in ("PC", "MOBILE")], [2, 0])
+        self.assertEqual([row["platform"] for row in jsonl(s, "checks.jsonl")], ["MOBILE"])
+
     def outside(s):
         p = os.path.join(os.path.dirname(s), "outside.png")
         write_bytes(p, b"x")

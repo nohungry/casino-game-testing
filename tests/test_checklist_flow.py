@@ -64,7 +64,7 @@ class Commands(unittest.TestCase):
     BARE = {"<i>", "<那一段的 check>", "<全部內容的 check>", "<readerCheck>", "<count>", "<gid>", "<編號>", "<行號>", "<結果>", "<檔名>", "<輸出的 package>"}
     # 要附測試人員原話的指令
     NEEDS_WORDS = re.compile(r"plan_approve\.py approve|checks_append\.py (?:ruling|skip|unskip|void-line)|bugs\.py decide"
-                             r"|settings\.py close [^`\n]*--left|(?:fill|sheet_batch)\.py [^`\n]*--accept|retest\.py (?:decide|check [^`\n]*--accept)")
+                             r"|audit\.py off|settings\.py close [^`\n]*--left|(?:fill|sheet_batch)\.py [^`\n]*--accept|retest\.py (?:decide|check [^`\n]*--accept)")
 
     def test_how_commands_are_read(self):
         """下面幾個檢查都靠這幾個函式取指令：先確定取得對，而且錯的寫法真的看得出來。"""
@@ -138,7 +138,7 @@ class Commands(unittest.TestCase):
                 self.assertEqual([line for line in lines if not line.endswith("<<'QUOTE'")], [])
                 self.assertEqual(len(re.findall(r"(?m)^ *QUOTE$", text)), len(lines))
         shown = {found[0].split()[1] for line in doc(SKILL).splitlines() if "python3 scripts/checklist/" in line for found in [self.NEEDS_WORDS.search(line)] if found}
-        self.assertEqual(sorted({"approve", "ruling", "skip", "unskip", "void-line", "decide"} - shown), [])  # 主對話會用到的六種，每一種都有照抄的範例
+        self.assertEqual(sorted({"approve", "ruling", "skip", "unskip", "void-line", "decide", "off"} - shown), [])  # 主對話會用到的七種，每一種都有照抄的範例
 
 
 class Front(unittest.TestCase):
@@ -358,7 +358,7 @@ class Agents(unittest.TestCase):
 
         browsers = {f"mcp__{name}__*" for name in runs.BROWSERS}
         self.assertEqual(self.tools(TESTER), browsers | {"mcp__playwright-mobile__*", "Agent", "Read", "Write", "Bash"})
-        self.assertEqual(self.tools(RUNNER), browsers | {"Read", "Write", "Bash"})
+        self.assertEqual(self.tools(RUNNER), browsers | {"mcp__playwright-mobile__*", "Read", "Write", "Bash"})  # 手機版抽測也派它
         self.assertEqual(self.tools(AUDITOR), {"Read", "Write"})  # 沒有瀏覽器，也不能執行程式去看原本的結果
 
     def test_every_agent_named_in_the_flow_exists(self):

@@ -27,7 +27,7 @@ copy-plan：測法只寫一次。用第一站 plan.json 的每一項，加上 --
     providers 不用寫 type。entries 只寫要跟第一站不同的那幾項，每一筆都要寫完整。
   - only 照 roles。只測指定 case 的那一站，只留那幾項；第一站寫「要在別的站測」的，帶過去改成會測。
     那幾項沒有測開啟遊戲時，providers 的 games 不要列替補。
-  - settings 的 target 是那一站的入口編號、會員或代理，要跟著 providers、members 一起換。
+  - settings 的 target 是那一站的入口編號或會員，要跟著 providers、members 一起換。
   - 第一站的計畫要先沒有問題，兩站的清單要相同。寫出來的計畫有問題時檔案留著：改 --file 再執行一次，或直接改那一站的 plan.json。
     原本已經有 plan.json 的會換掉；確認過的要重新確認。
 list：每一站有沒有確認、完成度、還有幾件可以做，同 status.py --list 的一筆。
@@ -55,6 +55,7 @@ from shapes import is_list_of, is_text, wrong_keys
 ORDERS = ("one_by_one", "together")
 # .mcp.json 裡測試用的瀏覽器。同時跑幾站就用幾個，一站一個；手機版畫面用的 playwright-mobile 是另外一個，各站輪流用
 BROWSERS = ("playwright", "playwright-2", "playwright-3", "playwright-4")
+PHONE = "playwright-mobile"
 LIST = "lists/test-list.json"
 TEMPLATES = ("template_book", "template_cases", "template_buglist")  # config.json 裡的公版
 OWN_PARTS = {"providers": is_list_of({"name": is_text}), "members": is_list_of(), "settings": is_list_of(), "entries": is_list_of({"id": is_text})}  # copy-plan 的 --file
@@ -66,8 +67,10 @@ class Site(NamedTuple):
     browser: str
 
 
-def browser_for(order, position):
-    """第幾站（從 0 起）用哪一個瀏覽器。一站一站跑的都用第一個；同時跑的輪流用，第五站接第一站做完的那一個。"""
+def browser_for(order, position, platform="PC"):
+    """第幾站（從 0 起）用哪一個瀏覽器。一站一站跑的都用第一個；同時跑的輪流用，第五站接第一站做完的那一個。測手機版的都用手機大小的那一個。"""
+    if platform == "MOBILE":
+        return PHONE
     return BROWSERS[position % len(BROWSERS)] if order == "together" else BROWSERS[0]
 
 

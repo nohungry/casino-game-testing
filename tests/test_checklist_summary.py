@@ -1148,6 +1148,18 @@ class Summary(unittest.TestCase):
         if labels:
             rewrite(s, lambda info: info.update(run={"id": "20261229-1500", "order": "one_by_one", "sessions": sessions}), "session.json")
 
+    def test_the_report_of_the_mobile_version(self):
+        s, home = std_session(self)
+        rewrite(s, lambda info: info.update(platform="MOBILE"), "session.json")
+        mk_plan(s, platform="MOBILE", entries=edit("case/1", needs=["look", "mobile"]))
+        approve(self, s, home)
+        r = summarise(s, home)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        text = read_text(os.path.join(s, last_json(r)["files"][0]))
+        self.assertIn("# 清單測試結果　示範站　甲　電子　手機版　", text)
+        self.assertIn("- 這份只有手機版的結果（全檢表填 MOBILE 欄，測試案例分頁不填）\n", text)
+        self.assertNotIn("電腦版的畫面", text)
+
     def test_items_seen_on_a_phone_are_counted(self):
         text = self.make(entries=edit("case/1", needs=["look", "mobile"]))[1]
         self.assertIn("- 手機版：只有 1 項用手機版的畫面看，其他都是電腦版（MOBILE 欄留空）\n", text)

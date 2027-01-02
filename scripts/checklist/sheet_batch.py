@@ -67,6 +67,7 @@ FRESH_MINUTES = 30  # 寫之前的內容，最多可以是幾分鐘前讀的
 MOST_LISTED = 30  # 不是這一批、但是變了的格子，最多列出幾格
 BATCH_FILE = re.compile(r"batch-([0-9]+)\.json")
 PLAIN_NUMBER = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?")
+EARLY_HOUR = re.compile(r"(\d{4}/\d{1,2}/\d{1,2} )0(\d:\d{2}(?::\d{2})?)")  # 小時是一位數、前面補 0 的日期時間
 CHANGED_WHEN_TYPED = re.compile(r"[=+\-@'\"].*|0[0-9]+(?:\.[0-9]+)?", re.DOTALL)  # 直接貼上，試算表會改掉的文字
 SOURCES = {"browser": "從瀏覽器讀的", "csv": "下載的 csv"}
 WRITER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sheet_writer.js")
@@ -138,8 +139,10 @@ def same(value, shown):
     """表單上顯示的文字（shown，已經去掉多餘的空白與換行）是不是 value。純數字只看數值：試算表會照那一格的格式顯示，例如 1234.5 變成 1,234.50。
 
     很長的數字在 shown 裡是記號，value 是原本的數字：兩邊都換成記號再比（as_shown）。
+    日期後面的時間，試算表不顯示小時前面的 0，例如 2026/12/30 00:03 變成 2026/12/30 0:03。
     """
-    return as_shown(shown) == as_shown(value) or (PLAIN_NUMBER.fullmatch(value) is not None and money.amount(shown) == Decimal(value))
+    return (as_shown(shown) == as_shown(value) or (PLAIN_NUMBER.fullmatch(value) is not None and money.amount(shown) == Decimal(value))
+            or (EARLY_HOUR.fullmatch(value) is not None and EARLY_HOUR.sub(r"\1\2", value) == shown))
 
 
 def as_typed(value):

@@ -14,7 +14,8 @@
 只抽測「其他站」那幾項 case 的站，不替它新增欄位。
 
 全檢表的欄位，測試站點、遊戲商、平台都相同才是這一站的；站點、時間空白的補上。時間不同、下面有結果的是以前測的，另外新增一欄；
-時間不同、還沒有結果的 PC 欄照用（不改它的時間），並且提醒時間不同（notes）；這一站寫過結果以後，還是認得那一欄。
+時間不同、還沒有結果的欄照用（不改它的時間），並且提醒時間不同（notes）；這一站寫過結果以後，還是認得那一欄。
+電腦版與手機版各開一次測試，各用自己平台的那一欄：測電腦版時兩種平台的欄一起新增，測手機版時只補手機版的。
 新增的欄位放在全部內容的右邊，不移動原有的欄。
 
 公式格只登記、不替表單算：全檢表的統計算出應該是幾個，寫完以後不同只提醒；投注紀錄後面三欄不算金額，也不比顯示的內容。
@@ -123,7 +124,7 @@ class Form:
         settings, self.lists, self.snapshot = (common.read_session(session, *path) for path in (("config.json",), ("lists", "tabs.json"), ("lists", "test-list.json")))
         info = common.read_session(session, "session.json")
         self.session, self.site, self.others = session, runs.site_of(session), other_sites(session)
-        self.book_id, self.day = info["book"]["id"], info["created_at"][:10]
+        self.book_id, self.day, self.platform = info["book"]["id"], info["created_at"][:10], common.platform_of(session)
         self.template_id, self.template_cases, self.template_buglist = settings["template_book"]["id"], settings["template_cases"], settings["template_buglist"]
         self.captures, self.state, self.sampled = newest_captures(session), state_of(session), self.sampled_by(self.site)
         others = [state_of(site.session) for site in self.others]
@@ -206,14 +207,14 @@ class Grid:
 
 
 class Checklist(Grid):
-    """全檢表分頁。mine 是這一站在這個分頁寫過的格子（written()）：用來認出這一站已經寫過結果的欄。"""
+    """全檢表分頁。mine 是這一站在這個分頁寫過的格子（written()）：用來認出這一站已經寫過結果的欄。platform 是這次測的平台。"""
 
-    def __init__(self, capture, type_name, where, mine=None):
+    def __init__(self, capture, type_name, where, mine=None, platform=PC):
         super().__init__(capture)
         parsed, problems = sheet_parse.parse_checklist(capture, type_name)
         if problems:
             raise Refused(*(f"「{where}」分頁：{problem}" for problem in problems))
-        self.where, self.parsed, self.heads, self.stats = where, parsed, parsed["header_rows"], parsed["stats"]["rows"]
+        self.where, self.platform, self.parsed, self.heads, self.stats = where, platform, parsed, parsed["header_rows"], parsed["stats"]["rows"]
         self.items = [item["row"] for item in parsed["items"]]
         self.rows = [*self.heads.values(), *(item["row"] for item in parsed["prechecks"]), *self.items]
         results = set(self.rows[len(self.heads):])
@@ -232,7 +233,7 @@ class Checklist(Grid):
     def own(self, site, provider, platform, day):
         """這一站這間遊戲商的欄位是第幾欄；沒有是 None。
 
-        測試時間跟這次開始的日期不同的 PC 欄，下面還沒有結果、或結果是這一站寫的：沒有時間相符的欄可以用時照用，不停下，在 notes 提醒時間不同。
+        這次測的平台，測試時間跟這次開始的日期不同的欄，下面還沒有結果、或結果是這一站寫的：沒有時間相符的欄可以用時照用，不停下，在 notes 提醒時間不同。
         時間不同、下面有別人寫的結果的，是以前測的，不用。
         """
         found, other_day = [], []
@@ -242,7 +243,7 @@ class Checklist(Grid):
                 continue
             if not head["date"] or same_day(head["date"], day):
                 found.append(col)
-            elif platform == PC and (col in self.mine_cols or not self.has_results(col)):
+            elif platform == self.platform and (col in self.mine_cols or not self.has_results(col)):
                 other_day.append(col)
         used = not found and len(other_day) == 1
         for col in other_day if found or used else ():
@@ -492,18 +493,18 @@ class Layout:
 
     def fit_checklist(self, tab, capture, template):
         form, label, day = self.form, self.form.site.label, self.form.day
-        grid = Checklist(capture, tab.owner, tab.name, written(form.session, tab.found["gid"]) if tab.found else None)
+        grid = Checklist(capture, tab.owner, tab.name, written(form.session, tab.found["gid"]) if tab.found else None, form.platform)
         self.clear_copies(tab, grid)
         for row, col in grid.came_with(template) if template else ():
             if col >= FIRST and row in grid.rows:
                 grid.put(row, col, "", "公版帶過來的內容")
         needs = []
         for name in form.names(tab.owner):
-            col = grid.own(label, name, PC, day)
+            col = grid.own(label, name, form.platform, day)
             if col:
-                grid.put_head(col, label, day, name, PC)
+                grid.put_head(col, label, day, name, form.platform)
             else:
-                needs += [(name, PC)] if grid.own(label, name, MOBILE, day) else [(name, PC), (name, MOBILE)]
+                needs += [(name, form.platform)] if form.platform == MOBILE or grid.own(label, name, MOBILE, day) else [(name, PC), (name, MOBILE)]
         self.notes += [note for note in grid.notes if note not in self.notes]
 
         def like(need):

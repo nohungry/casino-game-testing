@@ -407,6 +407,30 @@ class Audit(unittest.TestCase):
         self.assertNotIn("{遊戲商}", text)
         self.assertNotIn("樣板商", text)
 
+    def turn_off(self, words="不用再複查了"):
+        return run("audit.py", "off", "--session", self.s, stdin=words)
+
+    def needing_review(self):
+        run("checks_validate.py", "--session", self.s)
+        return [row["needs_audit"] for row in load(self.s, "checks-validated.json")["rows"]]
+
+    def test_after_the_tester_says_no_more_reviews_nothing_waits_for_one(self):
+        self.assertEqual(self.needing_review(), [True, True, True, True, False])
+        self.assertEqual(self.turn_off().returncode, 0)
+        self.assertEqual(self.needing_review(), [False] * 5)
+        self.assertEqual(last_json(run("audit.py", "prepare", "--session", self.s)), {"ok": True, "package": None})
+        self.assertEqual(load(self.s, "review-off.json")["quote"], "不用再複查了")
+
+    def test_a_row_the_reviewer_disagreed_with_still_has_to_be_corrected(self):
+        d, pkg, key = self.prepare()
+        self.assertEqual(self.answer(d, pkg, key, real="fail").returncode, 0)
+        self.assertEqual(self.turn_off().returncode, 0)
+        self.assertEqual(self.needing_review(), [True, True, True, True, False])
+
+    def test_the_words_of_the_tester_are_needed(self):
+        self.assertEqual(self.turn_off("").returncode, 2)
+        self.assertFalse(os.path.exists(os.path.join(self.s, "review-off.json")))
+
     def test_agent_file_has_a_description_and_no_browser_or_shell_tools(self):
         head = read_text(os.path.join(ROOT, ".claude", "agents", "checklist-auditor.md")).split("---")[1].splitlines()
         self.assertIn("tools: Read, Write", head)

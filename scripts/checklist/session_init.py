@@ -4,11 +4,12 @@
 
 用法：
   python3 scripts/checklist/session_init.py --env <設定檔> [--env <設定檔> …] [--order one_by_one|together]
-      --mode regression|new_provider --book <表單連結> --images <雲端資料夾連結>|none [--root reports]
+      --mode regression|new_provider [--platform PC|MOBILE] --book <表單連結> --images <雲端資料夾連結>|none [--root reports]
   python3 scripts/checklist/session_init.py --add-to <這次測試任一站的資料夾> --env <設定檔> [--env <設定檔> …]
 
 --env：一站一個，照要跑的順序；sites.py list 的 env 就是。--order：one_by_one 一站一站跑（預設），together 同時跑。
 --mode：regression 是回歸測試，new_provider 是新遊戲商。--book：測試人員提供的這間遊戲商的表單（試算表連結）。
+--platform：PC 電腦版（預設），MOBILE 手機版。兩種各開一次測試，結果各填全檢表自己的那一欄。手機版的瀏覽器只有一個，只能一站一站跑。
 --images：放 Bug 截圖的雲端資料夾；測試人員說沒有就寫 none，Bug 只寫文字。
 
 做的事：
@@ -16,10 +17,10 @@
      表單不能是全檢表公版那一本：結果會填進表單，公版是大家共用的。同一站不能給兩次，兩站的主機名也不能相同。
   2. 每一站建立 <root>/checklist-<年月日>-<時分>-<站點>。這個時間已經用過時，全部的站都改成 checklist-<年月日>-<時分>-2-<站點>、-3-…，
      不動原本的。
-  3. 在每一個裡面寫入 config.json（那一站的有效設定）與 session.json（建立時間、測試種類、表單、設定檔的位置、放截圖的資料夾、
+  3. 在每一個裡面寫入 config.json（那一站的有效設定）與 session.json（建立時間、測試種類、平台、表單、設定檔的位置、放截圖的資料夾、
      這次要跑哪幾站），並建立空的 lists/raw、evidence、audit。有一個寫不進去，就把這次建立的全部刪掉。
 
---add-to：測到一半加站，加在同一次測試的最後面。測試種類、表單、放截圖的資料夾、跑的順序都跟原本的相同，不能另外給；
+--add-to：測到一半加站，加在同一次測試的最後面。測試種類、平台、表單、放截圖的資料夾、跑的順序都跟原本的相同，不能另外給；
   公版也要相同，已經在這次測試裡的站、主機名相同的站都不能加。瀏覽器接著往後排。每一站 session.json 的 run 一起更新，
   有一個寫不進去，就刪掉新建的資料夾，原本的都不變。加好以後，新的站用 runs.py copy-lists 複製清單、copy-plan 寫計畫。
 
@@ -95,7 +96,7 @@ def create(root, order, sites, infos):
 def make_folders(root, run, sites, infos):
     """在 run 的最後面加上 sites 各站、建立它們的資料夾，回傳這次測試的全部站點 [runs.Site, …]。有一個寫不進去，就全部跟原本一樣。"""
     before = {path: common.read_json(path) for path in (os.path.join(root, each["folder"], "session.json") for each in run["sessions"])}
-    added = [{"site": site["site"]["label"], "folder": f"checklist-{run['id']}-{site['site']['label']}", "browser": runs.browser_for(run["order"], n)}
+    added = [{"site": site["site"]["label"], "folder": f"checklist-{run['id']}-{site['site']['label']}", "browser": runs.browser_for(run["order"], n, infos[0]["platform"])}
              for n, site in enumerate(sites, len(before))]
     run, made = {**run, "sessions": [*run["sessions"], *added]}, []
     try:
@@ -136,7 +137,7 @@ def add_sites(session, paths):
                      for site in sites if any(site[key] != before[0][key] for key in runs.TEMPLATES)]
         if problems:
             raise Refused(*problems)
-        about = {"schema": 1, "created_at": common.now_ts(), "mode": info["mode"], "book": info["book"], "images": info["images"]}
+        about = {"schema": 1, "created_at": common.now_ts(), "mode": info["mode"], "platform": common.platform_of(session), "book": info["book"], "images": info["images"]}
         run = common.read_session(first.session, "session.json")["run"]
         return make_folders(os.path.dirname(own.session), run, sites, [{**about, "env_path": common.absolute(path)} for path in paths])
 
@@ -167,11 +168,12 @@ def main(argv=None):
     ap.add_argument("--add-to", help="加在這一次測試裡：它任一站的資料夾。用這個時，下面的都不用給")
     ap.add_argument("--order", choices=runs.ORDERS, help="one_by_one 一站一站跑（預設）；together 同時跑")
     ap.add_argument("--mode", choices=MODES, help="regression 回歸測試；new_provider 新遊戲商")
+    ap.add_argument("--platform", choices=common.PLATFORMS, help="PC 電腦版（預設）；MOBILE 手機版，只能一站一站跑")
     ap.add_argument("--book", help="這間遊戲商的表單（試算表連結）")
     ap.add_argument("--images", help="放 Bug 截圖的雲端資料夾連結；沒有就寫 none")
     ap.add_argument("--root", help="資料夾建立在哪裡（預設 reports）")
     a = ap.parse_args(argv)
-    given = [option for option in ("--mode", "--book", "--images", "--order", "--root") if getattr(a, option[2:]) is not None]
+    given = [option for option in ("--mode", "--platform", "--book", "--images", "--order", "--root") if getattr(a, option[2:]) is not None]
     if a.add_to and given:
         ap.error(f"--add-to 是加在同一次測試裡，這些都跟原本的相同，不用給：{'、'.join(given)}")
     if a.add_to:
@@ -179,6 +181,8 @@ def main(argv=None):
     missing = [option for option in ("--mode", "--book", "--images") if option not in given]
     if missing:
         ap.error(f"少了 {'、'.join(missing)}")
+    if a.platform == "MOBILE" and a.order == "together":
+        ap.error("--order：手機版的瀏覽器只有一個，只能一站一站跑（one_by_one）")
 
     images, wrong_images = read_images(a.images)
     sites, wrong_settings = read_sites(a.env, images)
@@ -186,7 +190,7 @@ def main(argv=None):
     if problems:
         return common.fail(problems)
 
-    about = {"schema": 1, "created_at": common.now_ts(), "mode": a.mode, "book": {"id": config.sheet_link(a.book)["book_id"]}}
+    about = {"schema": 1, "created_at": common.now_ts(), "mode": a.mode, "platform": a.platform or "PC", "book": {"id": config.sheet_link(a.book)["book_id"]}}
     infos = [{**about, "env_path": common.absolute(path), "images": images} for path in a.env]
     root = a.root or "reports"
     try:

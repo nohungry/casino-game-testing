@@ -40,9 +40,9 @@ def at(game=None):
 
 
 class Registering(unittest.TestCase):
-    """一次測試的一站（SITES 可以有好幾站），每個測試開始時沒有任何結果與 Bug 紀錄。PLAN 是計畫裡跟樣本不同的地方（mk_plan 的參數）。"""
+    """一次測試的一站（SITES 可以有好幾站），每個測試開始時沒有任何結果與 Bug 紀錄。PLAN 是計畫裡跟樣本不同的地方（mk_plan 的參數），PLATFORM 是電腦版或手機版。"""
 
-    SITES, PLAN = ("示範站",), {}
+    SITES, PLAN, PLATFORM = ("示範站",), {}, "PC"
     LOGS = ("checks.jsonl", "audit.jsonl", "plan-changes.jsonl", "findings.jsonl", "bugs.jsonl")
 
     @classmethod
@@ -56,8 +56,8 @@ class Registering(unittest.TestCase):
             cls.sessions.append(shutil.move(session, os.path.join(root, "checklist-" + label)))
         listed = [{"site": label, "folder": "checklist-" + label, "browser": "playwright"} for label in cls.SITES]
         for session in cls.sessions:
-            rewrite(session, lambda info: info.update(run={"id": "1", "order": "one_by_one", "sessions": listed}), "session.json")
-            mk_plan(session, **cls.PLAN)
+            rewrite(session, lambda info: info.update(platform=cls.PLATFORM, run={"id": "1", "order": "one_by_one", "sessions": listed}), "session.json")
+            mk_plan(session, platform=cls.PLATFORM, **cls.PLAN)
             approve(owner, session, cls.home)
         cls.session = cls.sessions[0]
 
@@ -70,6 +70,9 @@ class Registering(unittest.TestCase):
                 shutil.rmtree(os.path.join(session, name), True)
         if os.path.exists(os.path.join(self.home, "declined-bugs.json")):
             os.remove(os.path.join(self.home, "declined-bugs.json"))
+        for session in self.sessions:
+            if os.path.exists(os.path.join(session, "review-off.json")):
+                os.remove(os.path.join(session, "review-off.json"))
         self.list()
 
     # ---- 測到的結果 ----
@@ -77,7 +80,7 @@ class Registering(unittest.TestCase):
     def saw(self, game=None, item=MOTION, verdict="fail", observed=MOVING, session=None):
         """寫一筆結果，回傳它的截圖。"""
         session = session or self.session
-        self.assertEqual(add_row(self, session, item, verdict=verdict, observed=observed, target=at(game)).returncode, 0)
+        self.assertEqual(add_row(self, session, item, platform=self.PLATFORM, verdict=verdict, observed=observed, target=at(game)).returncode, 0)
         return jsonl(session, "checks.jsonl")[-1]["evidence"][0]["path"]
 
     def reviewed(self, state="agree", session=None):
@@ -364,6 +367,499 @@ class Certain(Registering):
         self.refused("沒有遊戲商「乙」", "propose", "--provider", "乙")
 
 
+class ReviewTurnedOff(Registering):
+    """測試人員說這次不用再複查（audit.py off）以後：沒有複查過的未通過不直接登記，請他決定。真的複查過而且同意的照舊。"""
+
+    UNREVIEWED = "測試人員說不用再複查，這裡沒有複查過"
+
+    def off(self):
+        self.done("audit.py", "off", "--session", self.session, stdin="不用再複查了")
+
+    def test_seen_twice_but_never_reviewed(self):
+        self.saw("G1")
+        self.saw("G1")
+        self.off()
+        self.assertEqual(self.state(), ("ask", f"示範站 G1：{self.UNREVIEWED}"))
+        self.not_written(self.UNREVIEWED)
+        self.bug("decide", "--key", KEY, "--register", "yes", stdin="要登記")
+        one = self.candidates()[KEY]
+        self.assertEqual((one["state"], one["games"]), ("to_write", ["G1"]))
+        self.assertEqual(self.write()["state"], "written")
+
+    def test_two_games_once_each_never_reviewed(self):
+        self.saw("G1")
+        self.saw("G2")
+        self.off()
+        self.assertEqual(self.state(), ("ask", f"示範站 G1：{self.UNREVIEWED}；示範站 G2：{self.UNREVIEWED}"))
+        self.not_written(self.UNREVIEWED)
+
+    def test_one_game_reviewed_and_one_not_is_not_reproduced(self):
+        self.saw("G1")
+        self.reviewed()
+        self.saw("G2")
+        self.off()
+        state, why = self.state()
+        self.assertEqual(state, "ask")
+        self.assertIn("G1：只看到一次", why)
+        self.assertIn(f"G2：{self.UNREVIEWED}", why)
+
+    def test_only_one_of_the_two_rows_was_reviewed(self):
+        self.saw("G1")
+        self.reviewed()
+        self.saw("G1")
+        self.off()
+        self.assertEqual(self.state()[0], "ask")
+
+    def test_seen_only_once_is_still_to_be_tested_again(self):
+        self.saw("G1")
+        self.off()
+        state, why = self.state()
+        self.assertEqual(state, "to_do")
+        self.assertIn("只看到一次", why)
+
+    def test_reviewed_and_agreed_is_registered_as_before(self):
+        for games in (("G1", "G1"), ("G1", "G2")):
+            with self.subTest(games):
+                self.setUp()
+                for game in games:
+                    self.saw(game)
+                self.reviewed()
+                self.off()
+                self.assertEqual(self.state(), ("to_write", ""))
+
+    # ---- 一部分複查過、一部分沒有：複查過的照舊登記，沒複查的要問，不能無聲消失 ----
+
+    def asked(self):
+        return last_json(self.bug("ask", "--provider", "甲"))["to_decide"]
+
+    def one(self):
+        return self.candidates()[KEY]
+
+    def undecided(self):
+        return self.one().get("undecided", [])
+
+    def another_game(self, game="G2"):
+        self.saw(game)
+        self.saw(game)
+
+    def noted(self):
+        return "".join(last_json(self.rows())["notes"])
+
+    def report(self):
+        import form_report
+
+        with mock.patch.object(common, "home_dir", return_value=self.home):
+            found = form_report.BugReport(self.session, "甲", "示範站", usable=True)
+            return "".join(found.lines()), found.total(), "".join(found.decisions())
+
+    def decide(self, register, words="測試人員說的", *args):
+        return self.bug("decide", "--key", KEY, "--register", register, *args, stdin=words).stdout
+
+    def not_decided(self, why, register, *args):
+        self.refused(why, "decide", "--key", KEY, "--register", register, *args, stdin="測試人員說的")
+
+    def kept(self):
+        """現在算數的遊戲、說不要的地方、還沒問到的地方。"""
+        one = self.one()
+        return one["games"], one.get("refused", []), one.get("undecided", [])
+
+    def two_to_ask(self):
+        self.certain()
+        self.off()
+        self.another_game("G2")
+        self.another_game("G3")
+
+    G2, G3 = "示範站 G2", "示範站 G3"
+
+    def test_one_yes_one_no_in_either_order(self):
+        for order in ((("yes", self.G2), ("no", self.G3)), (("no", self.G3), ("yes", self.G2))):
+            with self.subTest(order):
+                self.setUp()
+                self.two_to_ask()
+                for register, place in order:
+                    self.decide(register, "這一款這樣", "--place", place)
+                self.assertEqual((self.kept(), self.state()[0], self.asked()), ((["G1", "G2"], [self.G3], []), "to_write", []))
+                self.assertEqual(self.write()["text"], "甲 G1、G2 轉軸沒有轉動的效果")
+
+    def test_several_places_at_once(self):
+        self.two_to_ask()
+        self.decide("no", "都不用", "--place", self.G2, "--place", self.G3)
+        self.assertEqual(self.kept(), (["G1"], [self.G2, self.G3], []))
+
+    def test_an_answer_can_be_changed(self):
+        self.two_to_ask()
+        self.decide("yes", "都要")
+        self.decide("no", "G2 改成不要", "--place", self.G2)
+        self.assertEqual(self.kept(), (["G1", "G3"], [self.G2], []))
+        self.decide("yes", "G2 還是要", "--place", self.G2)
+        self.assertEqual(self.kept(), (["G1", "G2", "G3"], [], []))
+
+    def test_yes_without_a_place_does_not_bring_back_what_he_refused(self):
+        self.certain()
+        self.off()
+        self.another_game("G2")
+        self.decide("no", "不要")
+        self.not_decided("--place.*示範站 G2", "yes")
+        self.another_game("G3")
+        self.decide("yes", "要")
+        self.assertEqual(self.kept(), (["G1", "G3"], [self.G2], []))
+
+    def test_a_place_that_cannot_be_answered(self):
+        self.two_to_ask()
+        for register, args, why in (("no", ("--place", "示範站 G9"), "示範站 G9.*可以寫的.*示範站 G2.*示範站 G3"),
+                                    ("no", ("--place", "示範站 G1"), "可以寫的"),
+                                    ("no", ("--place", self.G2, "--whole"), "--whole.*--place"),
+                                    ("yes", ("--whole",), "--whole 只用在")):
+            with self.subTest(args):
+                self.not_decided(why, register, *args)
+
+    TWO_STEPS = "順序不能反.*--register yes.*--register no --place"
+
+    def test_one_yes_one_no_when_nothing_was_reviewed(self):
+        """整個問題都沒複查：--place 不能直接用，照訊息教的兩步做。"""
+        self.another_game("G1")
+        self.another_game("G2")
+        self.off()
+        self.assertEqual(self.state()[0], "ask")
+        for register in ("yes", "no"):
+            self.not_decided(f"{self.TWO_STEPS}.*示範站 G1、示範站 G2", register, "--place", self.G2)
+        self.decide("yes", "G1 要")
+        self.decide("no", "G2 不要", "--place", self.G2)
+        self.assertEqual(self.kept(), (["G1"], [self.G2], []))
+        self.assertEqual(self.write()["text"], "甲 G1 轉軸沒有轉動的效果")
+        self.assertEqual(load(self.home, "declined-bugs.json")["bugs"] if os.path.exists(os.path.join(self.home, "declined-bugs.json")) else [], [])
+
+    def test_what_he_refused_before_is_named_for_the_second_step(self):
+        """以前整筆說不要、後來又看到沒複查的新款：第一步的 yes 會把以前不要的算回來，訊息要列出第二步還要寫誰。"""
+        self.another_game("G1")
+        self.off()
+        self.decide("no", "G1 不用")
+        self.another_game("G2")
+        self.assertEqual(self.state()[0], "ask")
+        self.not_decided(f"{self.TWO_STEPS}.*以前說過不要的也要列在第二步：示範站 G1", "no", "--place", self.G2)
+        self.assertRegex(self.decide("yes", "G2 要"), "算進來的：示範站 G1、示範站 G2")
+        self.decide("no", "G1 照舊不要", "--place", "示範站 G1")
+        self.assertEqual(self.kept(), (["G2"], ["示範站 G1"], []))
+
+    def test_refused_in_another_test_is_only_said_in_words(self):
+        """以前的測試決定過不登記：紀錄沒有記是哪幾款，只能提醒。"""
+        self.another_game("G1")
+        self.off()
+        self.declined_earlier(item_hash=self.item_hash(), texts=["完全不同的說明文字"])
+        self.assertEqual(self.state()[0], "ask")
+        self.not_decided(f"{self.TWO_STEPS}.*以前的測試決定過不登記這一項.*不要的也要列在第二步", "no", "--place", "示範站 G1")
+
+    def test_nothing_refused_before_adds_nothing_to_the_message(self):
+        self.another_game("G1")
+        self.off()
+        r = self.bug("decide", "--key", KEY, "--register", "no", "--place", "示範站 G1", stdin="不用", expect=2)
+        self.assertIn("順序不能反", r.stderr)
+        self.assertNotIn("以前", r.stderr)
+
+    def test_the_two_steps_are_not_taught_when_they_do_not_work(self):
+        """沒有執行 off 的 ask（先未通過後通過）：說要以後也沒有「沒複查的地方」可以說不要。"""
+        self.saw("G1")
+        self.saw("G1", verdict="pass")
+        self.reviewed()
+        self.assertEqual(self.state()[0], "ask")
+        r = self.bug("decide", "--key", KEY, "--register", "no", "--place", "示範站 G1", stdin="不用", expect=2)
+        self.assertNotIn("順序不能反", r.stderr)
+        self.assertIn("不要寫 --place", r.stderr)
+
+    def test_a_place_when_the_whole_problem_is_asked(self):
+        self.another_game("G1")
+        self.off()
+        self.not_decided("整個問題", "yes", "--place", "示範站 G1")
+
+    def test_no_again_does_not_cancel_the_confirmed_part(self):
+        """取消整筆要明確加 --whole：第二次 no 不能把已經確定的一起取消，也不寫任何紀錄。"""
+        self.registered()
+        self.off()
+        self.another_game()
+        self.decide("no", "這個不用")
+        self.not_decided("--whole", "no")
+        self.assertEqual((self.state()[0], self.kept()), ("registered", (["G1"], [self.G2], [])))
+        self.assertFalse(os.path.exists(os.path.join(self.home, "declined-bugs.json")))
+
+    def test_a_confirmed_problem_is_cancelled_only_with_whole(self):
+        for registered in (False, True):
+            with self.subTest(registered=registered):
+                self.setUp()
+                self.registered() if registered else self.certain()
+                self.not_decided("--whole", "no")
+                printed = self.decide("no", "整筆都不要", "--whole")
+                self.assertRegex(printed, "一起取消.*示範站 G1")
+                self.assertEqual(self.state()[0], "declined")
+                self.assertEqual(len(load(self.home, "declined-bugs.json")["bugs"]), 1)
+
+    def test_whole_says_every_place_it_cancels(self):
+        self.two_to_ask()
+        self.decide("yes", "G2 要", "--place", self.G2)
+        self.assertRegex(self.decide("no", "整筆都不要", "--whole"), "一起取消.*示範站 G1、示範站 G2、示範站 G3")
+
+    # ---- 併到表單既有的那一列：那一列不是程式寫的，說要登記的要由測試人員補 ----
+
+    ON_ROW = "表單第 2 列的說明沒有寫到 G2，請測試人員自己補"
+
+    def same_as_a_row(self):
+        self.certain()
+        self.off()
+        self.another_game()
+        self.write(text=None, shots=None, same_as=2)
+
+    def row_now(self, text):
+        self.list([*LISTED[0][:5], text, *LISTED[0][6:]], *LISTED[1:])
+
+    def test_yes_for_a_problem_that_is_a_row_of_the_sheet(self):
+        self.same_as_a_row()
+        self.assertIn(self.ON_ROW, self.decide("yes", "要"))
+        self.assertIn(self.ON_ROW, self.noted())
+        self.row_now("甲 G9、G2 說明頁打開是空白的")
+        self.assertNotIn("沒有寫到", self.noted())
+
+    def test_no_for_a_problem_that_is_a_row_of_the_sheet(self):
+        self.same_as_a_row()
+        self.assertNotIn("沒有寫到", self.decide("no", "不要"))
+        self.assertNotIn("沒有寫到", self.noted())
+
+    def test_another_row_that_took_the_number_does_not_hide_the_reminder(self):
+        self.same_as_a_row()
+        self.decide("yes", "要")
+        self.row_now("甲 G2 說明頁打開是空白的")  # 沒有原本寫的 G9：不是原本那一列
+        noted = self.noted()
+        self.assertRegex(noted, "找不到原本那一列.*甲 G9 說明頁打開是空白的.*沒辦法確認有沒有寫到 G2.*請測試人員自己看")
+        self.assertNotIn("第 2 列的說明沒有寫到", noted)  # 第 2 列現在是別的 Bug，不能叫他去改
+
+    def row_of_site(self, site, number="1"):
+        """第 2 列換成同說明的一列，站點是 site、編號是 number。"""
+        self.list([number, LISTED[0][1], site, *LISTED[0][3:]], *LISTED[1:])
+
+    def test_the_same_words_on_another_site_is_not_that_row(self):
+        for number in ("1", ""):
+            with self.subTest(number=number):
+                self.setUp()
+                if not number:
+                    self.list(["", *LISTED[0][1:]], *LISTED[1:])
+                self.same_as_a_row()
+                self.decide("yes", "要")
+                self.row_of_site("別的站", number)
+                noted = self.noted()
+                self.assertRegex(noted, "找不到原本那一列.*沒辦法確認有沒有寫到 G2")
+                self.assertNotIn("表單第 2 列的說明沒有寫到", noted)
+
+    def test_a_row_that_only_gained_a_site_is_still_that_row(self):
+        self.same_as_a_row()
+        self.decide("yes", "要")
+        self.row_of_site("示範站/別的站")
+        self.assertIn(self.ON_ROW, self.noted())
+
+    def test_the_registered_row_cannot_be_found_any_more(self):
+        self.registered()
+        self.off()
+        self.another_game()
+        self.decide("yes", "要")
+        self.list()
+        noted = self.noted()
+        self.assertRegex(noted, "找不到原本那一列.*沒辦法確認有沒有寫到 G2.*請測試人員自己看")
+        self.assertNotIn("第 4 號的說明沒有寫到", noted)
+
+    def test_a_longer_name_does_not_count_as_the_shorter_one(self):
+        names = ["甲", "Sweet Bonanza", "Sweet Bonanza 1000", "轉盤", "大轉盤", "G1", "G10"]
+        for text, name, found in (("甲 Sweet Bonanza 1000 打不開", "Sweet Bonanza", False), ("甲 Sweet Bonanza、Sweet Bonanza 1000 打不開", "Sweet Bonanza", True),
+                                  ("甲 大轉盤 打不開", "轉盤", False), ("甲 大轉盤、轉盤 打不開", "轉盤", True), ("甲 G10 打不開", "G1", False), ("甲 G1、G10 打不開", "G1", True)):
+            with self.subTest(text, name=name):
+                self.assertEqual(bugs.mentions(text, name, names), found)
+
+    def test_changing_to_no_after_it_was_written_says_to_take_it_out(self):
+        """說要、登記了以後改成不要：說明裡那一款程式不改，要說出來。"""
+        self.certain()
+        self.off()
+        self.another_game()
+        self.decide("yes", "要")
+        self.write()
+        self.rows()
+        self.pasted()
+        self.assertRegex(self.decide("no", "G2 不要了", "--place", self.G2), "G2 已經寫在第 4 號的說明裡.*請測試人員自己改")
+
+    def test_the_text_of_the_registered_one_already_has_the_game(self):
+        self.registered()
+        self.off()
+        self.another_game()
+        self.decide("yes", "要")
+        rows = [list(row) for row in self.shown]
+        row = next(row for row in rows if row[0] == "4")
+        row[5] = row[5].replace("G1 ", "G1、G2 ")
+        self.list(*rows, blank=[])
+        self.assertNotIn("沒有寫到", self.noted())
+
+
+    def test_a_game_reviewed_twice_is_registered_and_the_other_is_asked(self):
+        self.certain()
+        self.off()
+        self.another_game()
+        one = self.one()
+        self.assertEqual((one["state"], one["games"], one.get("undecided")), ("to_write", ["G1"], ["示範站 G2"]))
+        self.assertIn(self.UNREVIEWED, [entry["why"] for entry in one["seen"]])
+        r = self.bug("ask", "--provider", "甲")
+        self.assertEqual(last_json(r)["to_decide"], [KEY])
+        self.assertRegex(r.stdout, "示範站 G2.*沒有複查過")
+        self.assertEqual(self.write()["text"], "甲 G1 轉軸沒有轉動的效果")
+        self.assertRegex(self.noted(), "遊戲動畫.*示範站 G2.*沒有複查過")
+        self.assertEqual(self.batch()[0]["F5"], "甲 G1 轉軸沒有轉動的效果")
+
+    def test_seen_after_it_was_registered(self):
+        self.registered()
+        self.off()
+        self.another_game()
+        self.assertEqual((self.one()["state"], self.undecided(), self.asked()), ("registered", ["示範站 G2"], [KEY]))
+        self.assertRegex(self.noted(), "示範站 G2.*沒有複查過")
+        lines, total, _ = self.report()
+        self.assertRegex(lines, "示範站 G2 沒有複查過，沒有登記")
+        self.assertNotIn("（G1、G2）", lines)
+        self.assertRegex(total, "待測試人員決定 1 筆")
+
+    def test_the_tester_says_yes(self):
+        self.registered()
+        self.off()
+        self.another_game()
+        self.decide("yes", "這個也要登記")
+        one = self.one()
+        self.assertEqual((one["games"], one.get("undecided"), self.asked()), (["G1", "G2"], None, []))
+        self.assertIn("G2", one["changed"][0])
+
+    def test_two_games_reviewed_once_each_and_a_third_not(self):
+        """G1、G2 各看到一次、複查過，已經確定；G3 只看到一次、沒複查：另外問，不能無聲漏掉。"""
+        self.saw("G1")
+        self.saw("G2")
+        self.reviewed()
+        self.off()
+        self.saw("G3")
+        one = self.one()
+        self.assertEqual((one["state"], one["games"], one.get("undecided")), ("to_write", ["G1", "G2"], ["示範站 G3"]))
+        self.assertEqual(self.asked(), [KEY])
+
+    def test_yes_after_registering_says_the_text_lacks_the_game(self):
+        """已經登記的那一條，程式不改說明：說要登記以後，要說出少了哪一款、由誰補。"""
+        self.registered()
+        self.off()
+        self.another_game()
+        lacking = "第 4 號的說明沒有寫到 G2.*請測試人員自己在表單那一條補上"
+        r = self.bug("decide", "--key", KEY, "--register", "yes", stdin="也要登記")
+        self.assertRegex(r.stdout, lacking)
+        self.assertRegex(self.noted(), lacking)
+        self.assertRegex(self.report()[0], "登記以後在 G2 也看到")
+
+    def test_the_tester_says_no(self):
+        """只針對沒複查的那一部分：確定的照舊，不重複問；之後又有新的再問。"""
+        for registered in (False, True):
+            with self.subTest(registered=registered):
+                self.setUp()
+                if registered:
+                    self.registered()
+                else:
+                    self.certain()
+                self.off()
+                self.another_game()
+                self.decide("no", "這個不用")
+                state = "registered" if registered else "to_write"
+                self.assertEqual((self.one()["state"], self.one()["games"], self.undecided(), self.asked()), (state, ["G1"], [], []))
+                self.assertNotIn("沒有複查過", self.noted())
+                self.assertNotIn("沒有寫到", self.noted())
+                self.assertFalse(os.path.exists(os.path.join(self.home, "declined-bugs.json")) and load(self.home, "declined-bugs.json")["bugs"])
+                self.assertRegex(self.report()[0], "示範站 G2 沒有複查過，測試人員決定不登記")
+                self.assertRegex(self.report()[2], "遊戲動畫.*示範站 G2.*不登記「這個不用」")
+                self.another_game("G3")
+                self.assertEqual((self.undecided(), self.asked()), (["示範站 G3"], [KEY]))
+                self.decide("yes", "這個要")
+                self.assertEqual((self.one()["games"], self.undecided()), (["G1", "G3"], []))  # 說不要的 G2 不跟著算進來
+
+    def test_the_tester_changes_his_mind(self):
+        self.registered()
+        self.off()
+        self.another_game()
+        self.decide("no", "這個不用")
+        self.decide("yes", "還是要", "--place", self.G2)
+        self.assertEqual((self.one()["games"], self.undecided()), (["G1", "G2"], []))
+
+    def test_yes_after_it_was_written_as_not_a_bug_needs_a_new_text(self):
+        self.certain()
+        self.off()
+        self.another_game()
+        self.write(text=None, shots=None, not_a_bug="game_art_english")
+        self.decide("yes", "這個要登記")
+        self.assertEqual(self.one()["state"], "to_write")
+
+    def test_the_whole_problem_was_declined_and_a_new_game_appears(self):
+        self.another_game("G1")
+        self.off()
+        self.decide("no", "不用")
+        self.assertEqual(self.one()["state"], "declined")
+        self.another_game()
+        state, why = self.state()
+        self.assertEqual(state, "ask")
+        self.assertIn("G2", why)
+
+    def test_a_correction_nobody_reviewed_is_not_taken_as_unreviewed(self):
+        """複查不同意以後寫的更正本來就不用複查：它沒有任何複查紀錄，有沒有執行 off 都照確定的算。"""
+        for turned_off in (False, True):
+            with self.subTest(off=turned_off):
+                self.setUp()
+                self.saw("G1")
+                self.reviewed("disagree")
+                audits = jsonl(self.session, "audit.jsonl")
+                audits[0]["ts"] = "2000-01-01 00:00:00"
+                write_text(os.path.join(self.session, "audit.jsonl"), "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in audits))
+                self.saw("G2")
+                self.reviewed()
+                self.assertEqual(add_row(self, self.session, MOTION, platform=self.PLATFORM, verdict="fail", observed=MOVING, target=at("G1"), corrects=[1], note="重看截圖").returncode, 0)
+                self.assertEqual(len(jsonl(self.session, "audit.jsonl")), 2)  # 更正那一筆沒有複查紀錄
+                if turned_off:
+                    self.off()
+                self.assertEqual((self.state(), self.undecided()), (("to_write", ""), []))
+
+    def test_declined_in_another_test_is_decided_as_a_whole(self):
+        """整個問題因為以前的決定而不登記時，說一次要登記就要算數，不能只記到沒複查的那幾個地方。"""
+        self.certain()
+        self.off()
+        self.another_game()
+        self.declined_earlier(item_hash=self.item_hash(), texts=[f"轉軸：{STILL}"])
+        self.assertEqual((self.one()["state"], self.undecided()), ("declined", []))
+        self.decide("yes", "這次要登記")
+        self.assertEqual((self.one()["state"], self.one()["games"]), ("to_write", ["G1", "G2"]))
+
+    def test_all_reviewed_is_not_asked(self):
+        self.certain()
+        self.certain("G2")
+        self.off()
+        self.assertEqual((self.one()["games"], self.undecided(), self.asked()), (["G1", "G2"], [], []))
+
+    def test_review_left_on_is_not_asked(self):
+        self.registered()
+        self.another_game()
+        self.assertEqual((self.one()["state"], self.undecided(), self.asked()), ("registered", [], []))
+
+    def test_the_testers_ruling_still_counts(self):
+        for target in (("--game", "G1"), ()):
+            with self.subTest(target):
+                self.setUp()
+                self.saw("G1")
+                self.off()
+                self.ruling("fail", *target)
+                self.assertEqual(self.state()[0], "to_write")
+
+    def test_a_correction_after_a_disagreement_counts_as_reviewed(self):
+        self.saw("G1")
+        self.reviewed("disagree")
+        audits = jsonl(self.session, "audit.jsonl")
+        audits[0]["ts"] = "2000-01-01 00:00:00"  # 不同意記下以後才寫的更正
+        write_text(os.path.join(self.session, "audit.jsonl"), "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in audits))
+        self.assertEqual(add_row(self, self.session, MOTION, platform=self.PLATFORM, verdict="fail", observed=MOVING, target=at("G1"), corrects=[1], note="重看截圖").returncode, 0)
+        self.saw("G2")
+        self.reviewed()
+        self.off()
+        self.assertEqual(self.state(), ("to_write", ""))
+
+
 class Findings(Registering):
     """不屬於任何項目的問題：一律由測試人員決定。"""
 
@@ -543,7 +1039,7 @@ class Writing(Registering):
         self.write()
         self.write("甲:" + PICTURE, text=None, shots=None, same_as=KEY)
         self.assertEqual(self.candidates()[KEY]["games"], ["G1", "G2"])
-        self.bug("decide", "--key", "甲:" + PICTURE, "--register", "no", stdin="這不是問題")
+        self.bug("decide", "--key", "甲:" + PICTURE, "--register", "no", "--whole", stdin="這不是問題")
         self.assertEqual(self.candidates()[KEY]["games"], ["G1"])
 
     def test_the_one_it_was_merged_into_is_no_longer_a_bug(self):
@@ -556,7 +1052,7 @@ class Writing(Registering):
         self.assertIn("甲:case/1", why)
 
     def test_declined_before(self):
-        self.bug("decide", "--key", KEY, "--register", "no", stdin="這個不用登記")
+        self.bug("decide", "--key", KEY, "--register", "no", "--whole", stdin="這個不用登記")
         state, why = self.state()
         self.assertEqual(state, "declined")
         self.assertIn("這個不用登記", why)
@@ -593,12 +1089,12 @@ class Writing(Registering):
 
     def test_what_was_written_is_remembered_too(self):
         self.write(text="按鈕的顏色太淡")
-        self.bug("decide", "--key", KEY, "--register", "no", stdin="不用")
+        self.bug("decide", "--key", KEY, "--register", "no", "--whole", stdin="不用")
         self.assertEqual(common.read_json(os.path.join(self.home, "declined-bugs.json"))["bugs"][0]["texts"], ["按鈕的顏色太淡", f"轉軸：{STILL}"])
 
     def test_the_same_item_declined_for_another_problem(self):
         """同一項以前決定過不登記，這次看到的不同：可能是另一個問題，要再問。"""
-        self.bug("decide", "--key", KEY, "--register", "no", stdin="這個不用登記")
+        self.bug("decide", "--key", KEY, "--register", "no", "--whole", stdin="這個不用登記")
         os.remove(os.path.join(self.session, "bugs.jsonl"))
         os.remove(os.path.join(self.session, "checks.jsonl"))
         self.saw("G1", observed={"looked_at": "背景", "seen": "整個畫面都是黑的"})
@@ -619,7 +1115,7 @@ class Writing(Registering):
         self.assertEqual(self.state()[0], "to_write")  # 說過要登記，以後的測試不再問
 
     def test_declined_and_then_seen_in_another_game(self):
-        self.bug("decide", "--key", KEY, "--register", "no", stdin="這款遊戲本來就這樣")
+        self.bug("decide", "--key", KEY, "--register", "no", "--whole", stdin="這款遊戲本來就這樣")
         self.saw("G2")
         self.assertEqual(self.state()[0], "declined")
         self.certain("G2")
@@ -658,7 +1154,7 @@ class Betting(Registering):
     def test_the_four_fields_are_laid_out(self):
         self.assertEqual(self.text(**self.SEEN), ["甲 G1 餘額比應該的少", "注單號：N100", "局號 R7", self.LAST])
         record = jsonl(self.session, "bugs.jsonl")[-1]
-        self.assertEqual((record["lines"], set(record)), (["注單號：N100", "局號 R7", self.LAST], {"type", "ts", "key", "way", "shots", "text", "bug_type", "repeat", "lines", "different", "similar"}))
+        self.assertEqual((record["lines"], set(record)), (["注單號：N100", "局號 R7", self.LAST], {"type", "ts", "key", "way", "shots", "text", "bug_type", "device", "repeat", "lines", "different", "similar"}))
         self.assertEqual(self.text(**{**self.SEEN, "bill_nos": ["X1", "X2", "X1"], "round_nos": []})[1:], ["注單號：X1、X2", self.LAST])  # 重複的只寫一次
         self.assertEqual(self.text(**{**self.SEEN, "bet_date": "2026/1/5"})[-1], "下注帳號 member01，注單日期 2026/01/05")
         self.rows()
@@ -731,6 +1227,18 @@ class Betting(Registering):
         whole = bug_rules.full_text("甲", ["G1"], "餘額比應該的少", lines(["N1"], ["R1"], "member01", "2026/12/29"))
         self.assertEqual(whole, "甲 G1 餘額比應該的少\n注單號：N1\n局號 R1\n下注帳號 member01，注單日期 2026/12/29")
         self.assertEqual(bug_rules.problem_only(whole, ["甲", "G1"]), "餘額比應該的少")
+
+    def test_many_games_go_on_the_last_line(self):
+        """遊戲很多時名稱放在最後一行，第一行就看得到問題；全部的遊戲都有時只寫幾款。比對像不像時不看那一行。"""
+        games, bet = [f"G{n}" for n in range(1, bug_rules.MANY_GAMES + 2)], ["注單號：N1", "下注帳號 member01，注單日期 2026/12/29"]
+        few = games[:-1]
+        self.assertEqual(bug_rules.full_text("甲", few, "餘額比應該的少", [], few), f"甲 {'、'.join(few)} 餘額比應該的少")
+        for every, last in (([*games, "G99"], f"有這個問題的遊戲（{len(games)} 款）：{'、'.join(games)}"), ([], f"有這個問題的遊戲（{len(games)} 款）：{'、'.join(games)}"),
+                            (games, f"有這個問題的遊戲：全部 {len(games)} 款"), ([*games, *games], f"有這個問題的遊戲：全部 {len(games)} 款")):
+            with self.subTest(every=every):
+                whole = bug_rules.full_text("甲", games, "餘額比應該的少", bet, every)
+                self.assertEqual(whole.split("\n"), ["甲 餘額比應該的少", *bet, last])
+                self.assertEqual(bug_rules.problem_only(whole, ["甲", *games]), "餘額比應該的少")
 
     def test_dates(self):
         for written, shown in (("2026-12-29", "2026/12/29"), ("2026/12/29", "2026/12/29"), ("2026-1-5", "2026/01/05"), ("2028/02/29", "2028/02/29")):
@@ -893,7 +1401,7 @@ class Rows(Registering):
         self.list(["說明一", "", "7"], head=["問題說明", "備 註", "編號"], blank=[["", "", ""]] * 3)
         found = last_json(self.rows())
         self.assertEqual(self.batch(), ({"A3": "甲 G1、G2 轉軸沒有轉動的效果", "C3": "8"}, {}))
-        self.assertIn("日期、站點、類型、遊戲商、圖片/影片、測試站複現", "".join(found["notes"]))
+        self.assertIn("日期、站點、裝置、類型、遊戲商、圖片/影片、測試站複現", "".join(found["notes"]))
         self.assertIsNone(found["upload"])
 
     def test_a_title_above_the_headings(self):
@@ -989,6 +1497,387 @@ class Rows(Registering):
         self.assertEqual(self.state()[0], "written")
 
 
+class Devices(Registering):
+    """Buglist 的「裝置」欄。新的一筆沒有寫就是這次測的那一種；表單上已經有的同一個問題不另外登記；那一列只寫另一種的，程式不改，只提醒測試人員。"""
+
+    MINE, OTHER = "PC", "MOBILE"
+    CASE, ENTRY = "甲:case/1", {"looked_at": "入口", "seen": "圖沒有出現"}
+
+    def setUp(self):
+        super().setUp()
+        self.certain()
+        self.sheet(self.OTHER)
+
+    @staticmethod
+    def line(row, device):
+        """沒有「裝置」欄的一列，在站點後面加上它。"""
+        return [*row[:3], device, *row[3:]]
+
+    def sheet(self, *devices, rows=LISTED):
+        """表單有「裝置」欄，每一筆寫的是 devices；沒有給的是空白。"""
+        devices = [*devices, *[""] * (len(rows) - len(devices))]
+        self.list(*map(self.line, rows, devices), head=self.line(HEAD, "裝置"), blank=[self.line(row, "") for row in BLANK])
+
+    def same(self, row=2, key=KEY, **over):
+        """這個問題跟表單第 row 列是同一個。"""
+        return self.write(key, text=None, shots=None, same_as=row, **over)
+
+    def changed(self):
+        """rows 的最後一行裡跟裝置有關的：（第幾批, 沒有寫的, 提醒）。"""
+        found = last_json(self.rows())
+        return found["batch"], found["skipped"], found["notes"]
+
+    def reminded(self, who="第 1 號", now=None, seen=None):
+        """只有一則提醒，沒有做批次：說是哪一列、寫什麼、這次在哪裡看到。"""
+        batch, skipped, notes = self.changed()
+        self.assertEqual((batch, skipped, len(notes)), (None, [], 1), notes)
+        self.assertEqual(notes[0], f"{who}的裝置寫「{now or self.OTHER}」，同一個問題這次在 {seen or self.MINE} 也看到；程式不改表單上已經有的裝置，請測試人員自己改成 PC/MB")
+        self.assertFalse(os.path.exists(os.path.join(self.session, "fill")))
+
+    def without_device(self):
+        """紀錄改成還沒有 device 的時候寫的樣子。"""
+        records = jsonl(self.session, "bugs.jsonl")
+        for record in records:
+            del record["device"]
+        write_text(os.path.join(self.session, "bugs.jsonl"), "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records))
+
+    # ---- 新的一筆 ----
+
+    def test_a_new_one_gets_the_device_of_this_test(self):
+        self.write()
+        self.assertIsNone(jsonl(self.session, "bugs.jsonl")[0]["device"])  # 沒有寫的不存預設值：併進別的項目以後，預設可能不同
+        found = last_json(self.rows())
+        self.assertEqual((self.batch()[0]["A5"], self.batch()[0]["D5"], self.batch()[0]["E5"], found["notes"]), ("4", self.MINE, "遊戲", []))
+
+    def test_seen_on_both(self):
+        self.write(device="PC/MB")
+        self.rows()
+        self.assertEqual(self.batch()[0]["D5"], "PC/MB")
+
+    def test_it_has_to_be_one_of_the_choices(self):
+        self.not_written("裝置只能是：MOBILE、PC、PC/MB；寫在 device" if self.OTHER == "MOBILE" else "裝置只能是：PC、MOBILE、PC/MB；寫在 device", device="手機")
+        self.not_written("裝置只能是", text=None, shots=None, same_as=2, device="手機")
+        self.not_written("欄位：device", device=["PC"])
+        self.sheet("手機板", "電腦板")  # 這本表單用別的選項，只能寫用過的
+        self.not_written("裝置只能是：手機板、電腦板；寫在 device")
+        self.write(device="電腦板")
+        self.rows()
+        self.assertEqual(self.batch()[0]["D5"], "電腦板")
+
+    def test_one_about_the_back_office(self):
+        """後台只在電腦上看：手機版那一次看到的也是 PC。"""
+        self.write(type="後台畫面")
+        self.rows()
+        self.assertEqual(self.batch()[0]["D5"], "PC")
+
+    # ---- 跟表單上的一列相同 ----
+
+    def test_a_row_about_the_back_office(self):
+        """後台的問題，手機版那一次也是在電腦上看到的：表單寫 PC 或 MOBILE 都對，不用提醒。AI 寫了 device 的照它的。"""
+        for now, device, seen in (("PC", None, None), ("PC", "PC", None), ("PC", "PC/MB", "PC 與 MOBILE"), ("MOBILE", None, "PC" if self.MINE == "PC" else None), ("MOBILE", "PC", "PC")):
+            with self.subTest(now=now, device=device):
+                self.sheet(now, rows=[[*LISTED[0][:3], "後台畫面", *LISTED[0][4:]], *LISTED[1:]])
+                self.same(device=device)
+                if seen:
+                    self.reminded(now=now, seen=seen)
+                else:
+                    self.assertEqual(self.changed(), (None, [], []))
+
+    def test_the_other_device_is_only_reminded(self):
+        """表單上那一列只寫另一種裝置：不改（那一列可能是別人登記的，程式認不出來），只提醒。"""
+        self.same()
+        r = self.rows()
+        self.assertIn(f"注意：第 1 號的裝置寫「{self.OTHER}」", r.stdout)
+        self.assertNotIn("devices", last_json(r))
+        self.reminded()
+        self.assertEqual(self.state()[0], "same_as")
+
+    def test_nothing_to_remind(self):
+        for now in (self.MINE, "PC/MB"):
+            with self.subTest(now):
+                self.sheet(now)
+                self.same()
+                self.assertEqual(self.changed(), (None, [], []))
+
+    def test_this_time_seen_on_both(self):
+        """這次兩種裝置都看過：表單寫的跟這次測的相同，也要提醒。"""
+        self.sheet(self.MINE)
+        self.same(device="PC/MB")
+        self.reminded(now=self.MINE, seen="PC 與 MOBILE")
+
+    def test_blank_or_written_in_another_way(self):
+        """看不出原本是哪一種裝置：不改，只提醒。"""
+        for now, shown in (("", "第 1 號的裝置是空白的"), ("手機板", "第 1 號的裝置寫「手機板」")):
+            with self.subTest(now):
+                self.sheet(now)
+                self.same()
+                batch, skipped, notes = self.changed()
+                self.assertEqual((batch, skipped, len(notes)), (None, [], 1))
+                self.assertRegex(notes[0], f"^{shown}，沒有改.*{self.MINE}")
+
+    def test_a_row_without_a_number(self):
+        self.sheet(self.OTHER, rows=[["", *LISTED[0][1:]], *LISTED[1:]])
+        self.same()
+        self.reminded(who="第 2 列")
+
+    def test_two_problems_on_the_same_row(self):
+        self.certain(None, item="case/1", observed=self.ENTRY)
+        for now in (self.OTHER, ""):  # 同一列只提醒一次
+            with self.subTest(now):
+                self.sheet(now)
+                self.same()
+                self.same(key=self.CASE)
+                self.assertEqual(len(self.changed()[2]), 1)
+
+    def test_together_with_a_new_one(self):
+        self.certain(None, item="case/1", observed=self.ENTRY)
+        self.same()
+        self.write(self.CASE, type="前台畫面", text="入口的圖沒有出現")
+        found = last_json(self.rows())
+        cells = self.batch()[0]
+        self.assertEqual((cells.get("D2"), cells["D5"], cells["G5"], len(cells), len(found["notes"])), (None, self.MINE, "甲 入口的圖沒有出現", 8, 1))
+        self.assertEqual([bug["no"] for bug in self.pasted()["registered"]], [4])
+
+    def test_the_row_moved(self):
+        self.same()
+        self.sheet("PC/MB", self.OTHER, rows=[LISTED[1], LISTED[0]])
+        self.reminded()
+
+    def test_the_row_was_edited_or_the_number_was_used_again(self):
+        """原本那一列刪掉以後遞補的列可能編到同一號，同站、同遊戲商、說明只差幾個字：說明不完全相同就不認。"""
+        self.same()
+        for text in ("甲 G9 說明頁打開以後是空白的", "甲 G8 說明頁打開是空白的", "甲 G8 規則頁打開是空白的"):
+            with self.subTest(text):
+                shutil.rmtree(os.path.join(self.session, "fill"), True)
+                self.sheet(self.OTHER, rows=[[*LISTED[0][:5], text, *LISTED[0][6:]], *LISTED[1:]])
+                self.not_found("找不到.*第 2 列.*說明改過，或已經是別的問題.*重新執行 write")
+
+    def test_only_the_spaces_differ(self):
+        self.same()
+        self.sheet("PC/MB", self.OTHER, rows=[LISTED[1], [*LISTED[0][:5], " 甲 G9  說明頁打開是空白的 ", *LISTED[0][6:]]])
+        self.reminded()
+
+    def test_only_the_provider_differs(self):
+        """編號、站點、說明都相同，遊戲商那一欄不同：不是同一列。"""
+        self.same()
+        self.sheet(self.OTHER, rows=[[*LISTED[0][:4], "乙", *LISTED[0][5:]], *LISTED[1:]])
+        self.not_found()
+
+    def not_found(self, why="找不到.*第 2 列.*說明頁打開是空白的.*重新執行 write"):
+        batch, skipped, notes = self.changed()
+        self.assertEqual((batch, [each["key"] for each in skipped], notes), (None, [KEY], []))
+        self.assertRegex(skipped[0]["why"], why)
+
+    def test_the_row_is_gone(self):
+        """原本那一列現在是別的問題，也沒有說明相同的列；或有兩列都相同：不猜是哪一列。"""
+        self.same()
+        for name, rows in (("another_problem", LISTED[1:]), ("twice", [LISTED[1], LISTED[0], LISTED[0]])):
+            with self.subTest(name):
+                self.sheet(self.OTHER, self.OTHER, self.OTHER, rows=rows)
+                self.not_found()
+
+    @staticmethod
+    def look_alikes(number):
+        """跟原本那一列很像、卻是別的 Bug 的三種。number 是它們的編號。"""
+        date, site, kind, provider, text = LISTED[0][1:6]
+        rest = LISTED[0][6:]
+        return {"another_game": [number, date, site, kind, provider, text.replace("G9", "G8"), *rest],
+                "another_provider": [number, date, site, kind, "乙", text.replace("甲", "乙", 1), *rest],
+                "another_site": [number, date, "別的站", kind, provider, text, *rest]}
+
+    def test_the_row_was_replaced_by_one_that_looks_the_same(self):
+        """原本那一列刪掉了，遞補上來的很像、卻是別的 Bug：不可以說成是它。有編號與沒有編號的表單都一樣。"""
+        for number, other_number in (("1", "4"), ("", "")):
+            first = [number, *LISTED[0][1:]]
+            self.sheet(self.OTHER, rows=[first, *LISTED[1:]])
+            self.same()
+            for name, other in self.look_alikes(other_number).items():
+                with self.subTest(number=number, name=name):
+                    shutil.rmtree(os.path.join(self.session, "fill"), True)  # 上一種紅了留下的批次，不讓它擋住這一種
+                    self.sheet(self.OTHER, rows=[other, *LISTED[1:]])
+                    self.not_found()
+
+    def test_a_look_alike_was_inserted_above(self):
+        """上方插入同說明、不同站的一列：提醒的是原本那一列（現在在第 3 列）。"""
+        for number, other_number, who in (("1", "4", "第 1 號"), ("", "", "第 3 列")):
+            with self.subTest(number):
+                first = [number, *LISTED[0][1:]]
+                self.sheet(self.OTHER, rows=[first, *LISTED[1:]])
+                self.same()
+                self.sheet("PC/MB", self.OTHER, rows=[self.look_alikes(other_number)["another_site"], first, *LISTED[1:]])
+                self.reminded(who=who)
+
+    def test_a_record_that_did_not_note_which_row_it_was(self):
+        """以前寫的紀錄沒有記原本那一列的編號、站點、遊戲商：讀得進來，但認不出是哪一列，請它重新寫。"""
+        self.same()
+        records = jsonl(self.session, "bugs.jsonl")
+        del records[-1]["listed"]
+        write_text(os.path.join(self.session, "bugs.jsonl"), "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records))
+        self.not_found("舊的紀錄.*第 2 列.*認不出是哪一列.*重新執行 write")
+        self.same()
+        self.reminded()
+
+    def test_no_longer_a_problem(self):
+        self.same()
+        self.ruling("pass")
+        self.assertEqual(self.changed(), (None, [], []))
+
+    def test_same_as_another_one_of_this_test(self):
+        """併到這次的另一筆：裝置寫在那一筆，這裡寫了不會有用，所以擋下。"""
+        self.certain(None, item="case/1", observed=self.ENTRY)
+        self.write()
+        self.not_written("裝置寫在 甲:.*device", key=self.CASE, text=None, shots=None, same_as=KEY, device="PC/MB")
+        self.same(KEY, key=self.CASE)
+        self.rows()
+        self.assertEqual(self.batch()[0]["D5"], self.MINE)
+
+    # ---- 沒有這一欄、舊的紀錄 ----
+
+    def test_a_sheet_without_the_column(self):
+        self.list()
+        self.same()
+        self.assertEqual(self.changed(), (None, [], ["表單沒有這幾欄，沒有寫：裝置"]))
+        self.write(device="PC/MB")
+        self.assertEqual(self.changed()[2], ["表單沒有這幾欄，沒有寫：裝置"])
+        self.assertNotIn("PC/MB", self.batch()[0].values())
+
+    def test_records_written_before_there_was_a_device(self):
+        self.write()
+        self.without_device()
+        self.rows()
+        self.assertEqual(self.batch()[0]["D5"], self.MINE)
+
+    def test_the_same_row_in_records_written_before_there_was_a_device(self):
+        self.same()
+        self.without_device()
+        self.sheet("PC", rows=[[*LISTED[0][:3], "後台畫面", *LISTED[0][4:]], *LISTED[1:]])
+        self.assertEqual(self.changed(), (None, [], []))
+        self.sheet(self.OTHER)
+        self.reminded()
+
+
+class DevicesOnPhone(Devices):
+    """手機版的那一次測試：每一項都跟電腦版相同，只是兩種裝置對調。"""
+
+    PLATFORM, MINE, OTHER = "MOBILE", "MOBILE", "PC"
+
+
+class MobileOnlyItems(Registering):
+    """計畫寫這一項要用手機版的畫面看（needs 有 mobile）：電腦版那一次測到的，裝置不是 PC。遊戲動畫要看手機版，case/1 不用。"""
+
+    PLAN = {"entries": edit("遊戲動畫#1", needs=["look", "mobile"])}
+    CASE, ENTRY = "甲:case/1", {"looked_at": "入口", "seen": "圖沒有出現"}
+
+    def setUp(self):
+        super().setUp()
+        self.certain()
+
+    def sheet(self, device="", kind="前台畫面"):
+        """表單有「裝置」欄，第 2 列（第 1 號）寫 device。"""
+        line = lambda row, value: [*row[:3], value, *row[3:]]
+        self.list(line([*LISTED[0][:3], kind, *LISTED[0][4:]], device), *(line(row, "") for row in LISTED[1:]), head=line(HEAD, "裝置"), blank=[line(row, "") for row in BLANK])
+
+    def device_written(self, n=1):
+        self.rows()
+        return self.batch(n)[0]["D5"]
+
+    def test_the_default_is_mobile(self):
+        self.sheet()
+        self.write()
+        self.assertEqual(self.device_written(), "MOBILE")
+
+    def test_what_the_ai_wrote_comes_first(self):
+        for device in ("PC", "PC/MB"):
+            with self.subTest(device):
+                self.setUp()
+                self.sheet()
+                self.write(device=device)
+                self.assertEqual(self.device_written(), device)
+                shutil.rmtree(os.path.join(self.session, "fill"), True)
+
+    def test_the_back_office_is_still_pc(self):
+        self.sheet()
+        self.write(type="後台畫面")
+        self.assertEqual(self.device_written(), "PC")
+
+    def test_an_item_that_is_not_about_the_phone_is_still_pc(self):
+        self.certain(None, item="case/1", observed=self.ENTRY)
+        self.sheet()
+        self.write(self.CASE, type="前台畫面", text="入口的圖沒有出現")
+        self.assertEqual(self.device_written(), "PC")
+
+    def test_one_problem_of_both_kinds_of_items_is_both(self):
+        """併成一個問題的兩項，一項要看手機版、一項不用：兩種裝置都有。誰併到誰都一樣。"""
+        for first, second in ((KEY, self.CASE), (self.CASE, KEY)):
+            with self.subTest(first=first):
+                self.setUp()
+                self.certain(None, item="case/1", observed=self.ENTRY)
+                self.sheet()
+                self.write(first)
+                self.write(second, text=None, shots=None, same_as=first)
+                self.assertEqual(self.device_written(), "PC/MB")
+                shutil.rmtree(os.path.join(self.session, "fill"), True)
+
+    def same(self):
+        self.write(text=None, shots=None, same_as=2)
+        return last_json(self.rows())
+
+    def test_a_row_that_says_mobile_is_not_said_to_be_seen_on_pc_too(self):
+        for now in ("MOBILE", "PC/MB"):
+            with self.subTest(now):
+                self.sheet(now)
+                found = self.same()
+                self.assertEqual((found["batch"], found["notes"], found["skipped"]), (None, [], []))
+
+    def test_a_row_that_says_pc_is_reminded(self):
+        self.sheet("PC")
+        self.assertEqual(self.same()["notes"], ["第 1 號的裝置寫「PC」，同一個問題這次在 MOBILE 也看到；程式不改表單上已經有的裝置，請測試人員自己改成 PC/MB"])
+
+    # ---- 併到已經登記的那一筆 ----
+
+    REMIND = "第 4 號的裝置寫「PC」，同一個問題這次在 MOBILE 也看到；程式不改表單上已經有的裝置，請測試人員自己改成 PC/MB"
+
+    def merged_later(self, first=CASE, second=KEY, now=None, text=None):
+        """first 先登記成第 4 號，second 之後寫 same_as 併進去；now、text 是表單上那一列後來被改成的裝置、說明。回傳 rows 的最後一行。"""
+        self.certain(None, item="case/1", observed=self.ENTRY)
+        self.sheet()
+        self.write(first, type="前台畫面", text="入口的圖沒有出現")
+        self.rows()
+        self.pasted()
+        changed = [list(row) for row in self.shown]
+        row = next(row for row in changed if row[0] == "4")
+        row[3], row[6] = now or row[3], text or row[6]
+        head = [*HEAD[:3], "裝置", *HEAD[3:]]
+        self.list(*changed, head=head, blank=[])
+        self.write(second, text=None, shots=None, same_as=first)
+        return last_json(self.rows())
+
+    def test_merged_into_a_registered_one_that_says_pc_is_reminded(self):
+        found = self.merged_later()
+        self.assertEqual((found["batch"], found["notes"], found["skipped"]), (None, [self.REMIND], []))
+
+    def test_merged_into_a_registered_one_that_has_the_device(self):
+        for now, first, second in (("PC/MB", self.CASE, KEY), ("MOBILE", self.CASE, KEY), (None, KEY, self.CASE)):
+            with self.subTest(now=now, first=first):
+                self.setUp()
+                found = self.merged_later(first, second, now=now) if now else None
+                if found is None:  # 先登記的是手機版項目（寫 MOBILE），併進來的看手機版以外：PC 不在那一格
+                    self.assertIn("這次在 PC 也看到", "".join(self.merged_later(first, second)["notes"]))
+                else:
+                    self.assertEqual(found["notes"], [])
+
+    def test_the_registered_row_is_another_problem_now(self):
+        found = self.merged_later(text="甲 別的問題")
+        self.assertEqual((found["notes"], [each["key"] for each in found["skipped"]]), ([], [KEY]))
+        self.assertRegex(found["skipped"][0]["why"], "第 4 號.*說明改過，或已經是別的問題")
+
+    def test_a_row_about_the_back_office_may_say_either(self):
+        for now in ("PC", "MOBILE"):
+            with self.subTest(now):
+                self.sheet(now, kind="後台畫面")
+                self.assertEqual(self.same()["notes"], [])
+
+
 class Done(Registering):
     """登記以後。"""
 
@@ -1047,7 +1936,7 @@ class Done(Registering):
 
     def test_declined_after_it_was_registered(self):
         self.registered()
-        self.bug("decide", "--key", KEY, "--register", "no", stdin="刪掉，這不是問題")
+        self.bug("decide", "--key", KEY, "--register", "no", "--whole", stdin="刪掉，這不是問題")
         state, why = self.state()
         self.assertEqual(state, "declined")
         self.assertIn("第 4 號", why)
@@ -1065,7 +1954,7 @@ class Done(Registering):
         self.certain(None, item="case/1", observed={"looked_at": "入口", "seen": "圖沒有出現"})
         self.write("甲:case/1", text="入口的圖沒有出現")
         found = last_json(self.rows())
-        self.assertRegex("".join(found["notes"]), "第 4 號不在表單上.*decide")
+        self.assertRegex("".join(found["notes"]), "第 4 號不在表單上.*decide --register no --whole")
         self.assertEqual(self.batch(2)[0]["A5"], "5")  # 用過的編號不再用：截圖的檔名會相同
 
 
@@ -1137,8 +2026,8 @@ class Sites(Registering):
         """給哪一站的資料夾都一樣：看的是第一站的計畫有沒有確認。"""
         self.certain("G1", session=self.second)
         with mock.patch("plan_approve.approved", side_effect=lambda session: ["plan_changed"] if common.same_path(session, self.first) else []):
-            self.refused(re.escape(PLAN_CHANGED), "decide", "--key", KEY, "--register", "no", stdin="不用", session=self.second)
-        self.bug("decide", "--key", KEY, "--register", "no", stdin="不用", session=self.second)
+            self.refused(re.escape(PLAN_CHANGED), "decide", "--key", KEY, "--register", "no", "--whole", stdin="不用", session=self.second)
+        self.bug("decide", "--key", KEY, "--register", "no", "--whole", stdin="不用", session=self.second)
         self.assertEqual([os.path.exists(os.path.join(session, "bugs.jsonl")) for session in self.sessions], [True, False])
 
     def test_a_problem_only_the_second_site_has(self):
@@ -1204,6 +2093,77 @@ class Sites(Registering):
         self.rows()
         self.assertEqual((self.batch()[0]["C5"], self.batch()[1]["G5"]), ("甲站/乙站", "甲_04.png\n甲_04_2.png"))
         self.assertFalse(os.path.exists(os.path.join(self.second, "bugs.jsonl")))
+
+
+class ReviewTurnedOffSites(Registering):
+    """好幾站：一站複查過、另一站沒有。"""
+
+    SITES = ("甲站", "乙站")
+
+    def setUp(self):
+        super().setUp()
+        self.first, self.second = self.sessions
+
+    def seen_unreviewed_on_the_other_site(self, registered):
+        if registered:
+            self.registered()
+        else:
+            self.certain("G1", session=self.first)
+        for session in self.sessions:
+            self.done("audit.py", "off", "--session", session, stdin="不用再複查了")
+        self.saw("G1", session=self.second)
+        self.saw("G1", session=self.second)
+        one = self.candidates()[KEY]
+        self.assertEqual((one["sites"], one.get("undecided")), (["甲站"], ["乙站 G1"]))
+        self.assertEqual(last_json(self.bug("ask", "--provider", "甲"))["to_decide"], [KEY])
+        return one
+
+    def test_before_registering(self):
+        self.assertEqual(self.seen_unreviewed_on_the_other_site(False)["state"], "to_write")
+        self.bug("decide", "--key", KEY, "--register", "yes", stdin="要")
+        self.write()
+        self.rows()
+        self.assertEqual(self.batch()[0]["C5"], "甲站/乙站")
+
+    def test_after_registering(self):
+        self.assertEqual(self.seen_unreviewed_on_the_other_site(True)["state"], "registered")
+        self.bug("decide", "--key", KEY, "--register", "yes", stdin="要")
+        self.assertEqual(self.candidates()[KEY]["state"], "add_site")
+
+    def report(self):
+        import form_report
+
+        with mock.patch.object(common, "home_dir", return_value=self.home):
+            return "".join(form_report.BugReport(self.first, "甲", "甲站", usable=True).lines())
+
+    def test_the_report_does_not_say_the_other_site_is_registered(self):
+        self.seen_unreviewed_on_the_other_site(True)
+        for words in ("沒有登記，待測試人員決定", "測試人員決定不登記"):
+            with self.subTest(words):
+                found = self.report()
+                self.assertNotRegex(found, "（[^）]*乙站[^）]*）")
+                self.assertIn(f"乙站 G1 沒有複查過，{words}", found)
+                self.bug("decide", "--key", KEY, "--register", "no", stdin="乙站不用") if words.startswith("沒有登記") else None
+
+    def test_yes_for_a_row_of_the_sheet_says_the_site_and_game_to_add(self):
+        self.certain("G1", session=self.first)
+        for session in self.sessions:
+            self.done("audit.py", "off", "--session", session, stdin="不用再複查了")
+        self.saw("G1", session=self.second)
+        self.saw("G1", session=self.second)
+        self.write(text=None, shots=None, same_as=2)
+        words = "表單第 2 列的說明沒有寫到 G1、乙站，請測試人員自己補"
+        self.assertIn(words, self.bug("decide", "--key", KEY, "--register", "yes", stdin="要").stdout)
+        self.assertIn(words, "".join(last_json(self.rows())["notes"]))
+        self.list([*LISTED[0][:2], f"{LISTED[0][2]}/乙站", *LISTED[0][3:5], "甲 G9、G1 說明頁打開是空白的", *LISTED[0][6:]], *LISTED[1:])
+        self.assertNotIn("沒有寫到", "".join(last_json(self.rows())["notes"]))
+
+    def test_say_no(self):
+        self.seen_unreviewed_on_the_other_site(True)
+        printed = self.bug("decide", "--key", KEY, "--register", "no", stdin="乙站不用").stdout
+        self.assertNotIn("已經寫在", printed)  # G1 在甲站仍然算數
+        one = self.candidates()[KEY]
+        self.assertEqual((one["state"], one["sites"], one.get("undecided")), ("registered", ["甲站"], None))
 
 
 class Asking(Registering):

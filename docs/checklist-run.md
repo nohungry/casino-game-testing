@@ -34,6 +34,7 @@
 | `audit/package-<編號>/readings.json` | 複查代理的判讀（第 10 節）。由 AI 寫 |
 | `audit/.key-<編號>.json` | 那一包哪些是混入的、真的項目原本的結果；複查代理不能看 |
 | `audit.jsonl` | 複查的結果 |
+| `review-off.json` | 測試人員說這次不用再複查時才有：他的原話（第 10 節） |
 | `evidence/` | 需要留的截圖：下注前後的餘額、有問題的畫面。由 AI 寫；用 `mark_image.py` 加紅框的複本也在這裡。`look.jpg`、`look-1.jpg` 這幾個是看畫面用的暫存檔，會一直蓋掉 |
 | `evidence/games-<遊戲商>.json` | 大廳遊戲清單（第 4 節的 `games_evidence`）。由 AI 寫 |
 | `setting.json` | 正要記下的一筆後台設定（第 13 節），每次蓋掉。由 AI 寫 |
@@ -81,6 +82,7 @@ Bug 複驗（`/test-checklist retest`）用另一種資料夾 `reports/retest-<�
 |---|---|
 | `created_at` | 建立時間；比它早的檔案不能當證據 |
 | `mode` | `regression` 回歸測試、`new_provider` 新遊戲商 |
+| `platform` | `PC` 電腦版、`MOBILE` 手機版；舊的資料夾沒有這一欄，是電腦版 |
 | `book.id` | 測試人員提供的表單（試算表編號） |
 | `env_path` | 這一站用的設定檔位置 |
 | `images` | 放 Bug 截圖的雲端資料夾：`id` 是資料夾編號。這次沒有是 `null` |
@@ -282,7 +284,7 @@ Bug 複驗（`/test-checklist retest`）用另一種資料夾 `reports/retest-<�
 |---|---|
 | `schema` | 固定是 1 |
 | `snapshot_sha256` | 計畫依據的清單（`test-list.json` 的 `sha256`） |
-| `platform` | 固定是 `PC` |
+| `platform` | 跟 `session.json` 的 `platform` 相同 |
 | `members[]` | 這次用的會員：`name` 帳號、`role` 是 `main` 主要會員（剛好一個）或 `second` 第二個會員（沒有就不寫）、`agent` 上層代理，不知道是 `null` |
 | `only` | 只測幾項時，列出那幾項的識別碼；測全部是 `null` |
 | `providers[]` | 每間遊戲商：`name`、`type`、`entrances`、`total_games`、`games_evidence`、`games` |
@@ -300,14 +302,14 @@ Bug 複驗（`/test-checklist retest`）用另一種資料夾 `reports/retest-<�
 | 欄位 | 說明 |
 |---|---|
 | `id` | `S` 加數字，不重複 |
-| `setting`、`level` | 改哪一種設定、改在哪一層：`member` 會員、`agent` 代理、`site` 整站的入口、`bill` 注單。可以改的只有 `scripts/checklist/codes.py` 的 `SETTINGS` 列的十種，各自只能改在它允許的 `level`；不在裡面的設定一律不改 |
+| `setting`、`level` | 改哪一種設定、改在哪一層：`member` 會員、`site` 整站的入口、`bill` 注單。代理（`agent`）的設定由測試人員事先設定好，寫了會被擋下。可以改的只有 `scripts/checklist/codes.py` 的 `SETTINGS` 列的十種，各自只能改在它允許的 `level`；不在裡面的設定一律不改 |
 | `timing` | `prepare` 是為了能開始測而改，整個測試期間都改著，最後改回；`test` 是為了測某幾項而改，測完馬上改回。`site` 與 `bill` 通常是 `test`：寫成 `prepare` 不擋，確認畫面會列出來 |
-| `target` | `member` 是這次的會員帳號，`agent` 是代理帳號，都要在 `TEST_ACCOUNTS`；`site` 是入口編號，`providers` 那幾間遊戲商都要有這個入口，一筆只改一個入口；`bill` 不檢查，寫 `null` 就可以。改在代理的，程式看不出會員在不在它底下，列在確認畫面核對 |
+| `target` | `member` 是這次的會員帳號，要在 `TEST_ACCOUNTS`；`site` 是入口編號，`providers` 那幾間遊戲商都要有這個入口，一筆只改一個入口；`bill` 不檢查，寫 `null` 就可以 |
 | `providers` | 為哪幾間遊戲商而改：這次測的，至少一間、不重複 |
 | `page` | 在後台的哪一頁改，照畫面上的名稱寫 |
 | `to` | 改成什麼、測完怎麼改回。`page` 與 `to` 是印在確認畫面給測試人員看的文字，程式不比對後台的頁面 |
 | `items` | 為了測哪幾項，要是計畫裡有的項目。`test` 卻沒有列，或列的項目不會測、`needs` 沒有 `settings`，都不擋，確認畫面會列出來 |
-| `affects` | 可以不寫。改在 `agent` 時，代理底下各層、不在 `TEST_ACCOUNTS` 的帳號；底下的會員沒有列到的，確認畫面會列出來 |
+| `affects` | 可以不寫。原本給改代理的設定用；代理的設定現在一律不改，這一欄用不到 |
 
 每一筆 `entries[]`：
 
@@ -331,7 +333,6 @@ Bug 複驗（`/test-checklist retest`）用另一種資料夾 `reports/retest-<�
 - 要下注的項目沒有一項是每款遊戲都測的。
 - 項目的文字提到要改後台設定才看得出結果的字，計畫卻沒有要改設定；需要改設定，卻沒有一筆設定是為了測它而改的。
 - 整站的設定或刪除注單寫成整個測試期間都改著；測完馬上改回的設定沒有寫是為了測哪一項，或列的項目不會測、`needs` 沒有 `settings`。
-- 改在代理的設定，底下還有不在 `TEST_ACCOUNTS` 的會員沒有列在 `affects`。
 
 ### part.json
 
@@ -341,7 +342,7 @@ Bug 複驗（`/test-checklist retest`）用另一種資料夾 `reports/retest-<�
 |---|---|
 | `providers` | 那一站的入口與遊戲。不用寫 `type` |
 | `members` | 那一站用的會員 |
-| `settings` | 那一站要改的設定；`target` 是那一站的入口編號、會員或代理 |
+| `settings` | 那一站要改的設定；`target` 是那一站的入口編號或會員 |
 | `entries` | 只寫要跟第一站不同的那幾項，每一筆都要寫完整；不重複 |
 
 那一站的 `only` 由程式決定：清單裡有指定在那一站測的 Case（主測試項目、次項目、子項目有一格剛好是站點名稱），就只測那幾項；沒有的話，測試人員這次只選幾項時跟第一站相同，否則測全部。指定在那一站測、第一站寫要在別的站測（`other_site`）的項目，帶過去改成會測。
@@ -396,7 +397,7 @@ Bug 複驗（`/test-checklist retest`）用另一種資料夾 `reports/retest-<�
 | 欄位 | 說明 |
 |---|---|
 | `seq`、`ts` | 編號、寫入時間；由程式給 |
-| `item_id`、`provider`、`platform` | 哪一項、哪間遊戲商、固定是 `PC` |
+| `item_id`、`provider`、`platform` | 哪一項、哪間遊戲商、跟計畫相同的平台 |
 | `label` | 寫入當時這一項的名稱，遊戲商寫成 `{遊戲商}`；清單改過以後，報告照這個名稱列；由程式填 |
 | `target` | 對象：`game` 哪款遊戲、`entrance` 哪個入口；整間測一次的兩個都是 `null` |
 | `kind`、`scope` | 檢查種類（要跟計畫相同）；寫入當時計畫的範圍，由程式填 |
@@ -525,6 +526,10 @@ Bug 複驗（`/test-checklist retest`）用另一種資料夾 `reports/retest-<�
 
 同一筆複查過不只一次時，有一次不同意就是不同意。不同意的只記錄，不改原本的結果。
 
+### review-off.json
+
+測試人員說這次不用再複查時，`audit.py off` 寫的：`schema`、`quote` 他的原話、`ts` 記下的時間。有這個檔案以後，還沒複查的照 AI 寫的算，不再列成待複查；已經複查過、看到的不同的，照常要更正。登記 Bug 不照這個算：沒有複查過的未通過不直接登記，`bugs.py` 列成要請測試人員決定的（`ask`）。報告會寫出他的原話，與有附截圖、沒有複查的有幾筆。
+
 ## 11. 狀態
 
 `status.py` 每次從紀錄重新算，不手寫。每一筆結果通不通過是 AI 寫的；這裡只決定幾筆合起來算什麼、還差哪一步。
@@ -632,7 +637,7 @@ Bug 複驗（`/test-checklist retest`）用另一種資料夾 `reports/retest-<�
 | 欄位 | 說明 |
 |---|---|
 | `setting` | 計畫 `settings[]` 的 `id`；計畫沒有列的設定不改 |
-| `page`、`target` | 在後台的哪一頁、改哪個對象，照畫面寫 |
+| `page`、`target` | 在後台的哪一頁、改哪個對象，照畫面寫；改會員的（計畫那一筆的 `level` 是 `member`），`target` 要照抄計畫那一筆的 `target`（忽略大小寫與前後空白） |
 | `cells[]` | 改的每一格，至少一格：`name` 欄名、`from` 原本的值、`to` 改成什麼，都照畫面上的文字寫。新增一筆、額度增減、刪除注單也用同一種寫法 |
 | `shots` | 改以前那一頁的截圖 `evidence/<檔名>`。不用附，可以不寫；原本的值在 `cells` 的 `from` |
 | `note` | 說明；可以不寫 |
@@ -700,6 +705,7 @@ Bug 的紀錄都放在第一站的資料夾；`findings.jsonl` 各站記各站�
 | `key` | 哪一個問題，照抄 `bugs.py propose` 印的 |
 | `type`、`text`、`shots` | 新的一筆：Buglist 的類型（那一欄用過的；用過公版的選項，公版的其他選項也可以）、問題本身（一到兩句話，不能有 `=`、`&`、`;`，不用遊戲商開頭）、截圖（至少一張，別站的寫完整路徑） |
 | `repeat` | 測試站複現：`可複現` 或 `無法複現`，由 AI 選。沒有寫就是 `可複現`，因為確定的都看到過兩次。這一欄用別的選項的表單，寫那一欄用過的 |
+| `device` | 裝置：`PC`、`MOBILE`，或兩種都看到同一個問題的 `PC/MB`。沒有寫就是這次測的那一種；類型是後台畫面的是 `PC`；電腦版那一次，計畫寫要用手機版看的項目（`needs` 有 `mobile`）是 `MOBILE`，一個問題併了要用手機版看的與不用的項目是 `PC/MB`。公版的 Buglist 有「裝置」這一欄；表單少了它，`bugs.py rows` 會在 `notes` 提醒。跟表單上的一列相同（`same_as` 是列號）時也可以寫：那一列只寫另一種的，`bugs.py rows` 不改它（可能是別人登記的），只在 `notes` 提醒，由測試人員自己改成 `PC/MB`。併到這次另一筆的，寫在那一筆，這裡不要寫 |
 | `different` | 程式說跟另一筆很像、其實不同時，寫不同在哪裡 |
 | `bill_nos`、`round_nos`、`member`、`bet_date` | 跟下注有關的問題：注單號、局號的清單，下注帳號，日期（`2026-12-29` 或 `2026/12/29`；有注單號寫注單的日期，沒有就寫下注的日期）。AI 看畫面照抄，程式只排成說明後面的幾行，不查任何紀錄。四個只要寫了一個，`member` 與 `bet_date` 就都要寫 |
 | `same_as` | 跟另一筆相同：表單的列號，或這次另一筆寫好的 `key` |
@@ -713,13 +719,13 @@ Bug 的紀錄都放在第一站的資料夾；`findings.jsonl` 各站記各站�
 
 | `type` | 欄位 |
 |---|---|
-| `written` 寫好的說明 | `key`、`way` 哪一種寫法（`text`、`same_as`、`not_a_bug`，或只補截圖的 `shots`）、`shots[]`（`site`、`path`、`sha256`）。`text` 另有 `text`、`bug_type` 類型、`repeat` 測試站複現、`lines` 下注的那幾行、`different`、`similar` 寫的時候表單上很像的那幾筆；`same_as` 另有 `same_as`，對到表單的列時多 `text`（那一列的說明）；`not_a_bug` 另有 `not_a_bug`。再寫一次，用最新的一筆 |
-| `decided` 測試人員的決定 | `key`、`register` 要不要登記、`quote` 原話、`covers` 當時看到的是哪幾站、哪幾款遊戲；之後多看到的要再問 |
+| `written` 寫好的說明 | `key`、`way` 哪一種寫法（`text`、`same_as`、`not_a_bug`，或只補截圖的 `shots`）、`shots[]`（`site`、`path`、`sha256`）。`text` 另有 `text`、`bug_type` 類型、`device` 裝置（AI 沒有寫是 `null`，預設值做成一批時才算）、`repeat` 測試站複現、`lines` 下注的那幾行、`different`、`similar` 寫的時候表單上很像的那幾筆；`same_as` 另有 `same_as`，對到表單的列時多 `text`（那一列的說明）、`listed`（那一列的編號、站點、遊戲商，之後用來認出是不是同一列）與 `device`（沒有寫是 `null`）；`not_a_bug` 另有 `not_a_bug`。再寫一次，用最新的一筆 |
+| `decided` 測試人員的決定 | `key`、`register` 要不要登記、`quote` 原話、`covers` 當時看到的是哪幾站、哪幾款遊戲；之後多看到的要再問。只管沒複查那一部分的（不用再複查以後，確定的問題裡還有沒複查過的款或站）另有 `part`：`true`，`covers` 只有那幾個地方（`--place` 寫的，沒寫就是還沒問到的全部），不蓋掉已經確定的部分。整筆不登記有確定部分的問題要加 `--whole` |
 | `batch` 做成一批 | `batch` 第幾批（`fill/batch-<編號>.json`）、`bugs[]` 這一批的每一筆：`key`、`no` Buglist 的編號、`provider`、`label`、`sites`、`games`、`text` 寫進表單的整段說明、`shots`、`cells` 寫的格子。那一批核對過（`fill/log.jsonl`），寫成的就是已經登記 |
 
 ### bugs-&lt;遊戲商&gt;.json
 
-`bugs.py ask` 每次重寫：`provider`、`generated_at`，以及四組問題：`ask` 要請測試人員決定的、`to_do` 還沒測完的、`left_out` 沒有登記的（不算 Bug、跟另一筆相同、決定過不登記）、`changed` 登記以後有變化的。每一個問題：`key`、`label`、`state`、`why` 說明、`games`、`sites`、`other_sites` 還沒算在這個問題裡的站現在的情況、`changed` 登記以後變了的地方、`seen[]` 每一處看到的（`site`、`target`、`text`、`shots`、`why`）。
+`bugs.py ask` 每次重寫：`provider`、`generated_at`，以及四組問題：`ask` 要請測試人員決定的、`to_do` 還沒測完的、`left_out` 沒有登記的（不算 Bug、跟另一筆相同、決定過不登記）、`changed` 登記以後有變化的。每一個問題：`key`、`label`、`state`、`why` 說明、`games`、`sites`、`other_sites` 還沒算在這個問題裡的站現在的情況、`changed` 登記以後變了的地方、`seen[]` 每一處看到的（`site`、`target`、`text`、`shots`、`why`）。確定的問題裡有沒複查過的款或站時，那個問題另有 `undecided`（還沒問到決定的地方，整個問題也列在 `ask` 那一組）；說過不登記的那些地方列在 `refused`。兩欄沒有東西時不寫。
 
 ### declined-bugs.json
 

@@ -161,6 +161,11 @@ class Case(unittest.TestCase):
         self.day = load(self.s, "session.json")["created_at"][:10]
         return self.s
 
+    def on_phone(self):
+        """改成測手機版。"""
+        rewrite(self.s, lambda info: info.update(platform="MOBILE"), "session.json")
+        mk_plan(self.s, platform="MOBILE")
+
     def read(self, name, gid=None, book_id=FORM, session=None):
         """讀一個分頁（gid 是 None 就是分頁清單），存成擷取檔。"""
         raw = os.path.join(session or self.s, "lists", "raw")
@@ -612,6 +617,23 @@ class Columns(Case):
         self.again("電子")
         self.assertEqual([(step["for"], step["copy"]) for step in self.fill("layout")["steps"]], [(["甲 PC"], "D1:D17")])
 
+    def test_the_mobile_version_only_needs_its_own_column(self):
+        self.open(whole_form([("甲", "PC"), ("乙", "PC"), ("乙", "MOBILE")], date="12/20"), columns=["乙"])
+        self.on_phone()
+        self.assertEqual([(step["for"], step["copy"]) for step in self.fill("layout")["steps"]], [(["甲 MOBILE"], "E1:E17")])
+
+    def test_the_mobile_column_made_on_another_day_is_used_until_somebody_writes_in_it(self):
+        """電腦版先測，欄位是那一天加的；手機版隔天測，照用那一欄。下面有別人寫的結果，就是以前測的。"""
+        self.open(whole_form(date="12/01"))
+        self.on_phone()
+        out = self.fill("layout")
+        note, = out["notes"]
+        self.assertRegex(note, "D2 的測試時間是「12/01」.*不同：這次的結果寫在這一欄")
+        self.assertEqual(out["steps"], [])
+        self.book.set("電子", D8="通過")
+        self.again("電子")
+        self.assertEqual([step["for"] for step in self.fill("layout")["steps"]], [["甲 MOBILE"]])
+
     def test_a_capture_that_is_old_is_read_again(self):
         self.open(whole_form([("乙", "PC"), ("乙", "MOBILE")], date="12/20"), columns=["乙"])
         with mock.patch("sheet_batch.minutes_since", lambda ts: 30):
@@ -859,6 +881,54 @@ class Results(Filling):
         self.paste(1)
         about, _ = self.results()
         self.assertEqual((about["filled"], about["to_write"], self.out["batches"]), (5, 0, []))
+
+    def sampled_site(self, phone):
+        """抽測站「乙站」只測「其他站」那個 case；phone 是手機版的那一次。回傳那一站的資料夾。"""
+        cases = [CASES[0], ("其他站抽測", "乙站", "", *CASES[1][3:]), CASES[2]]
+        self.open({**whole_form(), "32": ("測試案例-甲", cases_rows(cases, sites=("丙站", "示範站")))}, case_rows=cases_rows(cases, sites=("丙站", "示範站")))
+        if phone:
+            self.on_phone()
+        self.laid_out()
+        second = Sites.add_site(self, "乙站", only=["case/2"])
+        self.have({"廠商入口圖#1": "pass", "case/1": "pass", "case/2": "fail"})
+        return second
+
+    def no_cell(self, notes):
+        return [note for note in notes if "沒有格子可填" in note]
+
+    def test_a_sampled_site_on_the_phone_says_what_has_no_cell(self):
+        """抽測站的手機版結果，全檢表不填、test case 分頁一站只有一欄是電腦版的：要說出來是哪一站、哪幾項，不能只說沒有要寫的。"""
+        second = self.sampled_site(phone=True)
+        out = self.fill("results", "--provider", "甲", session=second)
+        self.assertEqual((out["batches"], out["tabs"]), ([], []))
+        note, = self.no_cell(out["notes"])
+        self.assertRegex(note, "^乙站 甲 的手機版結果，表單沒有格子可填.*每款遊戲.*（未通過）.*告訴測試人員")
+        self.assertIn("沒有寫：case 2 其他站抽測／乙站：看 甲 底下每款遊戲（未通過）。", note)  # 只列那一站抽測的；case 1、case 3 不列
+        self.assertIn(f"提醒：{note}", self.printed)
+        self.assertEqual(self.no_cell(self.fill("status", session=second)["notes"]), [note])  # 報告用的是同一份
+
+    def test_a_site_with_a_cell_is_not_told_there_is_none(self):
+        """對照：電腦版的抽測站有欄位可以寫；手機版的主測站寫在全檢表。"""
+        second = self.sampled_site(phone=False)
+        self.again("測試案例-甲", second)
+        out = self.fill("results", "--provider", "甲", session=second)
+        self.assertEqual((len(out["batches"]), self.no_cell(out["notes"])), (1, []))
+        self.on_phone()
+        self.again("電子")
+        self.assertEqual(self.no_cell(self.fill("results", "--provider", "甲")["notes"]), [])
+
+    def test_the_mobile_version_is_written_in_the_mobile_column_only(self):
+        """test case 分頁一站只有一欄，是電腦版的結果：測手機版時不讀也不寫。"""
+        self.open(whole_form([("乙", "PC"), ("乙", "MOBILE"), ("甲", "PC"), ("甲", "MOBILE")]), columns=["乙", "甲"])
+        self.on_phone()
+        self.laid_out()
+        self.have({**self.ALL, "case/1": "fail"})
+        about, = self.results()
+        self.assertEqual((about["tab"], self.out["batches"]), ("電子", [1]))
+        self.assertEqual(self.cells(1), {"F6": "是", "F8": "通過", "F9": "未通過", "F10": "無此功能", "F11": "無法測試"})
+        self.paste(1)
+        about, = self.results()
+        self.assertEqual((about["filled"], about["to_write"]), (5, 0))
 
     def test_statistics_that_do_not_follow_are_only_said(self):
         """原本停下、要測試人員說明才能結束：統計不是公式（或公式的範圍不對），寫完以後跟算出來的個數不同，只提醒，這一批照樣算寫好。"""
@@ -1458,6 +1528,13 @@ class Supplements(Filling):
 
     def items(self, items):
         return [arg for item in items for arg in ("--item", item)]
+
+    def test_not_for_the_mobile_version(self):
+        """新增的列會寫各站的結果，那幾欄是電腦版的。"""
+        self.ready()
+        self.on_phone()
+        self.not_added("手機版")
+        self.not_added("手機版", self.NAME)
 
     def listed(self, **kw):
         """重新讀取 test case 分頁，列出補測的項目（不給 --item）。"""

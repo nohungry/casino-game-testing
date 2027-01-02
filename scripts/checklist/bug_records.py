@@ -10,13 +10,16 @@
 
 測試人員的決定只算他當時看到的那幾款遊戲、那幾站（covers），之後多看到的要再問。以前決定過不登記的，同一項而且看到的很像才照舊；
 同一項但看到的不同，可能是另一個問題，也要再問。
+
+不用再複查（audit.py off）以後，一個問題可能一部分確定、一部分沒有複查過：確定的照舊登記，沒複查過的那幾款、那幾站要另外問（undecided）。
+這時的決定（decided 有 part）只管沒複查的那一部分：說要，算進來；說不要，不動已經確定的，之後又多看到的再問。
 """
 import os
 
 import common
 import runs
 import sheet_batch
-from bug_rules import TO_DO, WHOLE_PROVIDER, WHY, SiteResults, alike, problem_only
+from bug_rules import TO_DO, UNREVIEWED, WHOLE_PROVIDER, WHY, SiteResults, alike, problem_only
 from checks_validate import CHECKS, unreadable_lines
 from common import Refused
 
@@ -74,13 +77,19 @@ class Log:
     def read(self):
         """每個問題最新的說明（written）、另一站的截圖（added）與決定（decided）；已經登記的（registered），還沒核對的批次（pending）。"""
         self.written, self.added, self.decided, self.batches = {}, {}, {}, {}
+        self.parts = {}  # {問題: 只管沒複查那一部分的決定}，依先後
         for record in read_log(self.session, BUGS):
             key = record.get("key")
             if record["type"] == "batch":
                 self.batches[record["batch"]] = record["bugs"]
             elif record["type"] == "written":
                 (self.added if record["way"] == "shots" else self.written)[key] = record
+            elif record.get("part"):
+                self.parts.setdefault(key, []).append(record)
+                if record["register"] and self.written.get(key, {}).get("way") == "not_a_bug":  # 原本寫不算 Bug 的，要重新寫說明
+                    self.written.pop(key)
             else:
+                self.parts.pop(key, None)  # 對整個問題的決定，蓋掉之前只管一部分的
                 self.decided[key] = record
                 if record["register"] and self.written.get(key, {}).get("way") != "text":  # 原本寫不登記的，要重新寫說明
                     self.written.pop(key, None)
@@ -92,6 +101,16 @@ class Log:
         """第 n 批裡登記了的；還沒核對的是空的。"""
         lost = self.checked[n]["not_written"] if n in self.checked else None
         return [] if lost is None else [bug for bug in self.batches[n] if not set(bug["cells"]) & set(lost)]
+
+    def places_decided(self, key):
+        """（測試人員說要登記的地方, 沒複查的那一部分裡說不要的地方）；同一個地方照最後一次說的。"""
+        decided = self.decided.get(key)
+        approved, refused = set(decided["covers"]) if decided and decided["register"] else set(), set()
+        for record in self.parts.get(key, []):
+            mine, other = (approved, refused) if record["register"] else (refused, approved)
+            mine.update(record["covers"])
+            other.difference_update(record["covers"])
+        return approved, refused
 
     def add(self, kind, **content):
         common.append_jsonl(os.path.join(self.session, BUGS), {"type": kind, "ts": common.now_ts(), **content})
@@ -148,6 +167,8 @@ class Run:
             self.merge(one, found)
         for one in found.values():
             one["state"], one["why"] = self.state_of(one, found)
+            if one["state"] in ("ask", "declined"):  # 整個問題還要決定（或決定過不登記）：決定是對整個問題的，不分部分
+                one["undecided"] = []
         return found
 
     def find(self, key):
@@ -161,18 +182,26 @@ class Run:
     def candidate(self, provider, key, seen):
         """一個問題。counted 是確定的，加上測試人員看過、同意登記的。games、sites、shots 是登記時要寫的。"""
         decided = self.log.decided.get(key)
-        approved = decided["covers"] if decided and decided["register"] else []
+        approved, refused = self.log.places_decided(key)
         counted = [entry for entry in seen if entry["why"] is None or place_of(entry) in approved]
         bug, written, added = self.log.registered.get(key), self.log.written.get(key), self.log.added.get(key)
         shots = bug["shots"] if bug else written["shots"] if written else []
         is_item, item_id = all(entry["item_hash"] for entry in seen), key.removeprefix(provider + ":")
+        # 有確定的部分（或已經登記、測試人員說過要登記），其他沒複查過的才要另外問；整個都沒確定的照原本的 ask
+        partly = bool(bug or (decided and decided["register"]) or approved or any(entry["why"] is None for entry in seen))
+        unreviewed = list(dict.fromkeys(place_of(entry) for entry in seen if entry["why"] == UNREVIEWED and place_of(entry) not in approved))
+        declined_whole = decided and not decided["register"]
         return {
             "key": key,
             "provider": provider,
             "label": seen[0]["label"] if seen else bug["label"],
             "seen": seen,
             "counted": counted,
+            "undecided": [place for place in unreviewed if place not in refused] if partly and not declined_whole else [],
+            "refused": [place for place in unreviewed if place in refused],
+            "on_phone": {entry["on_phone"] for entry in counted if entry["item_hash"]},  # 算數的項目要不要用手機版看；不屬於任何項目的看不出來
             "games": list(dict.fromkeys(entry["game"] for entry in counted if entry["game"])),
+            "every_game": self.names(provider)[1:],
             "sites": self.in_order({entry["site"] for entry in counted}),
             "shots": [*shots, *(shot for shot in (added["shots"] if added else []) if shot not in shots)],
             "other_sites": {site.label: self.about_other_site(site, provider, item_id, seen) for site in self.sites} if is_item else {},
@@ -190,6 +219,7 @@ class Run:
         target = found.get(written["same_as"]) if written and written["way"] == "same_as" else None
         if target and one["counted"] and not self.state_of_declined(one):
             target["sites"] = self.in_order({*target["sites"], *one["sites"]})
+            target["on_phone"] = target["on_phone"] | one["on_phone"]
             target["games"] = list(dict.fromkeys([*target["games"], *one["games"]]))
             target["shots"] = [*target["shots"], *(shot for shot in one["shots"] if shot not in target["shots"])]
 
@@ -206,6 +236,8 @@ class Run:
         if bug:
             return self.state_of_registered(one, bug)
         if not one["counted"]:
+            if one["seen"] and all(place_of(entry) in one["refused"] for entry in one["seen"]):
+                return "declined", "沒有複查過，測試人員決定不登記"
             why = [f"{place_of(entry)}：{WHY[entry['why']]}" for entry in one["seen"]]
             return "to_do" if {entry["why"] for entry in one["seen"]} <= set(TO_DO) else "ask", "；".join(why)
         if not written:
@@ -238,13 +270,14 @@ class Run:
         """測試人員決定過不登記的（狀態, 說明）；沒有就是 None。這次說要登記的、已經登記的，以前的決定不算。"""
         decided = self.log.decided.get(one["key"])
         if decided and not decided["register"]:
-            more, quote = [place_of(entry) for entry in one["counted"] if place_of(entry) not in decided["covers"]], f"測試人員決定不登記「{decided['quote']}」"
+            seen = [entry for entry in one["seen"] if entry in one["counted"] or entry["why"] == UNREVIEWED]  # 沒複查過的新地方也要問
+            more, quote = list(dict.fromkeys(place_of(entry) for entry in seen if place_of(entry) not in decided["covers"])), f"測試人員決定不登記「{decided['quote']}」"
             return ("ask", f"{quote}，之後 {'、'.join(more)} 也看到") if more else ("declined", quote)
         if decided or one["key"] in self.log.registered:
             return None
         known = [(entry, self.declined_as(one["provider"], entry)) for entry in one["seen"]]
         earlier = [before for _, before in known if before]
-        different = [place_of(entry) for entry, before in known if not before and entry in one["counted"]]
+        different = [place_of(entry) for entry, before in known if not before and (entry in one["counted"] or entry["why"] == UNREVIEWED)]
         same_item = [*earlier, *self.declined_item(one)]
         if same_item and different:
             return "ask", f"這一項{said_before(same_item[0])}，這次 {'、'.join(different)} 看到的不同"
@@ -278,4 +311,5 @@ class Run:
         """propose 與 ask 列出的欄位。"""
         seen = [{**{key: entry[key] for key in ("site", "target", "text", "shots")}, "why": WHY[entry["why"]] if entry["why"] else None} for entry in one["seen"]]
         others = {label: text for label, text in one["other_sites"].items() if label not in one["sites"]}
-        return {**{key: one[key] for key in ("key", "label", "state", "why", "games", "sites")}, "other_sites": others, "seen": seen, "changed": self.changes(one)}
+        return {**{key: one[key] for key in ("key", "label", "state", "why", "games", "sites")}, "other_sites": others, "seen": seen, "changed": self.changes(one),
+                **{key: one[key] for key in ("undecided", "refused") if one[key]}}

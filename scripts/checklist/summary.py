@@ -32,6 +32,7 @@ import settings
 import status
 from audit import CANNOT_JUDGE
 from bug_records import FINDINGS
+from checks_validate import REVIEW_OFF
 from common import case_name, in_brackets, join
 from form_report import BugReport, FillReport, accepted_differences
 from plan_validate import names_with_role
@@ -727,12 +728,13 @@ class Report:
         if not self.found["cases"]:
             lines.append("沒有 Case，只測了全檢表")
         more = (self.left_out_of_the_lists, self.entrances_not_looked_at, self.replaced_games_that_open, self.games_without_result,
-                self.corrections_not_reviewed, self.one_sided_signals, self.same_failure_everywhere)
+                self.review_off, self.corrections_not_reviewed, self.one_sided_signals, self.same_failure_everywhere)
         return [bullet(line) for line in [*lines, *(line for find in more for line in find())]]
 
-    @staticmethod
-    def mobile_line(tested):
-        """全檢表的 MOBILE 欄不填；Case 指定要看手機版畫面的那幾項另外看過。"""
+    def mobile_line(self, tested):
+        """電腦版與手機版各開一次測試，這一次沒有測的是哪一種。測電腦版時，Case 指定要看手機版畫面的那幾項另外看過。"""
+        if self.data.plan["platform"] == "MOBILE":
+            return "這份只有手機版的結果（全檢表填 MOBILE 欄，測試案例分頁不填）"
         seen = sum("mobile" in entry["needs"] for entry in tested)
         return (f"手機版：只有 {seen} 項用手機版的畫面看，其他都是電腦版" if seen else "手機版") + "（MOBILE 欄留空）"
 
@@ -806,6 +808,15 @@ class Report:
                 found.append(f"通過，但這一項自己的檢查是無此功能，{self.who_decided(item_id, own['reason'])}：{self.label(item_id)}")
         return found
 
+    def review_off(self):
+        """測試人員說這次不用再複查：他的原話，與有附截圖、沒有複查就算數的有幾筆。"""
+        path = os.path.join(self.data.session, REVIEW_OFF)
+        if not os.path.exists(path):
+            return []
+        reviewed = {audit["row_sha256"] for audit in self.data.audits}
+        rows = [row for row in self.rows if row["valid"] and row["evidence"] and row["row_sha256"] not in reviewed]
+        return [f"測試人員說不用再複查「{one_line(common.read_json(path)['quote'])}」：有附截圖、沒有複查的 {len(rows)} 筆，照 AI 寫的算"]
+
     def corrections_not_reviewed(self):
         """複查看到的不同，AI 重看截圖以後更正的：照它更正的算，那一筆沒有再複查一次（states.review_of）。有幾筆要說出來。"""
         reviewed = {audit["row_sha256"] for audit in self.data.audits}
@@ -866,7 +877,7 @@ class Report:
     # ---- 合起來 ----
 
     def text(self):
-        title = f"# 清單測試結果　{one_line(self.data.site)}　{one_line(self.name)}　{self.provider['type']}　電腦版　{self.info['created_at'][:10]}"
+        title = f"# 清單測試結果　{one_line(self.data.site)}　{one_line(self.name)}　{self.provider['type']}　{common.PLATFORMS[self.data.plan['platform']]}　{self.info['created_at'][:10]}"
         sections = (
             ("未通過", self.failed()),
             ("沒測", self.not_tested()),

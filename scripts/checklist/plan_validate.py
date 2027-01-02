@@ -14,7 +14,7 @@
   - 種類、範圍、需要的能力是認得的字；事前確認的種類跟清單一致。種類只是說明用的標籤，不決定怎麼判定。
   - 會測的項目有做法、預期、什麼情況算未通過、要找過哪些地方；用來判定它的 case 也都會測。
   - 有列替補遊戲時，要有「開啟遊戲」的項目：打不開才換替補，依據是它的結果。
-  - 要改的後台設定只能是 codes.SETTINGS 列的，層級要是那一種允許的。會員與代理要在設定檔的 TEST_ACCOUNTS，整站的要是這次的入口。
+  - 要改的後台設定只能是 codes.SETTINGS 列的，層級要是那一種允許的。會員要在設定檔的 TEST_ACCOUNTS，整站的要是這次的入口；改在代理的一律擋下。
     TEST_ACCOUNTS 是 none 時一個都不能改，需要改設定的項目也不能寫會測。
   - 不會測的項目，原因在規定的幾種之內，而且是真的（例如有第二個會員時，不能寫缺帳號）。要在別的站測的，程式看不出來，由測試人員在確認畫面上核對。
   - 文字裡不直接寫遊戲商名稱，要寫 {遊戲商}：確認過的測法會沿用到下一間遊戲商。很像名稱的字、case 的編號也要改掉。
@@ -51,7 +51,7 @@ TEXTS = {
     "unknown_field": "有不認得的欄位，拿掉（舊版的 params、also_look、cells、amount、max_minutes、may_not_restore 都不用寫了，寫了也沒有程式會讀）",
     "snapshot_mismatch": "計畫不是照現在這份清單寫的（清單改過，或 snapshot_sha256 抄錯）",
     "lists_outdated": "清單不是照現在讀到的分頁產生的：重新執行 build_snapshot.py，再照新的清單改計畫",
-    "platform_not_pc": "平台只能是 PC",
+    "platform_mismatch": "平台（platform）要跟開始這次測試時選的相同：電腦版寫 PC，手機版寫 MOBILE",
     "member_main": "主要會員（role 是 main）要剛好一個",
     "member_second": "第二個會員（role 是 second）最多一個",
     "member_name": "會員或上層代理的帳號是空的、有多餘的空白，或兩個會員寫了同一個帳號",
@@ -262,8 +262,8 @@ def plan_problems(session, plan, snapshot, tabs):
         codes.append("snapshot_mismatch")
     if not build_snapshot.is_current(session, snapshot):
         codes.append("lists_outdated")
-    if plan["platform"] != "PC":
-        codes.append("platform_not_pc")
+    if plan["platform"] != common.platform_of(session):
+        codes.append("platform_mismatch")
     planned, wanted = (sorted((p["name"], p["type"]) for p in source["providers"]) for source in (plan, tabs))
     if planned != wanted:
         codes.append("provider_mismatch")
@@ -309,6 +309,8 @@ class SettingChecks:
         return None if setting["timing"] in TIMINGS else f"只能是 {'、'.join(TIMINGS)}"
 
     def level(self, setting):
+        if setting["level"] == "agent":
+            return "上層代理的設定由測試人員事先設定好，AI 只查看、不改：把這一筆拿掉，缺什麼告訴測試人員是哪一個代理"
         levels = SETTINGS[setting["setting"]]["levels"]
         return None if setting["level"] in levels else f"這種設定只能是 {'、'.join(f'{level}（{LEVELS[level]}）' for level in levels)}"
 
@@ -316,8 +318,6 @@ class SettingChecks:
         level, target, is_member = setting["level"], setting["target"], setting["target"] in self.members
         if level == "member" and not (is_member and target in self.accounts):
             return "要是這次的會員，而且在設定檔的 TEST_ACCOUNTS 裡"
-        if level == "agent" and (is_member or target not in self.accounts):
-            return "要是設定檔的 TEST_ACCOUNTS 裡的代理"
         entrances = [[entrance["id"] for entrance in self.providers[name]["entrances"]] for name in setting["providers"] if name in self.providers]
         if level == "site" and not all(target in ids for ids in entrances):
             return "要是 providers 那間遊戲商的入口編號；一筆只改一個入口"

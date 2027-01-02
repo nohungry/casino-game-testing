@@ -8,6 +8,7 @@
 
 確定的：同一個對象（一款遊戲、一個入口或整間）未通過兩次以上、需要複查的都複查同意（states.target_state 算成未通過），或測試人員裁決未通過；
 同一項在兩個以上的對象各看到一次、都複查同意的，也算重現過。測試人員裁決不是未通過的不列。
+測試人員說不用再複查（audit.py off）以後，沒有複查過的不算確定，請他決定要不要登記；複查過而且同意的照舊。
 不影響結果的遊戲與入口（替補、第二個會員的）看到的問題一樣算。只由 case 判定的項目，問題列在那個 case，不重複列。
 """
 import difflib
@@ -20,20 +21,29 @@ import plan_approve
 import status
 from checks_validate import CHECKS
 from common import Refused, norm
+from sheet_batch import as_shown
 from states import OPEN, REASON_LABELS, STATE_LABELS, review_of
 from targets import NO_TARGET, WHOLE_PROVIDER, target_name
 
 ONCE, UNAUDITED = "once", "unaudited"
+UNREVIEWED = "unreviewed"  # 測試人員說不用再複查（audit.py off），沒有複查過：要他決定，所以不在 TO_DO
 # 還要再測、再複查，或複查看到的不同、要 AI 自己重看截圖用 corrects 更正的；都不用問測試人員
 TO_DO = (ONCE, UNAUDITED, "auditor_disagrees")
-WHY = {**REASON_LABELS, ONCE: "只看到一次，要再測一次", UNAUDITED: "還沒複查", "excluded": "看到以後，測試人員指定不測", "finding": "不屬於任何項目"}
+WHY = {**REASON_LABELS, ONCE: "只看到一次，要再測一次", UNAUDITED: "還沒複查", UNREVIEWED: "測試人員說不用再複查，這裡沒有複查過", "excluded": "看到以後，測試人員指定不測", "finding": "不屬於任何項目"}
 
 ALIKE = 0.6  # 兩段說明的相似度到這個數字，就當成可能是同一個問題
-BET_LINE = re.compile("注單號[:：]|局號 |下注帳號 ")  # 說明裡由程式加上的那幾行
+MANY_GAMES = 5  # 遊戲比這個數目多時，名稱放在說明的最後一行：排在前面會看不到問題是什麼
+GAMES_LINE = "有這個問題的遊戲"
+ADDED_LINE = re.compile(f"注單號[:：]|局號 |下注帳號 |{GAMES_LINE}")  # 說明裡由程式加上的那幾行
 
-COLUMNS = {"no": "編號", "date": "日期", "site": "站點", "type": "類型", "provider": "遊戲商", "text": "問題說明", "images": "圖片/影片",
-           "repeat": "測試站複現"}
+COLUMNS = {"no": "編號", "date": "日期", "site": "站點", "device": "裝置", "type": "類型", "provider": "遊戲商", "text": "問題說明",
+           "images": "圖片/影片", "repeat": "測試站複現"}
 REQUIRED = ("no", "text")
+
+
+def on_phone(entry):
+    """計畫寫這一項要用手機版的畫面看（needs 有 mobile）：電腦版那一次看到的，裝置也是手機。"""
+    return "mobile" in entry["needs"]
 
 
 def about_betting(entry):
@@ -102,7 +112,15 @@ class SiteResults:
                 once = target["reason"] == "fail_not_reproduced"
                 why[name] = self.why_once(failing[name][0]) if once else target["reason"] or target["state"]
         reproduced = [name for name, code in why.items() if code in (None, ONCE)]
-        return {**why, **dict.fromkeys(reproduced)} if len(reproduced) > 1 else why
+        # 不用再複查以後，沒複查過的照 AI 寫的算結果，但不直接算確定：本來會確定的（兩次以上，或兩個對象各一次）改成請測試人員決定
+        unreviewed = [name for name in reproduced if targets[name]["reason"] != "ruled" and self.has_unreviewed(failing.get(name, []))]
+        agreed = [name for name in reproduced if name not in unreviewed]
+        why = {**why, **dict.fromkeys(agreed)} if len(agreed) > 1 else why
+        return {**why, **{name: UNREVIEWED for name in unreviewed if why[name] is None or len(reproduced) > 1}}
+
+    def has_unreviewed(self, rows):
+        """有附截圖、卻沒有複查過的結果列（照常要複查時，這樣的對象是待複查，不會走到確定）。"""
+        return any(row["evidence"] and review_of(row, self.data.audits) is None for row in rows)
 
     def ruling(self, provider, item_id):
         """對整項最新的裁決；沒有就是 None。"""
@@ -128,13 +146,14 @@ class SiteResults:
         text = "；".join(dict.fromkeys(texts)) or (f"測試人員裁決未通過「{ruling['quote']}」" if ruling else "")
         return {"site": self.label, "target": name, "game": next((row["key"][2] for row in rows), None), "why": code, "text": text,
                 "shots": [self.path(path) for row in rows for path in row["evidence"]],
-                "label": common.fill_name(item["label"], provider), "item_hash": item["hash"], "about_betting": about_betting(self.data.entries[item_id])}
+                "label": common.fill_name(item["label"], provider), "item_hash": item["hash"], "about_betting": about_betting(self.data.entries[item_id]),
+                "on_phone": on_phone(self.data.entries[item_id])}
 
     def finding(self, record):
         """不屬於任何項目的一個問題，寫成跟 about() 一樣的欄位；一律要測試人員決定。它不在計畫裡，看不出跟下注有沒有關係。"""
         return {"site": self.label, "target": record["game"] or WHOLE_PROVIDER, "game": record["game"], "why": "finding",
                 "text": record["seen"], "shots": [self.path(path) for path in record["shots"]],
-                "label": record["place"], "item_hash": None, "about_betting": False}
+                "label": record["place"], "item_hash": None, "about_betting": False, "on_phone": False}
 
     def path(self, name):
         return common.absolute(os.path.join(self.session, name))
@@ -159,9 +178,14 @@ def short_name(provider):
     return next(filter(None, shorter), provider)
 
 
-def full_text(provider, games, text, lines):
-    """問題說明的全部文字：第一行是遊戲商、遊戲、問題，下注類的後面接 bet_lines()。"""
-    return "\n".join([" ".join(filter(None, (provider, "、".join(games), text))), *lines])
+def full_text(provider, games, text, lines, every=()):
+    """問題說明的全部文字：第一行是遊戲商、遊戲、問題，下注類的後面接 bet_lines()。
+
+    遊戲比 MANY_GAMES 多時，第一行不寫遊戲，改放在最後一行。every 是這間遊戲商要測的全部遊戲：全部都有這個問題時只寫幾款，不列名稱。
+    """
+    many = len(games) > MANY_GAMES
+    named = f"：全部 {len(games)} 款" if every and set(every) <= set(games) else f"（{len(games)} 款）：{'、'.join(games)}"
+    return "\n".join([" ".join(filter(None, (provider, "" if many else "、".join(games), text))), *lines, *([GAMES_LINE + named] if many else [])])
 
 
 def bet_lines(bill_nos, round_nos, member, date):
@@ -177,8 +201,8 @@ def bet_lines(bill_nos, round_nos, member, date):
 
 
 def problem_only(text, names):
-    """問題本身，用來比對是不是同一個：去掉下注的那幾行、遊戲商與遊戲的名稱（names）、標點。"""
-    kept = " ".join(line for line in text.split("\n") if not BET_LINE.match(norm(line)))
+    """問題本身，用來比對是不是同一個：去掉程式加上的那幾行、遊戲商與遊戲的名稱（names）、標點。"""
+    kept = " ".join(line for line in text.split("\n") if not ADDED_LINE.match(norm(line)))
     for name in sorted(names, key=len, reverse=True):
         kept = kept.replace(name, " ")
     return "".join(char for char in kept if char.isalnum())
@@ -258,6 +282,21 @@ class Buglist:
         """編號是 number 的那一列；沒有、或不只一列，是 None。"""
         found = [row for row in self.bugs if self.text(row, "no") == str(number)]
         return found[0] if len(found) == 1 else None
+
+    def listed(self, row):
+        """認出一列用的：編號、站點、遊戲商。說明很像的 Bug 可能有好幾筆，只看說明會認錯。"""
+        return {"no": self.text(row, "no"), "site": sorted(sites_in(self.text(row, "site"))), "provider": self.text(row, "provider")}
+
+    def row_about(self, row, text, listed):
+        """說明是 text、原本在第 row 列、listed() 是 listed 的那一列，現在在第幾列。認不出來、或不只一列，是 None。
+
+        只認 listed() 相同、說明也相同的列（位置變了也算；只差空白與換行算相同）。說明改過幾個字的不認：
+        原本那一列刪掉以後，遞補的列可能編到同一號，同一間遊戲商的 Bug 說明又常常很像。
+        """
+        same = [each for each in self.bugs if self.listed(each) == listed and as_shown(self.text(each, "text")) == as_shown(text)]
+        if row in same:
+            return row
+        return same[0] if len(same) == 1 else None
 
     def is_about(self, row, provider):
         """這一列是不是這間遊戲商的 Bug：遊戲商那一欄可能寫簡稱或全名，互相包含就算；沒有那一欄、或沒有填，看說明裡有沒有它的名稱。"""

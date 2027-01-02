@@ -14,11 +14,13 @@ open：改一筆設定以前先執行，記下來了才改。檔案的內容（s
   {"setting": "S1", "page": "<哪一頁>", "target": "<哪個對象>", "cells": [{"name": "<欄名>", "from": "<原本的值>", "to": "<改成什麼>"}, …],
    "shots": ["evidence/<檔名>", …], "note": "", "restore": true}
   - setting 是計畫 settings 的編號；計畫沒有列的設定不改。
+  - 改會員的（計畫那一筆的 level 是 member），target 照抄計畫那一筆的 target（會員帳號），不加別的字。
   - cells 至少一格，照畫面上的文字寫。新增一筆、額度增減、刪除注單也用同一種寫法，例如 {"name": "餘額", "from": "1,000.00", "to": "1,500.00"}。
   - shots 是改以前那一頁的截圖；不用附，cells 的 from 已經寫了原本的值。
   - restore 寫 false 是不用改回的（例如補測試額度）：記下來，但不算還沒改回。
   只在這幾種情況擋下（代碼見 LABELS，計畫的見 plan_approve.LABELS）：檔案的格式不對、截圖不是這次 evidence/ 裡的圖檔、主機名跟設定檔不同、
-  計畫沒有確認或確認以後改過範圍、setting 不是計畫的編號、紀錄寫不進去。
+  計畫沒有確認或確認以後改過範圍、setting 不是計畫的編號、要改的是上層代理的設定（計畫寫改在代理，或對象是計畫裡的上層代理；由測試人員設定）、
+  改會員的 target 跟計畫那一筆不同、紀錄寫不進去。
   只提醒、照樣記下的：同一筆設定還有沒改回的、別的資料夾同一個後台有沒改回的、共用日誌少了這個資料夾的紀錄。
 close：改回以後執行，--note 寫改回以後在畫面上看到的值（有給 --shot 就可以不寫）。計畫改過也可以執行。記下以後沒有改成的也要 close，--note 寫原因。
   - --left：測試人員決定不改回。原話照抄，由標準輸入送；--note 寫那一頁現在的值。
@@ -66,6 +68,8 @@ LABELS = {
     "bad_shape": "檔案的欄位沒有寫齊、型態不對，或不認得；該寫什麼見 settings.py 的檔頭",
     "host_changed": "瀏覽器的前台或後台主機名跟設定檔不同",
     "setting_unknown": "計畫的 settings 沒有這個編號；計畫沒有列的設定不改",
+    "target_differs": "改會員的設定，target 要照抄計畫那一筆的 target（會員帳號），不加別的字；要改別的會員，先在計畫另加一筆",
+    "agent_setting": "上層代理的設定由測試人員事先設定好，AI 只查看、不改；缺什麼告訴測試人員是哪一個代理",
     # open、close
     "shot_bad": "截圖要是這次 evidence/ 裡的圖檔（png、jpg、webp），寫成 evidence/<檔名>",
     "journal_not_writable": "共用日誌寫不進去，沒有記下來；記不下來就不要改設定",
@@ -322,6 +326,13 @@ def do_open(a, request):
     planned = next((each for each in common.read_session(a.session, "plan.json")["settings"] if each["id"] == request["setting"]), None)
     if planned is None:
         problems["setting_unknown"] = [request["setting"]]
+    # 上層代理的設定由測試人員設定：計畫寫改在代理的（以前確認過的計畫），或要改的對象是計畫裡的上層代理，都擋下
+    agents = {common.norm(member.get("agent") or "").casefold() for member in common.read_session(a.session, "plan.json").get("members", [])} - {""}
+    said = common.norm(request["target"]).casefold()
+    if (planned or {}).get("level") == "agent" or said in agents:
+        problems["agent_setting"] = [request["target"]]
+    elif (planned or {}).get("level") == "member" and said != common.norm(planned.get("target") or "").casefold():
+        problems["target_differs"] = [request["target"]]  # 改會員的只認計畫那一筆寫的帳號：寫成別的字，可能其實是在改代理
     shots = shots_of(a.session, request["shots"], problems)
     stop(problems)
     same = [each["id"] for each in now.open() if each["setting"] == request["setting"]]
