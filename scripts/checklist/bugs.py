@@ -31,6 +31,7 @@ propose 的 state：
 不用再複查（audit.py off）以後，確定的問題裡還有沒複查過的款或站時，propose 多列 undecided（哪裡）：state 不變、確定的部分照舊登記，
 這幾個地方另外在 ask 的 to_decide 與 rows 的 notes 問測試人員。這時的 decide 只管這幾個地方：yes 算進來（已經登記的照 add_site、changed 處理），
 no 不動確定的部分；不登記的列在 refused。
+已經登記的那一條不改說明：說要登記的遊戲說明裡沒有的，decide 印出來、rows 的 notes 也列，由測試人員自己在表單補。
 
 檔案的欄位（* 沒有用到就不寫；不認得的會擋下）：
   finding  provider, game 沒有就 null, place 在哪裡, seen 看到什麼（跟下注有關的，金額、帳號、注單號也寫在這裡）, shots 截圖
@@ -234,6 +235,8 @@ def do_decide(run, a):
     if places:
         run.log.add("decided", key=a.key, register=register, quote=a.quote, covers=places, part=True)
         print(f"只記在沒有複查過的 {'、'.join(places)}：{'要登記' if register else '不登記'}；其他的部分不受影響")
+        for line in lacking_games(run, run.find(a.key)[0]):
+            print(f"注意：{line}")
         return result_of(run, a.key)
     with common.locked_home():  # 先改共用的紀錄：寫不進去就什麼都不記，再執行一次就好
         run.declined = read_declined()
@@ -246,6 +249,17 @@ def do_decide(run, a):
         save_declined(run.declined)
     run.log.add("decided", key=a.key, register=register, quote=a.quote, covers=[place_of(entry) for entry in one["seen"]])
     return result_of(run, a.key)
+
+
+def lacking_games(run, one):
+    """已經登記（或做成一批）的那一條，沒複查的部分說要登記以後，說明裡還沒有的遊戲。程式不改已經寫好的說明，要由測試人員補。"""
+    key = one["key"]
+    bug = run.log.registered.get(key) or next((each for bugs in run.log.pending.values() for each in bugs if each["key"] == key), None)
+    said_yes = {place for record in run.log.parts.get(key, []) if record["register"] for place in record["covers"]}
+    games = list(dict.fromkeys(entry["game"] for entry in one["counted"] if entry["game"] and place_of(entry) in said_yes))
+    missing = [game for game in games if bug and game not in bug["games"]]
+    if missing:
+        yield f"第 {bug['no']} 號的說明沒有寫到 {'、'.join(missing)}（測試人員說要登記）；程式不改已經寫好的說明，請測試人員自己在表單那一條補上"
 
 
 def result_of(run, key):
@@ -421,10 +435,11 @@ class Batch:
         self.with_images = folder is not None and "images" in sheet.cols
         self.cells, self.recomputed, self.bugs, self.skipped, self.images = [], [], [], [], {}
         self.devices = {}  # {列: 裝置的提醒}：好幾個問題指到同一列，只提醒一次
-        self.undecided = []  # 確定的問題裡沒複查過、還沒問到決定的地方
+        self.undecided = []  # 確定的問題裡沒複查過的地方：還沒問到決定的，與說要登記但說明裡還沒有的
         new = []
         for one in [one for provider in run.providers for one in run.candidates(provider).values()]:
             written = run.log.written.get(one["key"])
+            self.undecided += lacking_games(run, one)
             if one["undecided"]:
                 self.undecided.append(f"{one['label']}：{'、'.join(one['undecided'])} 沒有複查過，沒有登記；要不要一起登記，請測試人員決定（ask、decide）")
             if one["state"] == "written" and one["key"] in run.log.registered:

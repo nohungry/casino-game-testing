@@ -489,6 +489,28 @@ class ReviewTurnedOff(Registering):
         self.assertEqual((one["games"], one.get("undecided"), self.asked()), (["G1", "G2"], None, []))
         self.assertIn("G2", one["changed"][0])
 
+    def test_two_games_reviewed_once_each_and_a_third_not(self):
+        """G1、G2 各看到一次、複查過，已經確定；G3 只看到一次、沒複查：另外問，不能無聲漏掉。"""
+        self.saw("G1")
+        self.saw("G2")
+        self.reviewed()
+        self.off()
+        self.saw("G3")
+        one = self.one()
+        self.assertEqual((one["state"], one["games"], one.get("undecided")), ("to_write", ["G1", "G2"], ["示範站 G3"]))
+        self.assertEqual(self.asked(), [KEY])
+
+    def test_yes_after_registering_says_the_text_lacks_the_game(self):
+        """已經登記的那一條，程式不改說明：說要登記以後，要說出少了哪一款、由誰補。"""
+        self.registered()
+        self.off()
+        self.another_game()
+        lacking = "第 4 號的說明沒有寫到 G2.*請測試人員自己在表單那一條補上"
+        r = self.bug("decide", "--key", KEY, "--register", "yes", stdin="也要登記")
+        self.assertRegex(r.stdout, lacking)
+        self.assertRegex(self.noted(), lacking)
+        self.assertRegex(self.report()[0], "登記以後在 G2 也看到")
+
     def test_the_tester_says_no(self):
         """只針對沒複查的那一部分：確定的照舊，不重複問；之後又有新的再問。"""
         for registered in (False, True):
@@ -504,6 +526,7 @@ class ReviewTurnedOff(Registering):
                 state = "registered" if registered else "to_write"
                 self.assertEqual((self.one()["state"], self.one()["games"], self.undecided(), self.asked()), (state, ["G1"], [], []))
                 self.assertNotIn("沒有複查過", self.noted())
+                self.assertNotIn("沒有寫到", self.noted())
                 self.assertFalse(os.path.exists(os.path.join(self.home, "declined-bugs.json")) and load(self.home, "declined-bugs.json")["bugs"])
                 self.assertRegex(self.report()[0], "示範站 G2 沒有複查過，測試人員決定不登記")
                 self.assertRegex(self.report()[2], "遊戲動畫.*示範站 G2.*不登記「這個不用」")
