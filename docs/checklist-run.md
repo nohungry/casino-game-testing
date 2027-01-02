@@ -637,7 +637,7 @@ Bug 複驗（`/test-checklist retest`）用另一種資料夾 `reports/retest-<�
 | 欄位 | 說明 |
 |---|---|
 | `setting` | 計畫 `settings[]` 的 `id`；計畫沒有列的設定不改 |
-| `page`、`target` | 在後台的哪一頁、改哪個對象，照畫面寫 |
+| `page`、`target` | 在後台的哪一頁、改哪個對象，照畫面寫；改會員的（計畫那一筆的 `level` 是 `member`），`target` 要照抄計畫那一筆的 `target`（忽略大小寫與前後空白） |
 | `cells[]` | 改的每一格，至少一格：`name` 欄名、`from` 原本的值、`to` 改成什麼，都照畫面上的文字寫。新增一筆、額度增減、刪除注單也用同一種寫法 |
 | `shots` | 改以前那一頁的截圖 `evidence/<檔名>`。不用附，可以不寫；原本的值在 `cells` 的 `from` |
 | `note` | 說明；可以不寫 |

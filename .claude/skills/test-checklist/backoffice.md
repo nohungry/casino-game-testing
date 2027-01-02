@@ -172,7 +172,7 @@
  "note": "", "restore": true}
 ```
 
-- `setting`：計畫 `settings` 的編號。`page`：哪一頁。`target`：哪個對象（會員、入口編號或單號）。
+- `setting`：計畫 `settings` 的編號。`page`：哪一頁。`target`：哪個對象（會員、入口編號或單號）。改會員的照抄計畫那一筆的 `target`（例如 `member01`），不加別的字；不同會擋下。
 - `cells`：改的每一格。`name` 欄名、`from` 原本的值、`to` 改成什麼。都照畫面的寫法。
 - `note`：補充說明，沒有就寫空字串。
 - `restore`：`true` 是要改回的。`false` 是不用改回的（例如補測試額度）：記下來就好，不用做第 7 到 9 步。
