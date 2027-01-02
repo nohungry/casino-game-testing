@@ -1002,7 +1002,7 @@ class Rows(Registering):
 
 
 class Devices(Registering):
-    """Buglist 的「裝置」欄。新的一筆沒有寫就是這次測的那一種；表單上已經有的同一個問題，原本只寫另一種的改成 PC/MB，不另外登記。"""
+    """Buglist 的「裝置」欄。新的一筆沒有寫就是這次測的那一種；表單上已經有的同一個問題不另外登記；那一列只寫另一種的，程式不改，只提醒測試人員。"""
 
     MINE, OTHER = "PC", "MOBILE"
     CASE, ENTRY = "甲:case/1", {"looked_at": "入口", "seen": "圖沒有出現"}
@@ -1027,9 +1027,16 @@ class Devices(Registering):
         return self.write(key, text=None, shots=None, same_as=row, **over)
 
     def changed(self):
-        """rows 的最後一行裡跟裝置有關的：（第幾批, 改了哪幾格, 沒有寫的, 提醒）。"""
+        """rows 的最後一行裡跟裝置有關的：（第幾批, 沒有寫的, 提醒）。"""
         found = last_json(self.rows())
-        return found["batch"], found["devices"], found["skipped"], found["notes"]
+        return found["batch"], found["skipped"], found["notes"]
+
+    def reminded(self, who="第 1 號", now=None, seen=None):
+        """只有一則提醒，沒有做批次：說是哪一列、寫什麼、這次在哪裡看到。"""
+        batch, skipped, notes = self.changed()
+        self.assertEqual((batch, skipped, len(notes)), (None, [], 1), notes)
+        self.assertEqual(notes[0], f"{who}的裝置寫「{now or self.OTHER}」，同一個問題這次在 {seen or self.MINE} 也看到；程式不改表單上已經有的裝置，請測試人員自己改成 PC/MB")
+        self.assertFalse(os.path.exists(os.path.join(self.session, "fill")))
 
     def without_device(self):
         """紀錄改成還沒有 device 的時候寫的樣子。"""
@@ -1044,7 +1051,7 @@ class Devices(Registering):
         self.write()
         self.assertEqual(jsonl(self.session, "bugs.jsonl")[0]["device"], self.MINE)
         found = last_json(self.rows())
-        self.assertEqual((self.batch()[0]["A5"], self.batch()[0]["D5"], self.batch()[0]["E5"], found["devices"], found["notes"]), ("4", self.MINE, "遊戲", [], []))
+        self.assertEqual((self.batch()[0]["A5"], self.batch()[0]["D5"], self.batch()[0]["E5"], found["notes"]), ("4", self.MINE, "遊戲", []))
 
     def test_seen_on_both(self):
         self.write(device="PC/MB")
@@ -1070,39 +1077,37 @@ class Devices(Registering):
     # ---- 跟表單上的一列相同 ----
 
     def test_a_row_about_the_back_office(self):
-        """後台的問題，手機版那一次也是在電腦上看到的：表單寫 PC 或 MOBILE 都對，不用改。AI 寫了 device 的照它的。"""
-        for now, device, changes in (("PC", None, False), ("PC", "PC", False), ("PC", "PC/MB", True), ("MOBILE", None, self.MINE == "PC"), ("MOBILE", "PC", True)):
+        """後台的問題，手機版那一次也是在電腦上看到的：表單寫 PC 或 MOBILE 都對，不用提醒。AI 寫了 device 的照它的。"""
+        for now, device, seen in (("PC", None, None), ("PC", "PC", None), ("PC", "PC/MB", "PC 與 MOBILE"), ("MOBILE", None, "PC" if self.MINE == "PC" else None), ("MOBILE", "PC", "PC")):
             with self.subTest(now=now, device=device):
                 self.sheet(now, rows=[[*LISTED[0][:3], "後台畫面", *LISTED[0][4:]], *LISTED[1:]])
                 self.same(device=device)
-                self.assertEqual(self.changed()[1:], ([{"no": "1", "cell": "D2", "was": now, "value": "PC/MB"}] if changes else [], [], []))
-                shutil.rmtree(os.path.join(self.session, "fill"), True)
+                if seen:
+                    self.reminded(now=now, seen=seen)
+                else:
+                    self.assertEqual(self.changed(), (None, [], []))
 
-    def test_the_other_device_is_added_to_the_same_row(self):
+    def test_the_other_device_is_only_reminded(self):
+        """表單上那一列只寫另一種裝置：不改（那一列可能是別人登記的，程式認不出來），只提醒。"""
         self.same()
         r = self.rows()
-        self.assertEqual((self.batch(), load(self.session, "fill", "batch-1.json")["cells"][0]["was"]), (({"D2": "PC/MB"}, {}), self.OTHER))
-        found = last_json(r)
-        self.assertEqual((found["batch"], found["bugs"], found["upload"], found["skipped"], found["notes"]), (1, [], None, [], []))
-        self.assertEqual(found["devices"], [{"no": "1", "cell": "D2", "was": self.OTHER, "value": "PC/MB"}])
-        self.assertIn("第 1 批：第 1 號的裝置改成 PC/MB", r.stdout)
-        done = self.pasted()
-        self.assertEqual((done["registered"], done["not_registered"], self.state()[0]), ([], [], "same_as"))
-        self.assertEqual(self.changed(), (None, [], [], []))  # 寫完就沒有要寫的
+        self.assertIn(f"注意：第 1 號的裝置寫「{self.OTHER}」", r.stdout)
+        self.assertNotIn("devices", last_json(r))
+        self.reminded()
+        self.assertEqual(self.state()[0], "same_as")
 
-    def test_nothing_to_change(self):
+    def test_nothing_to_remind(self):
         for now in (self.MINE, "PC/MB"):
             with self.subTest(now):
                 self.sheet(now)
                 self.same()
-                self.assertEqual(self.changed(), (None, [], [], []))
+                self.assertEqual(self.changed(), (None, [], []))
 
     def test_this_time_seen_on_both(self):
-        """這次兩種裝置都看過：表單寫的跟這次測的相同，也要改。"""
+        """這次兩種裝置都看過：表單寫的跟這次測的相同，也要提醒。"""
         self.sheet(self.MINE)
         self.same(device="PC/MB")
-        self.rows()
-        self.assertEqual(self.batch()[0], {"D2": "PC/MB"})
+        self.reminded(now=self.MINE, seen="PC 與 MOBILE")
 
     def test_blank_or_written_in_another_way(self):
         """看不出原本是哪一種裝置：不改，只提醒。"""
@@ -1110,48 +1115,47 @@ class Devices(Registering):
             with self.subTest(now):
                 self.sheet(now)
                 self.same()
-                batch, devices, skipped, notes = self.changed()
-                self.assertEqual((batch, devices, skipped, len(notes)), (None, [], [], 1))
+                batch, skipped, notes = self.changed()
+                self.assertEqual((batch, skipped, len(notes)), (None, [], 1))
                 self.assertRegex(notes[0], f"^{shown}，沒有改.*{self.MINE}")
 
     def test_a_row_without_a_number(self):
         self.sheet(self.OTHER, rows=[["", *LISTED[0][1:]], *LISTED[1:]])
         self.same()
-        self.assertEqual(self.changed()[1], [{"no": "", "cell": "D2", "was": self.OTHER, "value": "PC/MB"}])
-        self.assertEqual(load(self.session, "fill", "batch-1.json")["cells"][0]["about"], "第 2 列的裝置")
+        self.reminded(who="第 2 列")
 
     def test_two_problems_on_the_same_row(self):
         self.certain(None, item="case/1", observed=self.ENTRY)
-        for now, count in ((self.OTHER, (1, 0)), ("", (0, 1))):  # 只改一次，也只提醒一次
+        for now in (self.OTHER, ""):  # 同一列只提醒一次
             with self.subTest(now):
                 self.sheet(now)
                 self.same()
                 self.same(key=self.CASE)
-                _, devices, _, notes = self.changed()
-                self.assertEqual((len(devices), len(notes)), count)
-                shutil.rmtree(os.path.join(self.session, "fill"), True)
+                self.assertEqual(len(self.changed()[2]), 1)
 
     def test_together_with_a_new_one(self):
         self.certain(None, item="case/1", observed=self.ENTRY)
         self.same()
         self.write(self.CASE, type="前台畫面", text="入口的圖沒有出現")
-        r = self.rows()
+        found = last_json(self.rows())
         cells = self.batch()[0]
-        self.assertEqual((cells["D2"], cells["D5"], cells["G5"], len(cells)), ("PC/MB", self.MINE, "甲 入口的圖沒有出現", 9))
-        self.assertIn("第 1 批：第 4 號（", r.stdout)
-        self.assertIn("、第 1 號的裝置改成 PC/MB", r.stdout)
+        self.assertEqual((cells.get("D2"), cells["D5"], cells["G5"], len(cells), len(found["notes"])), (None, self.MINE, "甲 入口的圖沒有出現", 8, 1))
         self.assertEqual([bug["no"] for bug in self.pasted()["registered"]], [4])
-        self.assertEqual(self.changed(), (None, [], [], []))
 
     def test_the_row_moved(self):
         self.same()
-        self.sheet("PC", self.OTHER, rows=[LISTED[1], LISTED[0]])
-        self.assertEqual(self.changed()[1], [{"no": "1", "cell": "D3", "was": self.OTHER, "value": "PC/MB"}])
+        self.sheet("PC/MB", self.OTHER, rows=[LISTED[1], LISTED[0]])
+        self.reminded()
 
     def test_the_row_was_edited_a_little(self):
         self.same()
         self.sheet(self.OTHER, rows=[[*LISTED[0][:5], "甲 G9 說明頁打開以後是空白的", *LISTED[0][6:]], *LISTED[1:]])
-        self.assertEqual(self.changed()[1], [{"no": "1", "cell": "D2", "was": self.OTHER, "value": "PC/MB"}])
+        self.reminded()
+
+    def not_found(self, why="找不到.*第 2 列.*說明頁打開是空白的.*重新執行 write"):
+        batch, skipped, notes = self.changed()
+        self.assertEqual((batch, [each["key"] for each in skipped], notes), (None, [KEY], []))
+        self.assertRegex(skipped[0]["why"], why)
 
     def test_the_row_is_gone(self):
         """原本那一列現在是別的問題，也沒有說明相同的列；或有兩列都相同：不猜是哪一列。"""
@@ -1159,14 +1163,52 @@ class Devices(Registering):
         for name, rows in (("another_problem", LISTED[1:]), ("twice", [LISTED[1], LISTED[0], LISTED[0]])):
             with self.subTest(name):
                 self.sheet(self.OTHER, self.OTHER, self.OTHER, rows=rows)
-                batch, devices, skipped, _ = self.changed()
-                self.assertEqual((batch, devices, [each["key"] for each in skipped]), (None, [], [KEY]))
-                self.assertRegex(skipped[0]["why"], "找不到.*第 2 列.*說明頁打開是空白的.*重新執行 write")
+                self.not_found()
+
+    @staticmethod
+    def look_alikes(number):
+        """跟原本那一列很像、卻是別的 Bug 的三種。number 是它們的編號。"""
+        date, site, kind, provider, text = LISTED[0][1:6]
+        rest = LISTED[0][6:]
+        return {"another_game": [number, date, site, kind, provider, text.replace("G9", "G8"), *rest],
+                "another_provider": [number, date, site, kind, "乙", text.replace("甲", "乙", 1), *rest],
+                "another_site": [number, date, "別的站", kind, provider, text, *rest]}
+
+    def test_the_row_was_replaced_by_one_that_looks_the_same(self):
+        """原本那一列刪掉了，遞補上來的很像、卻是別的 Bug：不可以說成是它。有編號與沒有編號的表單都一樣。"""
+        for number, other_number in (("1", "4"), ("", "")):
+            first = [number, *LISTED[0][1:]]
+            self.sheet(self.OTHER, rows=[first, *LISTED[1:]])
+            self.same()
+            for name, other in self.look_alikes(other_number).items():
+                with self.subTest(number=number, name=name):
+                    self.sheet(self.OTHER, rows=[other, *LISTED[1:]])
+                    self.not_found()
+
+    def test_a_look_alike_was_inserted_above(self):
+        """上方插入同說明、不同站的一列：提醒的是原本那一列（現在在第 3 列）。"""
+        for number, other_number, who in (("1", "4", "第 1 號"), ("", "", "第 3 列")):
+            with self.subTest(number):
+                first = [number, *LISTED[0][1:]]
+                self.sheet(self.OTHER, rows=[first, *LISTED[1:]])
+                self.same()
+                self.sheet("PC/MB", self.OTHER, rows=[self.look_alikes(other_number)["another_site"], first, *LISTED[1:]])
+                self.reminded(who=who)
+
+    def test_a_record_that_did_not_note_which_row_it_was(self):
+        """以前寫的紀錄沒有記原本那一列的編號、站點、遊戲商：讀得進來，但認不出是哪一列，請它重新寫。"""
+        self.same()
+        records = jsonl(self.session, "bugs.jsonl")
+        del records[-1]["listed"]
+        write_text(os.path.join(self.session, "bugs.jsonl"), "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records))
+        self.not_found("舊的紀錄.*第 2 列.*認不出是哪一列.*重新執行 write")
+        self.same()
+        self.reminded()
 
     def test_no_longer_a_problem(self):
         self.same()
         self.ruling("pass")
-        self.assertEqual(self.changed(), (None, [], [], []))
+        self.assertEqual(self.changed(), (None, [], []))
 
     def test_same_as_another_one_of_this_test(self):
         """併到這次的另一筆：裝置寫在那一筆，這裡寫了不會有用，所以擋下。"""
@@ -1182,10 +1224,9 @@ class Devices(Registering):
     def test_a_sheet_without_the_column(self):
         self.list()
         self.same()
-        batch, devices, skipped, notes = self.changed()
-        self.assertEqual((batch, devices, skipped, notes), (None, [], [], ["表單沒有這幾欄，沒有寫：裝置"]))
+        self.assertEqual(self.changed(), (None, [], ["表單沒有這幾欄，沒有寫：裝置"]))
         self.write(device="PC/MB")
-        self.assertEqual(self.changed()[3], ["表單沒有這幾欄，沒有寫：裝置"])
+        self.assertEqual(self.changed()[2], ["表單沒有這幾欄，沒有寫：裝置"])
         self.assertNotIn("PC/MB", self.batch()[0].values())
 
     def test_records_written_before_there_was_a_device(self):
@@ -1198,10 +1239,9 @@ class Devices(Registering):
         self.same()
         self.without_device()
         self.sheet("PC", rows=[[*LISTED[0][:3], "後台畫面", *LISTED[0][4:]], *LISTED[1:]])
-        self.assertEqual(self.changed(), (None, [], [], []))
+        self.assertEqual(self.changed(), (None, [], []))
         self.sheet(self.OTHER)
-        self.rows()
-        self.assertEqual(self.batch()[0], {"D2": "PC/MB"})
+        self.reminded()
 
 
 class DevicesOnPhone(Devices):

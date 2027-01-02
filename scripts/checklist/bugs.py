@@ -39,7 +39,7 @@ propose 的 state：
              有注單號就寫注單的日期，沒有（例如後台沒有這張注單）就寫下注的日期。四個只要寫了一個，member 與 bet_date 就都要寫。
              遊戲商與遊戲的名稱由程式加在前面，遊戲很多時放在最後一行；名稱與下注的這幾行，text 都不要寫。
            same_as：表單的列號，或這次另一筆寫好的 key；shots* 是要一起放上去的截圖
-             表單那一列的裝置只寫另一種的，rows 會把它改成 PC/MB。device* 同上；併到這次另一筆的，裝置寫在那一筆
+             表單那一列的裝置只寫另一種的，rows 不改它，只在 notes 提醒測試人員自己改。device* 同上；併到這次另一筆的，裝置寫在那一筆
            not_a_bug：game_art_english 遊戲美術裡的英文、vague_message 中文但說得模糊的提示、not_provided 「遊戲商未提供」的欄位、
              reel_click_spins 點轉輪區會直接轉一局
   shots 是 ["evidence/<檔名>", …]（--session 那一站的），別站的寫完整路徑；至少一張。
@@ -52,7 +52,7 @@ propose 的 state：
 最後一行輸出 {"ok": true, …}：
   finding {"key"}；write {"key", "state", "text", "reminders": [提醒，沒有是 []]}；decide {"key", "state", "text"}；ask {"to_decide": [key], "file"}；
   propose {"candidates": [{"key", "label", "state", "why", "games", "sites", "other_sites", "seen", "changed"}], "sites": 不能用的站與原因}；
-  rows {"batch": 編號，沒有要寫的是 null, "bugs", "devices": 表單上改了裝置的 [{"no", "cell", "was", "value"}], "upload": {"folder", "files"},
+  rows {"batch": 編號，沒有要寫的是 null, "bugs", "upload": {"folder", "files"},
         "image_cells": [{"cell", "add"}], "skipped": 這次沒有寫的與原因, "notes"}；
   done {"registered", "not_registered"}
 退出碼：0 成功；2 輸入不對，或不能做（沒有寫紀錄，也沒有做成批次）。
@@ -345,7 +345,7 @@ def written_as_same(run, sheet, one, found, request):
     if isinstance(same_as, int):
         if not (same_as in sheet.rows and sheet.is_about(same_as, one["provider"])):
             return {}, [f"表單第 {same_as} 列不是{one['provider']}的 Bug"]
-        content = {"same_as": same_as, "text": sheet.text(same_as, "text"), "device": device}
+        content = {"same_as": same_as, "text": sheet.text(same_as, "text"), "listed": sheet.listed(same_as), "device": device}
         return content, list(choice_problems(sheet, "device", device)) if device else []
     ready = same_as != one["key"] and same_as in found and found[same_as]["state"] in REGISTERING
     problems = [] if ready else [f"{same_as} 還沒寫好，不能併過去；先寫那一筆，再寫這一筆的 same_as"]
@@ -386,13 +386,16 @@ def do_write(run, a):
 
 
 class Batch:
-    """要寫進 Buglist 的一批：新的 Bug 接在最後一筆後面；已經登記、另一站也看到的，只加站點與截圖；跟表單上的一列相同、那一列只寫另一種裝置的，只改裝置。"""
+    """要寫進 Buglist 的一批：新的 Bug 接在最後一筆後面；已經登記、另一站也看到的，只加站點與截圖。
+
+    跟表單上的一列相同、那一列只寫另一種裝置的，不改那一格（可能是別人登記的），只提醒。
+    """
 
     def __init__(self, run, sheet, folder):
         self.run, self.sheet = run, sheet
         self.with_images = folder is not None and "images" in sheet.cols
         self.cells, self.recomputed, self.bugs, self.skipped, self.images = [], [], [], [], {}
-        self.devices, self.unclear = {}, {}  # {列: 要改的裝置格}、{列: 為什麼沒有改}：好幾個問題指到同一列，只算一次
+        self.devices = {}  # {列: 裝置的提醒}：好幾個問題指到同一列，只提醒一次
         new = []
         for one in [one for provider in run.providers for one in run.candidates(provider).values()]:
             written = run.log.written.get(one["key"])
@@ -401,7 +404,7 @@ class Batch:
             elif one["state"] == "written" and not self.appeared(one, written):
                 new.append((one, written))
             elif one["state"] == "same_as" and isinstance(written["same_as"], int) and "device" in sheet.cols:
-                self.add_device(one, written)
+                self.check_device(one, written)
             elif one["state"] == "add_site" or (written and written["way"] == "text" and one["state"] in ("to_do", "ask")):
                 self.skip(one, f"{STATES[one['state']]}（{one['why']}）")
         number = sheet.next_number([bug["no"] for bug in run.log.registered.values()]) if new else None
@@ -445,21 +448,24 @@ class Batch:
         self.add_images(one, bug["no"], row, self.sheet.lines(row, "images"), len(bug["shots"]))
         self.bugs.append({**bug, "sites": one["sites"], "shots": one["shots"], "cells": [common.a1(row, self.sheet.cols["site"])]})
 
-    def add_device(self, one, written):
-        """跟表單上的一列是同一個問題：那一列只寫另一種裝置的，改成兩種都有。看不出原本是哪一種的不改，只提醒。"""
-        row = self.sheet.row_about(written["same_as"], written["text"], self.run.names(one["provider"]))
+    def check_device(self, one, written):
+        """跟表單上的一列是同一個問題：那一列的裝置沒有包括這次看到的，只提醒，不改。"""
+        again = "重新執行 write，same_as 寫現在的列號"
+        if "listed" not in written:
+            return self.skip(one, f"舊的紀錄沒有記下原本第 {written['same_as']} 列（{written['text']}）的編號、站點、遊戲商，認不出是哪一列，沒有看它的裝置；{again}")
+        row = self.sheet.row_about(written["same_as"], written["text"], self.run.names(one["provider"]), written["listed"])
         if row is None:
-            return self.skip(one, f"表單上找不到原本第 {written['same_as']} 列的那個問題（{written['text']}），沒有看它的裝置；重新執行 write，same_as 寫現在的列號")
+            return self.skip(one, f"表單上找不到原本第 {written['same_as']} 列的那個問題（{written['text']}），沒有看它的裝置；{again}")
         now, mine, number = self.sheet.text(row, "device"), device_of(self.run, written, self.sheet.text(row, "type")), self.sheet.text(row, "no")
         about = f"{f'第 {number} 號' if number else f'第 {row} 列'}的{COLUMNS['device']}"
         tested = written.get("device") or common.platform_of(self.run.session)  # 後台的問題在手機版那一次看到：那一列寫 PC 或 MOBILE 都對
         if now in (mine, tested, BOTH) or row in self.devices:
             return
         if {now, mine} <= set(CHOICES["device"]):
-            self.devices[row] = {"row": row, "col": self.sheet.cols["device"], "value": BOTH, "was": now, "about": about}
-            self.cells.append(self.devices[row])
+            seen = " 與 ".join(common.PLATFORMS) if mine == BOTH else mine
+            self.devices[row] = f"{about}寫「{now}」，同一個問題這次在 {seen} 也看到；程式不改表單上已經有的裝置，請測試人員自己改成 {BOTH}"
         else:
-            self.unclear[row] = f"{about}{f'寫「{now}」' if now else '是空白的'}，沒有改；同一個問題這次在 {mine} 也看到，請告訴測試人員"
+            self.devices[row] = f"{about}{f'寫「{now}」' if now else '是空白的'}，沒有改；同一個問題這次在 {mine} 也看到，請告訴測試人員"
 
     def add_images(self, one, number, row, already, count):
         """圖片格寫完以後應該顯示的檔名：遊戲商名稱（不帶類型）_編號，同一筆的第二張起加 _2、_3，例如 甲_01、甲_01_2。貼上的檔名不會變成連結，所以由 AI 在那一格用 @ 插入，這裡只供核對。"""
@@ -478,7 +484,7 @@ class Batch:
         else:
             yield from (f"之前登記的第 {bug['no']} 號不在表單上了；是測試人員刪掉的話，問他原因，執行 decide --register no，以後才不會再登記"
                         for bug in registered if not self.sheet.row_of(bug["no"]))
-        yield from self.unclear.values()
+        yield from self.devices.values()
         lacking = [title for name, title in COLUMNS.items() if name not in cols]
         if lacking:
             yield f"表單沒有這幾欄，沒有寫：{'、'.join(lacking)}"
@@ -497,10 +503,10 @@ def do_rows(run, a):
     gid, tab, sheet = read_buglist(run.session, a.before)
     folder = image_folder(run.session)
     batch = Batch(run, sheet, folder)
-    result = {"batch": None, "bugs": [], "devices": [], "upload": None, "image_cells": [], "skipped": batch.skipped, "notes": list(batch.notes())}
+    result = {"batch": None, "bugs": [], "upload": None, "image_cells": [], "skipped": batch.skipped, "notes": list(batch.notes())}
     for line in (*result["notes"], *(f"這次沒有寫 {each['label']}：{each['why']}" for each in batch.skipped)):
         print(f"注意：{line}")
-    if not (batch.bugs or batch.devices):
+    if not batch.bugs:
         print("沒有要登記的")
         return result
     images = common.absolute(os.path.join(run.session, IMAGES))
@@ -512,13 +518,12 @@ def do_rows(run, a):
     run.log.add("batch", batch=n, bugs=batch.bugs)
     cells = [{"cell": common.a1(cell["row"], cell["col"]), "add": cell["add"]} for cell in batch.recomputed]
     upload = {"folder": images, "files": list(batch.images)} if batch.images else None
-    devices = [{"no": sheet.text(cell["row"], "no"), "cell": common.a1(cell["row"], cell["col"]), "was": cell["was"], "value": cell["value"]} for cell in batch.devices.values()]
-    print(f"第 {n} 批：" + "、".join([*(f"第 {bug['no']} 號（{bug['label']}）" for bug in batch.bugs), *(f"{cell['about']}改成 {cell['value']}" for cell in batch.devices.values())]))
+    print(f"第 {n} 批：" + "、".join(f"第 {bug['no']} 號（{bug['label']}）" for bug in batch.bugs))
     print(STEPS.format(
         n=n, session=run.session,
         upload=f"用 drive_upload.js 把 {images} 裡的 {'、'.join(batch.images)} 上傳到 {config.DRIVE}folders/{folder['id']}" if upload else "沒有要上傳的截圖",
         images="；".join(f"在 {cell['cell']} 輸入 @ 與檔名，選那個檔案，一行一個：{'、'.join(cell['add'])}" for cell in cells) or "沒有要放的圖片"))
-    return {**result, "batch": n, "bugs": [{"no": bug["no"], "key": bug["key"]} for bug in batch.bugs], "devices": devices, "upload": upload, "image_cells": cells}
+    return {**result, "batch": n, "bugs": [{"no": bug["no"], "key": bug["key"]} for bug in batch.bugs], "upload": upload, "image_cells": cells}
 
 
 def do_done(run, a):
