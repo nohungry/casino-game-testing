@@ -1576,6 +1576,44 @@ class MobileOnlyItems(Registering):
         self.sheet("PC")
         self.assertEqual(self.same()["notes"], ["第 1 號的裝置寫「PC」，同一個問題這次在 MOBILE 也看到；程式不改表單上已經有的裝置，請測試人員自己改成 PC/MB"])
 
+    # ---- 併到已經登記的那一筆 ----
+
+    REMIND = "第 4 號的裝置寫「PC」，同一個問題這次在 MOBILE 也看到；程式不改表單上已經有的裝置，請測試人員自己改成 PC/MB"
+
+    def merged_later(self, first=CASE, second=KEY, now=None, text=None):
+        """first 先登記成第 4 號，second 之後寫 same_as 併進去；now、text 是表單上那一列後來被改成的裝置、說明。回傳 rows 的最後一行。"""
+        self.certain(None, item="case/1", observed=self.ENTRY)
+        self.sheet()
+        self.write(first, type="前台畫面", text="入口的圖沒有出現")
+        self.rows()
+        self.pasted()
+        changed = [list(row) for row in self.shown]
+        row = next(row for row in changed if row[0] == "4")
+        row[3], row[6] = now or row[3], text or row[6]
+        head = [*HEAD[:3], "裝置", *HEAD[3:]]
+        self.list(*changed, head=head, blank=[])
+        self.write(second, text=None, shots=None, same_as=first)
+        return last_json(self.rows())
+
+    def test_merged_into_a_registered_one_that_says_pc_is_reminded(self):
+        found = self.merged_later()
+        self.assertEqual((found["batch"], found["notes"], found["skipped"]), (None, [self.REMIND], []))
+
+    def test_merged_into_a_registered_one_that_has_the_device(self):
+        for now, first, second in (("PC/MB", self.CASE, KEY), ("MOBILE", self.CASE, KEY), (None, KEY, self.CASE)):
+            with self.subTest(now=now, first=first):
+                self.setUp()
+                found = self.merged_later(first, second, now=now) if now else None
+                if found is None:  # 先登記的是手機版項目（寫 MOBILE），併進來的看手機版以外：PC 不在那一格
+                    self.assertIn("這次在 PC 也看到", "".join(self.merged_later(first, second)["notes"]))
+                else:
+                    self.assertEqual(found["notes"], [])
+
+    def test_the_registered_row_is_another_problem_now(self):
+        found = self.merged_later(text="甲 別的問題")
+        self.assertEqual((found["notes"], [each["key"] for each in found["skipped"]]), ([], [KEY]))
+        self.assertRegex(found["skipped"][0]["why"], "第 4 號.*說明改過，或已經是別的問題")
+
     def test_a_row_about_the_back_office_may_say_either(self):
         for now in ("PC", "MOBILE"):
             with self.subTest(now):

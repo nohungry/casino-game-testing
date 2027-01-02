@@ -427,7 +427,7 @@ def do_write(run, a):
 class Batch:
     """要寫進 Buglist 的一批：新的 Bug 接在最後一筆後面；已經登記、另一站也看到的，只加站點與截圖。
 
-    跟表單上的一列相同、那一列只寫另一種裝置的，不改那一格（可能是別人登記的），只提醒。
+    跟表單上的一列相同（寫列號，或併到這次已經登記的那一筆）、那一列只寫另一種裝置的，不改那一格（可能是別人登記的），只提醒。
     """
 
     def __init__(self, run, sheet, folder):
@@ -447,7 +447,9 @@ class Batch:
             elif one["state"] == "written" and not self.appeared(one, written):
                 new.append((one, written))
             elif one["state"] == "same_as" and isinstance(written["same_as"], int) and "device" in sheet.cols:
-                self.check_device(one, written)
+                self.check_device(one, written, self.row_on_the_sheet(one, written))
+            elif one["state"] == "same_as" and written["same_as"] in run.log.registered and "device" in sheet.cols:
+                self.check_device(one, written, self.row_of_registered(one, run.log.registered[written["same_as"]]))
             elif one["state"] == "add_site" or (written and written["way"] == "text" and one["state"] in ("to_do", "ask")):
                 self.skip(one, f"{STATES[one['state']]}（{one['why']}）")
         number = sheet.next_number([bug["no"] for bug in run.log.registered.values()]) if new else None
@@ -491,14 +493,27 @@ class Batch:
         self.add_images(one, bug["no"], row, self.sheet.lines(row, "images"), len(bug["shots"]))
         self.bugs.append({**bug, "sites": one["sites"], "shots": one["shots"], "cells": [common.a1(row, self.sheet.cols["site"])]})
 
-    def check_device(self, one, written):
-        """跟表單上的一列是同一個問題：那一列的裝置沒有包括這次看到的，只提醒，不改。"""
+    def row_on_the_sheet(self, one, written):
+        """same_as 寫列號的：那個問題現在在第幾列；認不出來是 None，記在 skipped。"""
         again = "重新執行 write，same_as 寫現在的列號"
         if "listed" not in written:
             return self.skip(one, f"舊的紀錄沒有記下原本第 {written['same_as']} 列（{written['text']}）的編號、站點、遊戲商，認不出是哪一列，沒有看它的裝置；{again}")
         row = self.sheet.row_about(written["same_as"], written["text"], written["listed"])
         if row is None:
-            return self.skip(one, f"表單上找不到原本第 {written['same_as']} 列的那個問題（{written['text']}）：說明改過，或已經是別的問題，沒有看它的裝置；{again}")
+            self.skip(one, f"表單上找不到原本第 {written['same_as']} 列的那個問題（{written['text']}）：說明改過，或已經是別的問題，沒有看它的裝置；{again}")
+        return row
+
+    def row_of_registered(self, one, bug):
+        """併到已經登記的那一筆：它在第幾列。編號找不到、或那一列的說明不是登記時寫的，是 None，記在 skipped。"""
+        row = self.sheet.row_of(bug["no"])
+        if row is None or sheet_batch.as_shown(self.sheet.text(row, "text")) != sheet_batch.as_shown(bug["text"]):
+            return self.skip(one, f"表單上找不到第 {bug['no']} 號，或它的說明改過，或已經是別的問題，沒有看它的裝置；請測試人員看過裝置那一格")
+        return row
+
+    def check_device(self, one, written, row):
+        """跟表單上的一列是同一個問題：那一列的裝置沒有包括這次看到的，只提醒，不改。"""
+        if row is None:
+            return
         kind, now, number = self.sheet.text(row, "type"), self.sheet.text(row, "device"), self.sheet.text(row, "no")
         mine = device_of(self.run, one, written, kind)
         about = f"{f'第 {number} 號' if number else f'第 {row} 列'}的{COLUMNS['device']}"
