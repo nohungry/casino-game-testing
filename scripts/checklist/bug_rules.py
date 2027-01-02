@@ -21,6 +21,7 @@ import plan_approve
 import status
 from checks_validate import CHECKS
 from common import Refused, norm
+from sheet_batch import as_shown
 from states import OPEN, REASON_LABELS, STATE_LABELS, review_of
 from targets import NO_TARGET, WHOLE_PROVIDER, target_name
 
@@ -286,17 +287,16 @@ class Buglist:
         """認出一列用的：編號、站點、遊戲商。說明很像的 Bug 可能有好幾筆，只看說明會認錯。"""
         return {"no": self.text(row, "no"), "site": sorted(sites_in(self.text(row, "site"))), "provider": self.text(row, "provider")}
 
-    def row_about(self, row, text, names, listed):
+    def row_about(self, row, text, listed):
         """說明是 text、原本在第 row 列、listed() 是 listed 的那一列，現在在第幾列。認不出來、或不只一列，是 None。
 
-        只在 listed() 相同的列裡找：先找說明完全相同的（位置變了也算）；只是改了幾個字的，要原本有編號才認得。
+        只認 listed() 相同、說明也相同的列（位置變了也算；只差空白與換行算相同）。說明改過幾個字的不認：
+        原本那一列刪掉以後，遞補的列可能編到同一號，同一間遊戲商的 Bug 說明又常常很像。
         """
-        found = [each for each in self.bugs if self.listed(each) == listed]
-        same = [each for each in found if self.text(each, "text") == text]
-        if row in same or len(same) == 1:
-            return row if row in same else same[0]
-        edited = not same and listed["no"] and len(found) == 1 and alike(problem_only(self.text(found[0], "text"), names), problem_only(text, names))
-        return found[0] if edited else None
+        same = [each for each in self.bugs if self.listed(each) == listed and as_shown(self.text(each, "text")) == as_shown(text)]
+        if row in same:
+            return row
+        return same[0] if len(same) == 1 else None
 
     def is_about(self, row, provider):
         """這一列是不是這間遊戲商的 Bug：遊戲商那一欄可能寫簡稱或全名，互相包含就算；沒有那一欄、或沒有填，看說明裡有沒有它的名稱。"""

@@ -1363,10 +1363,25 @@ class Devices(Registering):
         self.sheet("PC/MB", self.OTHER, rows=[LISTED[1], LISTED[0]])
         self.reminded()
 
-    def test_the_row_was_edited_a_little(self):
+    def test_the_row_was_edited_or_the_number_was_used_again(self):
+        """原本那一列刪掉以後遞補的列可能編到同一號，同站、同遊戲商、說明只差幾個字：說明不完全相同就不認。"""
         self.same()
-        self.sheet(self.OTHER, rows=[[*LISTED[0][:5], "甲 G9 說明頁打開以後是空白的", *LISTED[0][6:]], *LISTED[1:]])
+        for text in ("甲 G9 說明頁打開以後是空白的", "甲 G8 說明頁打開是空白的", "甲 G8 規則頁打開是空白的"):
+            with self.subTest(text):
+                shutil.rmtree(os.path.join(self.session, "fill"), True)
+                self.sheet(self.OTHER, rows=[[*LISTED[0][:5], text, *LISTED[0][6:]], *LISTED[1:]])
+                self.not_found("找不到.*第 2 列.*說明改過，或已經是別的問題.*重新執行 write")
+
+    def test_only_the_spaces_differ(self):
+        self.same()
+        self.sheet("PC/MB", self.OTHER, rows=[LISTED[1], [*LISTED[0][:5], " 甲 G9  說明頁打開是空白的 ", *LISTED[0][6:]]])
         self.reminded()
+
+    def test_only_the_provider_differs(self):
+        """編號、站點、說明都相同，遊戲商那一欄不同：不是同一列。"""
+        self.same()
+        self.sheet(self.OTHER, rows=[[*LISTED[0][:4], "乙", *LISTED[0][5:]], *LISTED[1:]])
+        self.not_found()
 
     def not_found(self, why="找不到.*第 2 列.*說明頁打開是空白的.*重新執行 write"):
         batch, skipped, notes = self.changed()

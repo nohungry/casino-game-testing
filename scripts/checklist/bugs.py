@@ -481,9 +481,9 @@ class Batch:
         again = "重新執行 write，same_as 寫現在的列號"
         if "listed" not in written:
             return self.skip(one, f"舊的紀錄沒有記下原本第 {written['same_as']} 列（{written['text']}）的編號、站點、遊戲商，認不出是哪一列，沒有看它的裝置；{again}")
-        row = self.sheet.row_about(written["same_as"], written["text"], self.run.names(one["provider"]), written["listed"])
+        row = self.sheet.row_about(written["same_as"], written["text"], written["listed"])
         if row is None:
-            return self.skip(one, f"表單上找不到原本第 {written['same_as']} 列的那個問題（{written['text']}），沒有看它的裝置；{again}")
+            return self.skip(one, f"表單上找不到原本第 {written['same_as']} 列的那個問題（{written['text']}）：說明改過，或已經是別的問題，沒有看它的裝置；{again}")
         kind, now, number = self.sheet.text(row, "type"), self.sheet.text(row, "device"), self.sheet.text(row, "no")
         mine = device_of(self.run, one, written, kind)
         about = f"{f'第 {number} 號' if number else f'第 {row} 列'}的{COLUMNS['device']}"
