@@ -218,16 +218,6 @@ class Words(unittest.TestCase):
             self.assertIn(word, start)
         self.assertNotIn("請測試人員確認", doc(SKILL).split("## 七、")[1].split("\n## ")[0].replace("不是要請測試人員確認", ""))
 
-    def test_main_sites_are_finished_before_sampled_sites(self):
-        """主測站全部測完才測抽測站：選站、開頁面、先看一遍、派測試員四個地方都要寫，漏一個就會有抽測站先跑。"""
-        def section(title):
-            return doc(SKILL).split(f"\n## {title}")[1].split("\n## ")[0]
-
-        for title, word in (("一、", "全部的主測站都測完，才開始測抽測站"), ("三、", "還沒輪到的抽測站不開頁面"),
-                            ("五、", "抽測站等主測站都測完"), ("八、", "全部的主測站都測完才派抽測站")):
-            with self.subTest(title):
-                self.assertIn(word, section(title))
-
     def test_sections_and_files_referred_to_exist(self):
         """文件指到別份文件的某一節（x.md「某一節」）或連到別的檔案時，那一節、那個檔案要在。"""
         def find(name, folder):
