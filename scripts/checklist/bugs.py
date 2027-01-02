@@ -235,7 +235,10 @@ def lines_about(number, one):
 def do_decide(run, a):
     one, _ = run.find(a.key)
     written, register = run.log.written.get(a.key), a.register == "yes"
-    places = places_asked(one, register, a.place or [], a.whole)
+    # 以前整筆說過不要：紀錄有當時的地方。只有別次測試決定過的，認不出是哪幾款
+    before = run.log.decided.get(a.key)
+    before = before["covers"] if before and not before["register"] else None
+    places = places_asked(one, register, a.place or [], a.whole, before, bool(run.declined_item(one)))
     if places:
         run.log.add("decided", key=a.key, register=register, quote=a.quote, covers=places, part=True)
         print(f"只記在沒有複查過的 {'、'.join(places)}：{'要登記' if register else '不登記'}；其他的部分不受影響")
@@ -261,10 +264,12 @@ def do_decide(run, a):
             run.declined.append({"provider": one["provider"], "item_hash": item_hash, "texts": texts or [one["label"]], "quote": a.quote, "at": common.now_ts()})
         save_declined(run.declined)
     run.log.add("decided", key=a.key, register=register, quote=a.quote, covers=[place_of(entry) for entry in one["seen"]])
+    if register:  # 讓漏掉的「不要」看得出來
+        print(f"算進來的：{'、'.join(dict.fromkeys(place_of(entry) for entry in run.find(a.key)[0]['counted'])) or '沒有'}")
     return result_of(run, a.key)
 
 
-def places_asked(one, register, given, whole):
+def places_asked(one, register, given, whole, refused_before, declined_earlier):
     """這次的決定只管哪幾個沒複查過的地方；空的是對整個問題。不能照給的做就丟 Refused，什麼都不記。
 
     有確定的部分（整個問題不是 ask、declined，也不是還沒測完）時，沒複查過的地方一個一個記，取消整筆要明確加 --whole。
@@ -278,6 +283,11 @@ def places_asked(one, register, given, whole):
             steps = one["state"] == "ask" and all(entry["why"] == UNREVIEWED for entry in one["seen"]) and answerable
             how = ("。各個地方答案不同時分兩步，順序不能反：先 decide --register yes（不寫 --place），再 decide --register no --place '<不要的地方>'"
                    f"（可以寫好幾個）；可以寫的：{'、'.join(answerable)}") if steps else ""
+            if steps and refused_before is not None:  # 第一步的 yes 會把以前不要的也算回來
+                listed = [place for place in answerable if place in refused_before]
+                how += f"。以前說過不要的也要列在第二步：{'、'.join(listed)}" if listed else ""
+            elif steps and declined_earlier:
+                how += "。以前的測試決定過不登記這一項，紀錄沒有記是哪幾款；不要的也要列在第二步"
             raise Refused(f"{one['label']}：這個決定是對整個問題的，不要寫 --place{how}")
         return []
     can = f"可以寫的：{'、'.join(answerable)}" if answerable else "沒有可以寫的地方"

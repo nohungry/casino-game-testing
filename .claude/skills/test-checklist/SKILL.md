@@ -404,7 +404,7 @@ QUOTE
    - 裁決整項無此功能或無法測試時，判定它的 Case 有未通過的，這一項還是未通過。測試人員說那個 Case 也不算的話，先裁決那個 Case，再裁決這一項。
    - 測試人員確認這間遊戲商整個沒有這個功能時，裁決整項並加 `--remember`，下次同站同遊戲商就不用再問。
    - 還沒有任何結果的項目不能裁決，只能測，或由測試人員指定不測。
-3. Bug 用下面的指令。不登記就把 `yes` 換成 `no`。有 `undecided` 的，各個地方答案不同時分開執行，每次加 `--place '<地方>'`；整個問題都沒複查的 `ask`，他有的要、有的不要：先 `--register yes`，再 `--register no --place '<不要的地方>'`，順序不能反。有確定部分的問題要整筆不登記，加 `--whole`（`bugs.md`「什麼時候登記」）：
+3. Bug 用下面的指令。不登記就把 `yes` 換成 `no`。有 `undecided` 的，各個地方答案不同時分開執行，每次加 `--place '<地方>'`；整個問題都沒複查的 `ask`，他有的要、有的不要：先 `--register yes`，再 `--register no --place '<不要的地方>'`，順序不能反。以前說過不要的也要列在第二步。有確定部分的問題要整筆不登記，加 `--whole`（`bugs.md`「什麼時候登記」）：
 
    ```bash
    python3 scripts/checklist/bugs.py decide --session '<第一站>' --key '<key>' --register yes <<'QUOTE'

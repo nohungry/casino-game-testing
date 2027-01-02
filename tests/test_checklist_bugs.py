@@ -529,6 +529,33 @@ class ReviewTurnedOff(Registering):
         self.assertEqual(self.write()["text"], "甲 G1 轉軸沒有轉動的效果")
         self.assertEqual(load(self.home, "declined-bugs.json")["bugs"] if os.path.exists(os.path.join(self.home, "declined-bugs.json")) else [], [])
 
+    def test_what_he_refused_before_is_named_for_the_second_step(self):
+        """以前整筆說不要、後來又看到沒複查的新款：第一步的 yes 會把以前不要的算回來，訊息要列出第二步還要寫誰。"""
+        self.another_game("G1")
+        self.off()
+        self.decide("no", "G1 不用")
+        self.another_game("G2")
+        self.assertEqual(self.state()[0], "ask")
+        self.not_decided(f"{self.TWO_STEPS}.*以前說過不要的也要列在第二步：示範站 G1", "no", "--place", self.G2)
+        self.assertRegex(self.decide("yes", "G2 要"), "算進來的：示範站 G1、示範站 G2")
+        self.decide("no", "G1 照舊不要", "--place", "示範站 G1")
+        self.assertEqual(self.kept(), (["G2"], ["示範站 G1"], []))
+
+    def test_refused_in_another_test_is_only_said_in_words(self):
+        """以前的測試決定過不登記：紀錄沒有記是哪幾款，只能提醒。"""
+        self.another_game("G1")
+        self.off()
+        self.declined_earlier(item_hash=self.item_hash(), texts=["完全不同的說明文字"])
+        self.assertEqual(self.state()[0], "ask")
+        self.not_decided(f"{self.TWO_STEPS}.*以前的測試決定過不登記這一項.*不要的也要列在第二步", "no", "--place", "示範站 G1")
+
+    def test_nothing_refused_before_adds_nothing_to_the_message(self):
+        self.another_game("G1")
+        self.off()
+        r = self.bug("decide", "--key", KEY, "--register", "no", "--place", "示範站 G1", stdin="不用", expect=2)
+        self.assertIn("順序不能反", r.stderr)
+        self.assertNotIn("以前", r.stderr)
+
     def test_the_two_steps_are_not_taught_when_they_do_not_work(self):
         """沒有執行 off 的 ask（先未通過後通過）：說要以後也沒有「沒複查的地方」可以說不要。"""
         self.saw("G1")
