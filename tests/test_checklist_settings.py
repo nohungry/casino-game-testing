@@ -88,6 +88,31 @@ class Case(unittest.TestCase):
         return r.stdout
 
 
+
+class AgentSettings(Case):
+    """上層代理的設定 AI 不改：計畫寫著改在代理的、或要改的對象是計畫裡的上層代理，open 都擋下。"""
+
+    def plan(self):
+        write_json(os.path.join(self.session, "plan.json"), {"members": [{"name": "member01", "role": "main", "agent": "agent01"}],
+                                                            "settings": [{"id": "S1", "timing": "test", "level": "member"}, {"id": "S2", "timing": "prepare", "level": "agent"}]})
+
+    def opened(self, **over):
+        self.plan()
+        return self.do("open", *HOSTS, "--file", request(self, self.session, **over))
+
+    def test_refused(self):
+        for name, over in (("planned_at_the_agent", dict(setting="S2", target="甲的代理")), ("target_is_the_agent", dict(target="agent01")),
+                           ("written_another_way", dict(target=" Agent01 ")), ("not_restored_either", dict(target="agent01", restore=False))):
+            with self.subTest(name):
+                r = self.opened(**over)
+                self.assertEqual(r.returncode, 2, r.stdout)
+                self.assertRegex(r.stderr, "上層代理的設定由測試人員")
+                self.assertFalse(os.path.exists(os.path.join(self.session, "settings-journal.jsonl")))
+
+    def test_the_member_is_still_allowed(self):
+        self.assertEqual(self.opened().returncode, 0)
+
+
 class RecordTest(Case):
     """應該記得下來的。原本要先開導航限制、先把全部設定讀一次、先有一注確認過會員、同一時間只能有一種測試設定，現在都不用。"""
 
@@ -176,6 +201,12 @@ class RefusedTest(Case):
             with self.subTest(name):
                 self.assertIn(next(iter(over)), self.refuse_open("bad_shape", **over))
         self.open(note="", restore=True, cells=[{"name": "備註", "from": "", "to": ""}])  # 對照：原本是空的值、沒寫 note 都可以
+
+    def test_the_agent_is_for_the_tester(self):
+        """上層代理的設定由測試人員設定：AI 記不下來，就不會改。"""
+        write_json(os.path.join(self.session, "plan.json"), {"members": [{"name": "member01", "role": "main", "agent": "agent01"}],
+                                                            "settings": [{"id": "S1", "timing": "test", "level": "member"}]})
+        self.refuse_open("agent_setting", target="agent01")
 
     def test_file_that_cannot_be_read(self):
         folder = temp_dir(self)

@@ -244,7 +244,7 @@ class Plan(unittest.TestCase):
 
     prepare = dict(timing="prepare", items=[])
     ban = dict(setting="bet_ban", level="member", target="member01", page="會員管理的會員設定", to="禁止下注改成開，測完改回關")
-    switch = dict(setting="provider_switch", level="agent", target="agent01", page="代理管理的遊戲商開關", to="{遊戲商}改成關，測完改回開", affects=["member02"])
+    switch = dict(setting="provider_switch", level="member", target="member01", page="會員管理的遊戲商開關", to="{遊戲商}改成關，測完改回開", affects=["member02"])
     credit = dict(setting="credit", level="member", target="member01", page="額度增減", to="扣除 950，測完加回")
     delete = dict(setting="bill_delete", level="bill", target=None, page="投注報表", to="刪除這次自己下的一張注單，看過報表再恢復")
     SETTINGS_WRONG = [
@@ -255,6 +255,7 @@ class Plan(unittest.TestCase):
         ("setting_timing", dict(timing="later")),
         ("setting_level", dict(level="member", target="member01")),  # 緊急維護只能改在整站
         ("setting_level", {**ban, "level": "agent", "target": "agent01"}),
+        ("setting_level", {**switch, "level": "agent", "target": "agent01"}),  # 上層代理的設定由測試人員設定
         ("setting_level", dict(level="everyone")),
         ("setting_target", dict(target="9003/1")),
         ("setting_target", dict(target=None)),
@@ -262,7 +263,7 @@ class Plan(unittest.TestCase):
         ("setting_target", {**ban, "target": "agent01"}),  # 在 TEST_ACCOUNTS，但不是這次的會員
         ("setting_target", {**ban, "target": None}),
         ("setting_target", {**switch, "target": "agent02"}),
-        ("setting_target", {**switch, "target": "member01"}),
+        ("setting_target", {**switch, "target": "agent01"}),
         ("setting_target", {**switch, "target": None}),
         ("setting_providers", dict(providers=["甲", "甲"])),
         ("setting_providers", {**ban, **prepare, "providers": []}),
@@ -289,8 +290,8 @@ class Plan(unittest.TestCase):
         ("other_entrance", dict(target="8002/1")),
         ("member_test", ban),
         ("member_prepare", {**ban, **prepare}),
-        ("agent", switch),
-        ("agent_with_more_accounts", {**switch, "affects": ["member02", "member09"]}),
+        ("member_switch", switch),
+        ("member_switch_with_more_accounts", {**switch, "affects": ["member02", "member09"]}),
         ("credit_taken_out", credit),
         ("credit_added_first", {**credit, **prepare, "to": "增加 1,000，不收回"}),
         ("bill", delete),
@@ -303,8 +304,8 @@ class Plan(unittest.TestCase):
         ("setting_timing", "bill_deleted_for_the_whole_run", {**delete, **prepare}),
         ("setting_target", "bill_with_a_target", {**delete, "target": "這次下的第一張"}),
         ("setting_items", "test_for_no_item", dict(items=[])),
-        ("setting_affects", "agent_without_the_member_under_it", {**switch, "affects": []}),
-        ("setting_affects", "agent_without_affects", {key: value for key, value in switch.items() if key != "affects"}),
+        ("setting_affects", "switch_without_anyone_affected", {**switch, "affects": []}),
+        ("setting_affects", "switch_without_affects", {key: value for key, value in switch.items() if key != "affects"}),
         ("setting_affects", "affects_of_a_test_account", {**switch, "affects": ["member02", "member01"]}),
         ("setting_affects", "affects_outside_an_agent", dict(affects=["member02"])),
     ]
@@ -330,6 +331,19 @@ class Plan(unittest.TestCase):
             with self.subTest(name, was=was):
                 self.assertEqual(self.with_settings(s, over), (0, []))
 
+    def test_the_settings_of_an_agent_are_for_the_tester(self):
+        """上層代理的設定由測試人員事先設定好：計畫不能列，訊息要講清楚，也不能叫人把代理加進測試帳號。"""
+        s, _ = std_session(self)
+        for name, code in (("provider_switch", "member"), ("bet_ban", "member")):
+            with self.subTest(name):
+                mk_plan(s, settings=[setting(setting=name, level="agent", target="agent01")])
+                r = call("plan_validate.py", "--session", s)
+                found = [each for each in last_json(r)["problems"] if each["id"] == "S1"]
+                self.assertEqual([each["code"] for each in found], ["setting_level"])
+                self.assertRegex(found[0]["text"], "上層代理的設定由測試人員事先設定好.*AI 只查看、不改")
+        mk_plan(s, settings=[setting(setting="provider_switch", level="member", target="member01")])  # 對照：會員自己的照舊可以改
+        self.assertEqual(call("plan_validate.py", "--session", s).returncode, 0)
+
     def test_every_setting_that_may_change_and_no_other(self):
         """可以改的就是 codes.SETTINGS 的十種，各自只能改在允許的層級；樣本每一種、每一層都有。"""
         import codes
@@ -349,7 +363,7 @@ class Plan(unittest.TestCase):
         s, _ = std_session(self)
         mk_plan(s, settings=[setting(setting="provider_switch", level="site")])
         found, = last_json(call("plan_validate.py", "--session", s))["problems"]
-        self.assertTrue(found["text"].endswith("這種設定只能是 member（會員）、agent（代理）"), found["text"])
+        self.assertTrue(found["text"].endswith("這種設定只能是 member（會員）"), found["text"])
 
     def test_two_settings_need_two_ids(self):
         s, _ = std_session(self)
@@ -698,7 +712,6 @@ class ToCheck(unittest.TestCase):
         by_case = edit("廠商入口圖#1", needs=["look", "settings"])  # 只由 case 判定：它自己寫的能力沒有人照著做
         self.assertEqual(self.found(s, entries=by_case), [])
 
-    switch = Plan.switch
 
     def test_settings_written_in_an_unusual_way(self):
         s, _ = std_session(self)
@@ -722,23 +735,10 @@ class ToCheck(unittest.TestCase):
                          [("setting_items_not_tested", "setting", "S1", both[1:])])
         self.assertEqual(self.found(s, settings=[setting(items=both)]), [])
 
-    def test_accounts_under_an_agent_that_the_plan_does_not_name(self):
-        s, _ = std_session(self)
-        one = lambda **over: self.found(s, settings=[setting(**{**self.switch, **over})])
-        self.assertEqual(one(), [])  # member02 在 agent01 底下、不在 TEST_ACCOUNTS，affects 有列
-        self.assertEqual(one(affects=[]), [("setting_affects_missing", "setting", "S1", ["member02"])])
-        without = {key: value for key, value in self.switch.items() if key != "affects"}
-        self.assertEqual(self.found(s, settings=[setting(**without)]), [("setting_affects_missing", "setting", "S1", ["member02"])])
-        self.assertEqual(one(affects=["member09"]), [("setting_affects_missing", "setting", "S1", ["member02"])])
-        apart = [{"name": "member01", "role": "main", "agent": "agent01"}, {"name": "member02", "role": "second", "agent": "agent02"}]
-        self.assertEqual(self.found(s, settings=[setting(**{**self.switch, "affects": []})], members=apart), [])  # 底下只有 TEST_ACCOUNTS 的會員
-        self.assertEqual(self.found(s, settings=[setting(affects=[])]), [])  # 不是改在代理
-
     def test_what_is_said_names_what_to_look_at(self):
         s, _ = std_session(self)
-        mk_plan(s, settings=[setting(**{**self.switch, "affects": []})], entries=lambda es: es)
+        mk_plan(s, settings=[setting()], entries=lambda es: es)
         texts = {each["code"]: each["text"] for each in plan_validate.to_check(s)}
-        self.assertTrue(texts["setting_affects_missing"].endswith("：member02"), texts)
         self.assertTrue(texts["setting_items_not_tested"].endswith("：" + MOVES), texts)
 
     def test_everything_at_once_comes_in_the_order_of_the_plan(self):

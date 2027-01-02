@@ -27,7 +27,7 @@ copy-plan：測法只寫一次。用第一站 plan.json 的每一項，加上 --
     providers 不用寫 type。entries 只寫要跟第一站不同的那幾項，每一筆都要寫完整。
   - only 照 roles。只測指定 case 的那一站，只留那幾項；第一站寫「要在別的站測」的，帶過去改成會測。
     那幾項沒有測開啟遊戲時，providers 的 games 不要列替補。
-  - settings 的 target 是那一站的入口編號、會員或代理，要跟著 providers、members 一起換。
+  - settings 的 target 是那一站的入口編號或會員，要跟著 providers、members 一起換。
   - 第一站的計畫要先沒有問題，兩站的清單要相同。寫出來的計畫有問題時檔案留著：改 --file 再執行一次，或直接改那一站的 plan.json。
     原本已經有 plan.json 的會換掉；確認過的要重新確認。
 list：每一站有沒有確認、完成度、還有幾件可以做，同 status.py --list 的一筆。

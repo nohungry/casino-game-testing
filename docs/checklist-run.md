@@ -302,14 +302,14 @@ Bug 複驗（`/test-checklist retest`）用另一種資料夾 `reports/retest-<�
 | 欄位 | 說明 |
 |---|---|
 | `id` | `S` 加數字，不重複 |
-| `setting`、`level` | 改哪一種設定、改在哪一層：`member` 會員、`agent` 代理、`site` 整站的入口、`bill` 注單。可以改的只有 `scripts/checklist/codes.py` 的 `SETTINGS` 列的十種，各自只能改在它允許的 `level`；不在裡面的設定一律不改 |
+| `setting`、`level` | 改哪一種設定、改在哪一層：`member` 會員、`site` 整站的入口、`bill` 注單。代理（`agent`）的設定由測試人員事先設定好，寫了會被擋下。可以改的只有 `scripts/checklist/codes.py` 的 `SETTINGS` 列的十種，各自只能改在它允許的 `level`；不在裡面的設定一律不改 |
 | `timing` | `prepare` 是為了能開始測而改，整個測試期間都改著，最後改回（替測試帳號開的遊戲商留著，不用改回）；`test` 是為了測某幾項而改，測完馬上改回。`site` 與 `bill` 通常是 `test`：寫成 `prepare` 不擋，確認畫面會列出來 |
-| `target` | `member` 是這次的會員帳號，`agent` 是代理帳號，都要在 `TEST_ACCOUNTS`；`site` 是入口編號，`providers` 那幾間遊戲商都要有這個入口，一筆只改一個入口；`bill` 不檢查，寫 `null` 就可以。改在代理的，程式看不出會員在不在它底下，列在確認畫面核對 |
+| `target` | `member` 是這次的會員帳號，要在 `TEST_ACCOUNTS`；`site` 是入口編號，`providers` 那幾間遊戲商都要有這個入口，一筆只改一個入口；`bill` 不檢查，寫 `null` 就可以。改在代理的，程式看不出會員在不在它底下，列在確認畫面核對 |
 | `providers` | 為哪幾間遊戲商而改：這次測的，至少一間、不重複 |
 | `page` | 在後台的哪一頁改，照畫面上的名稱寫 |
 | `to` | 改成什麼、測完怎麼改回。`page` 與 `to` 是印在確認畫面給測試人員看的文字，程式不比對後台的頁面 |
 | `items` | 為了測哪幾項，要是計畫裡有的項目。`test` 卻沒有列，或列的項目不會測、`needs` 沒有 `settings`，都不擋，確認畫面會列出來 |
-| `affects` | 可以不寫。改在 `agent` 時，代理底下各層、不在 `TEST_ACCOUNTS` 的帳號；底下的會員沒有列到的，確認畫面會列出來 |
+| `affects` | 可以不寫。原本給改代理的設定用；代理的設定現在一律不改，這一欄用不到 |
 
 每一筆 `entries[]`：
 
@@ -333,7 +333,6 @@ Bug 複驗（`/test-checklist retest`）用另一種資料夾 `reports/retest-<�
 - 要下注的項目沒有一項是每款遊戲都測的。
 - 項目的文字提到要改後台設定才看得出結果的字，計畫卻沒有要改設定；需要改設定，卻沒有一筆設定是為了測它而改的。
 - 整站的設定或刪除注單寫成整個測試期間都改著；測完馬上改回的設定沒有寫是為了測哪一項，或列的項目不會測、`needs` 沒有 `settings`。
-- 改在代理的設定，底下還有不在 `TEST_ACCOUNTS` 的會員沒有列在 `affects`。
 
 ### part.json
 
@@ -343,7 +342,7 @@ Bug 複驗（`/test-checklist retest`）用另一種資料夾 `reports/retest-<�
 |---|---|
 | `providers` | 那一站的入口與遊戲。不用寫 `type` |
 | `members` | 那一站用的會員 |
-| `settings` | 那一站要改的設定；`target` 是那一站的入口編號、會員或代理 |
+| `settings` | 那一站要改的設定；`target` 是那一站的入口編號或會員 |
 | `entries` | 只寫要跟第一站不同的那幾項，每一筆都要寫完整；不重複 |
 
 那一站的 `only` 由程式決定：清單裡有指定在那一站測的 Case（主測試項目、次項目、子項目有一格剛好是站點名稱），就只測那幾項；沒有的話，測試人員這次只選幾項時跟第一站相同，否則測全部。指定在那一站測、第一站寫要在別的站測（`other_site`）的項目，帶過去改成會測。

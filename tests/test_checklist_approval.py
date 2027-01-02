@@ -204,7 +204,7 @@ class Screen(unittest.TestCase):
             setting(id="S2", setting="bet_ban", page="會員管理＞編輯會員", to="禁止下注改成開，最後改回關", **member, **prepare),
             setting(id="S3", setting="credit", page="會員管理＞額度增減", to="扣除 1,950.5，測完加回", **member),
             setting(id="S4", setting="credit", page="會員管理＞額度增減", to="增加 1,000，不收回", **member, **prepare),
-            setting(id="S5", setting="provider_switch", level="agent", target="agent01", page="代理管理\n遊戲商開關", to="{遊戲商}改成關，\n測完改回開", affects=["member02", "member09"]),
+            setting(id="S5", setting="provider_switch", page="會員管理\n遊戲商開關", to="{遊戲商}改成關，\n測完改回開", **member),
             setting(id="S6", setting="hall_switch", target="8002/1", page="遊戲館管理", to="8002/1 的狀態改成關、備註改成「測試」，測完改回"),
             setting(id="S7", setting="bill_delete", level="bill", target=None, page="注單管理", to="刪除這次自己下的一張注單，看過報表再恢復"),
         ])
@@ -216,8 +216,7 @@ class Screen(unittest.TestCase):
   - S1 緊急維護（甲，入口 9001/1）：在「遊戲維護」頁：新增一筆緊急維護（狀態：開），測完刪掉那一筆；為了測 遊戲動畫
 　　　同站的其他人也會受影響
   - S3 額度增減（甲，會員 member01）：在「會員管理＞額度增減」頁：扣除 1,950.5，測完加回；為了測 遊戲動畫
-  - S5 遊戲商開關（甲，代理 agent01）：在「代理管理 遊戲商開關」頁：甲改成關， 測完改回開；為了測 遊戲動畫
-　　　不在 TEST_ACCOUNTS、也會受影響的帳號：member02、member09（這個代理底下各層的都要列，請核對）
+  - S5 遊戲商開關（甲，會員 member01）：在「會員管理 遊戲商開關」頁：甲改成關， 測完改回開；為了測 遊戲動畫
   - S6 遊戲館開關（甲，入口 8002/1）：在「遊戲館管理」頁：8002/1 的狀態改成關、備註改成「測試」，測完改回；為了測 遊戲動畫
 　　　同站的其他人也會受影響
   - S7 刪除並恢復注單（甲）：在「注單管理」頁：刪除這次自己下的一張注單，看過報表再恢復；為了測 遊戲動畫
@@ -233,16 +232,16 @@ class Screen(unittest.TestCase):
             setting(setting="hall_switch", timing="prepare", items=[], **site),
             setting(id="S2", setting="bet_ban", items=[], **member),
             setting(id="S3", setting="bet_ban", items=["電子/測試內容/金額顯示#1", "電子/測試內容/廠商名稱#1"], **member),
-            setting(id="S4", setting="provider_switch", level="agent", target="agent01", page="代理管理", to="甲改成關，測完改回開", items=[]),
+            setting(id="S4", setting="provider_switch", page="會員管理", to="甲改成關，測完改回開", items=[], level="member", target="member01"),
         ], entries=lambda es: es)
         parts = dict(zip(("S1", "S2", "S3", "S4"), (part.splitlines() for part in re.split(r"\n  - S\d ", text.split("打不開時換成替補")[0])[1:])))
         self.assertIn(doubt("setting_prepare_site"), parts["S1"])  # 整站的寫成整個測試期間都改著：原本會擋下
         self.assertIn(doubt("setting_no_items"), parts["S2"])
         self.assertIn(doubt("setting_items_not_tested", "金額顯示", "廠商名稱"), parts["S3"])  # 一項不會測，一項沒有寫需要改設定；印的是名稱，不是識別碼
-        self.assertIn(doubt("setting_affects_missing", "member02"), parts["S4"])  # 他就在這個代理底下，不在 TEST_ACCOUNTS
-        self.assertEqual({name: sum("（請核對）" in line for line in part) for name, part in parts.items()}, {"S1": 1, "S2": 1, "S3": 1, "S4": 3})  # 各印在自己那一筆底下
+        self.assertIn(doubt("setting_no_items"), parts["S4"])
+        self.assertEqual({name: sum("（請核對）" in line for line in part) for name, part in parts.items()}, {"S1": 1, "S2": 1, "S3": 1, "S4": 1})  # 各印在自己那一筆底下
         usual = self.screen(settings=[setting(**site), setting(id="S2", setting="bet_ban", **member)])
-        for code in ("setting_prepare_site", "setting_no_items", "setting_items_not_tested", "setting_affects_missing", "setting_missing"):
+        for code in ("setting_prepare_site", "setting_no_items", "setting_items_not_tested", "setting_missing"):
             self.assertNotIn(plan_validate.TO_CHECK[code], usual)
 
     def test_an_item_that_needs_a_setting_without_one_is_said(self):
@@ -267,23 +266,6 @@ class Screen(unittest.TestCase):
         self.assertEqual([line for line in lines if "編出來的一種" in line],
                          ["　　　編出來的一種（請核對）", "甲：編出來的一種：G1（請核對）", "廠商名稱：編出來的一種（請核對）"])  # 關於一筆設定的印在那一筆底下
         self.assertEqual([line for line in plan_render.render(s) if "編出來的一種" in line], [])
-
-    def test_who_is_under_the_agent_is_for_the_tester_to_check(self):
-        """程式只知道每個會員的上一層代理，看不出更上面的：不能說「沒有」別的帳號，也不能說測的會員一定在底下。"""
-        everyone = GOOD_ENV.replace("TEST_ACCOUNTS=member01,agent01", "TEST_ACCOUNTS=member01,member02,agent01")
-        switch = setting(setting="provider_switch", level="agent", target="agent01", page="代理管理", to="甲改成關，測完改回開")
-        none, under = "　　　計畫沒有列出其他會受影響的帳號：這個代理底下各層有 TEST_ACCOUNTS 以外的帳號就要列（請核對）\n", "請核對他在不在 agent01 底下，在底下才會受影響\n"
-        missing = f"　　　{plan_validate.TO_CHECK['setting_affects_missing']}：member02（請核對）\n"
-        text = self.screen(dict(env_text=everyone), settings=[switch])
-        self.has(text, none)
-        self.assertNotIn(under, text)
-        self.assertNotIn(missing, text)
-        self.assertIn(none + missing, self.screen(settings=[switch]))  # member02 不在 TEST_ACCOUNTS：原本要列進 affects 才能過，現在印出來請核對
-        self.assertNotIn(missing, self.screen(settings=[{**switch, "affects": ["member02"]}]))
-        member = lambda name, role, agent: {"name": name, "role": role, "agent": agent}
-        members = [member("member01", "main", "agent02"), member("member02", "second", None)]
-        self.has(self.screen(dict(env_text=everyone), settings=[switch], members=members),
-                 f"　　　member01 的上層代理是 agent02，不是 agent01：{under}", f"　　　member02 沒有寫上層代理：{under}")
 
     def test_template_name_variants(self):
         self.has(self.screen(dict(provider="樣板商")), "樣板商：讀公版，裡面寫的就是這間遊戲商")

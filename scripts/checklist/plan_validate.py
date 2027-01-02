@@ -309,6 +309,8 @@ class SettingChecks:
         return None if setting["timing"] in TIMINGS else f"只能是 {'、'.join(TIMINGS)}"
 
     def level(self, setting):
+        if setting["level"] == "agent":
+            return "上層代理的設定由測試人員事先設定好，AI 只查看、不改：把這一筆拿掉，缺什麼告訴測試人員是哪一個代理"
         levels = SETTINGS[setting["setting"]]["levels"]
         return None if setting["level"] in levels else f"這種設定只能是 {'、'.join(f'{level}（{LEVELS[level]}）' for level in levels)}"
 
@@ -316,8 +318,6 @@ class SettingChecks:
         level, target, is_member = setting["level"], setting["target"], setting["target"] in self.members
         if level == "member" and not (is_member and target in self.accounts):
             return "要是這次的會員，而且在設定檔的 TEST_ACCOUNTS 裡"
-        if level == "agent" and (is_member or target not in self.accounts):
-            return "要是設定檔的 TEST_ACCOUNTS 裡的代理"
         entrances = [[entrance["id"] for entrance in self.providers[name]["entrances"]] for name in setting["providers"] if name in self.providers]
         if level == "site" and not all(target in ids for ids in entrances):
             return "要是 providers 那間遊戲商的入口編號；一筆只改一個入口"
