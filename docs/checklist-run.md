@@ -304,7 +304,7 @@ Bug 複驗（`/test-checklist retest`）用另一種資料夾 `reports/retest-<�
 | `id` | `S` 加數字，不重複 |
 | `setting`、`level` | 改哪一種設定、改在哪一層：`member` 會員、`site` 整站的入口、`bill` 注單。代理（`agent`）的設定由測試人員事先設定好，寫了會被擋下。可以改的只有 `scripts/checklist/codes.py` 的 `SETTINGS` 列的十種，各自只能改在它允許的 `level`；不在裡面的設定一律不改 |
 | `timing` | `prepare` 是為了能開始測而改，整個測試期間都改著，最後改回；`test` 是為了測某幾項而改，測完馬上改回。`site` 與 `bill` 通常是 `test`：寫成 `prepare` 不擋，確認畫面會列出來 |
-| `target` | `member` 是這次的會員帳號，要在 `TEST_ACCOUNTS`；`site` 是入口編號，`providers` 那幾間遊戲商都要有這個入口，一筆只改一個入口；`bill` 不檢查，寫 `null` 就可以。改在代理的，程式看不出會員在不在它底下，列在確認畫面核對 |
+| `target` | `member` 是這次的會員帳號，要在 `TEST_ACCOUNTS`；`site` 是入口編號，`providers` 那幾間遊戲商都要有這個入口，一筆只改一個入口；`bill` 不檢查，寫 `null` 就可以 |
 | `providers` | 為哪幾間遊戲商而改：這次測的，至少一間、不重複 |
 | `page` | 在後台的哪一頁改，照畫面上的名稱寫 |
 | `to` | 改成什麼、測完怎麼改回。`page` 與 `to` 是印在確認畫面給測試人員看的文字，程式不比對後台的頁面 |

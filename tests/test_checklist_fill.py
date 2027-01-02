@@ -903,7 +903,7 @@ class Results(Filling):
         self.assertEqual((out["batches"], out["tabs"]), ([], []))
         note, = self.no_cell(out["notes"])
         self.assertRegex(note, "^乙站 甲 的手機版結果，表單沒有格子可填.*每款遊戲.*（未通過）.*告訴測試人員")
-        self.assertNotIn("廠商入口圖", note)  # 那一站不測的不列
+        self.assertIn("沒有寫：case 2 其他站抽測／乙站：看 甲 底下每款遊戲（未通過）。", note)  # 只列那一站抽測的；case 1、case 3 不列
         self.assertIn(f"提醒：{note}", self.printed)
         self.assertEqual(self.no_cell(self.fill("status", session=second)["notes"]), [note])  # 報告用的是同一份
 

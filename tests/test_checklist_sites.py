@@ -358,7 +358,7 @@ class Sites(unittest.TestCase):
 
 
 class Accounts(unittest.TestCase):
-    """accounts：測試中才知道的帳號（多半是會員的上層代理）加進這一站與這次測試，AI 才能自己改它的設定。"""
+    """accounts：測試中才知道的帳號（例如 AI 新建的第二個會員）加進這一站與這次測試，AI 才能自己改它的設定。上層代理不用加。"""
 
     ENV = GOOD_ENV.replace("TEST_ACCOUNTS=member01,agent01", "TEST_ACCOUNTS=member01") + "OTHER_PRIVATE=hunter2\n"
 
