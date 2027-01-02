@@ -239,11 +239,12 @@ def do_decide(run, a):
     if places:
         run.log.add("decided", key=a.key, register=register, quote=a.quote, covers=places, part=True)
         print(f"只記在沒有複查過的 {'、'.join(places)}：{'要登記' if register else '不登記'}；其他的部分不受影響")
-        bug = run.log.registered.get(a.key)
-        written_there = [place for place in places if bug and not register and place.split(" ", 1)[-1] in bug["games"]]
+        now, bug = run.find(a.key)[0], run.log.registered.get(a.key)
+        dropped = dict.fromkeys(entry["game"] for entry in one["seen"] if not register and place_of(entry) in places)
+        written_there = [game for game in dropped if bug and game in bug["games"] and game not in now["games"]]  # 別站還算數的不列
         if written_there:
             print(f"注意：{'、'.join(written_there)} 已經寫在第 {bug['no']} 號的說明裡；程式不改，要拿掉請測試人員自己改")
-        for line in lacking(run, run.find(a.key)[0]):
+        for line in lacking(run, now):
             print(f"注意：{line}")
         return result_of(run, a.key)
     if a.whole:
@@ -289,8 +290,10 @@ def places_asked(one, register, given, whole):
     return []
 
 
-def mentions(text, name):
-    """說明裡有沒有寫到這款遊戲：G1 不算寫在 G10 裡。"""
+def mentions(text, name, names):
+    """說明裡有沒有寫到這款遊戲：G1 不算寫在 G10 裡；names 是全部的名稱，包住它的較長名稱先拿掉（大轉盤不算寫到轉盤）。"""
+    for longer in sorted((other for other in names if other != name and name in other), key=len, reverse=True):
+        text = text.replace(longer, " ")
     return re.search(rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])", text) is not None
 
 
@@ -300,9 +303,9 @@ def same_row(run, sheet, provider, no, text, owner):
     原本寫到的名稱都還在、問題本身一樣才算：只比問題本身的話，同一個問題的另一款遊戲會認成它。
     """
     names = run.names(provider)
-    original = [name for name in names if mentions(text, name)]
+    original = [name for name in names if mentions(text, name, names)]
     rows = [sheet.row_of(no)] if no else sheet.bugs
-    found = [row for row in rows if row and sheet.text(row, "provider") == owner and all(mentions(sheet.text(row, "text"), name) for name in original)
+    found = [row for row in rows if row and sheet.text(row, "provider") == owner and all(mentions(sheet.text(row, "text"), name, names) for name in original)
              and problem_only(sheet.text(row, "text"), names) == problem_only(text, names)]
     return found[0] if len(found) == 1 else None
 
@@ -318,24 +321,28 @@ def lacking(run, one, sheet=None):
     if not entries:
         return
     games = list(dict.fromkeys(entry["game"] for entry in entries if entry["game"]))
+    names = run.names(one["provider"])
+    unsure = lambda original, missing: f"找不到原本那一列（原本的說明：{original}），沒辦法確認有沒有寫到 {'、'.join(missing)}（測試人員說要登記），請測試人員自己看"
     bug = run.log.registered.get(key) or next((each for bugs in run.log.pending.values() for each in bugs if each["key"] == key), None)
     if bug:
         row = sheet and same_row(run, sheet, one["provider"], str(bug["no"]), " ".join(bug["text"].split("\n")), one["provider"])
         text = sheet.text(row, "text") if row else bug["text"]
-        missing = [game for game in games if game not in bug["games"] and not mentions(text, game)]
+        missing = [game for game in games if game not in bug["games"] and not mentions(text, game, names)]
         if missing:
-            yield f"第 {bug['no']} 號的說明沒有寫到 {'、'.join(missing)}（測試人員說要登記）；程式不改已經寫好的說明，請測試人員自己在表單那一條補上"
+            yield unsure(" ".join(bug["text"].split("\n")), missing) if sheet and not row else \
+                f"第 {bug['no']} 號的說明沒有寫到 {'、'.join(missing)}（測試人員說要登記）；程式不改已經寫好的說明，請測試人員自己在表單那一條補上"
     elif written and written["way"] == "same_as" and isinstance(written["same_as"], int):
         number, text, listed = written["same_as"], written["text"], written.get("listed")
         row = sheet and listed and same_row(run, sheet, one["provider"], listed["no"], text, listed["provider"])
         sites = listed and listed["site"]
         if row:
             number, text, sites = row, sheet.text(row, "text"), bug_rules.sites_in(sheet.text(row, "site"))
-        missing = [game for game in games if not mentions(text, game)]
+        missing = [game for game in games if not mentions(text, game, names)]
         if sites is not None:
             missing += list(dict.fromkeys(entry["site"] for entry in entries if norm(entry["site"]) not in sites))
         if missing:
-            yield f"表單第 {number} 列的說明沒有寫到 {'、'.join(missing)}，請測試人員自己補（測試人員說要登記；程式不改表單上已經有的那一列）"
+            yield unsure(written["text"], missing) if sheet and not row else \
+                f"表單第 {number} 列的說明沒有寫到 {'、'.join(missing)}，請測試人員自己補（測試人員說要登記；程式不改表單上已經有的那一列）"
 
 
 def result_of(run, key):

@@ -573,7 +573,37 @@ class ReviewTurnedOff(Registering):
         self.same_as_a_row()
         self.decide("yes", "要")
         self.row_now("甲 G2 說明頁打開是空白的")  # 沒有原本寫的 G9：不是原本那一列
-        self.assertIn(self.ON_ROW, self.noted())
+        noted = self.noted()
+        self.assertRegex(noted, "找不到原本那一列.*甲 G9 說明頁打開是空白的.*沒辦法確認有沒有寫到 G2.*請測試人員自己看")
+        self.assertNotIn("第 2 列的說明沒有寫到", noted)  # 第 2 列現在是別的 Bug，不能叫他去改
+
+    def test_the_registered_row_cannot_be_found_any_more(self):
+        self.registered()
+        self.off()
+        self.another_game()
+        self.decide("yes", "要")
+        self.list()
+        noted = self.noted()
+        self.assertRegex(noted, "找不到原本那一列.*沒辦法確認有沒有寫到 G2.*請測試人員自己看")
+        self.assertNotIn("第 4 號的說明沒有寫到", noted)
+
+    def test_a_longer_name_does_not_count_as_the_shorter_one(self):
+        names = ["甲", "Sweet Bonanza", "Sweet Bonanza 1000", "轉盤", "大轉盤", "G1", "G10"]
+        for text, name, found in (("甲 Sweet Bonanza 1000 打不開", "Sweet Bonanza", False), ("甲 Sweet Bonanza、Sweet Bonanza 1000 打不開", "Sweet Bonanza", True),
+                                  ("甲 大轉盤 打不開", "轉盤", False), ("甲 大轉盤、轉盤 打不開", "轉盤", True), ("甲 G10 打不開", "G1", False), ("甲 G1、G10 打不開", "G1", True)):
+            with self.subTest(text, name=name):
+                self.assertEqual(bugs.mentions(text, name, names), found)
+
+    def test_changing_to_no_after_it_was_written_says_to_take_it_out(self):
+        """說要、登記了以後改成不要：說明裡那一款程式不改，要說出來。"""
+        self.certain()
+        self.off()
+        self.another_game()
+        self.decide("yes", "要")
+        self.write()
+        self.rows()
+        self.pasted()
+        self.assertRegex(self.decide("no", "G2 不要了", "--place", self.G2), "G2 已經寫在第 4 號的說明裡.*請測試人員自己改")
 
     def test_the_text_of_the_registered_one_already_has_the_game(self):
         self.registered()
@@ -2054,7 +2084,8 @@ class ReviewTurnedOffSites(Registering):
 
     def test_say_no(self):
         self.seen_unreviewed_on_the_other_site(True)
-        self.bug("decide", "--key", KEY, "--register", "no", stdin="乙站不用")
+        printed = self.bug("decide", "--key", KEY, "--register", "no", stdin="乙站不用").stdout
+        self.assertNotIn("已經寫在", printed)  # G1 在甲站仍然算數
         one = self.candidates()[KEY]
         self.assertEqual((one["state"], one["sites"], one.get("undecided")), ("registered", ["甲站"], None))
 
